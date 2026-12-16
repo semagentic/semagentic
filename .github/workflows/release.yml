@@ -61,4 +61,7 @@ jobs:
       - name: Build and push the images, then build the wheel
         run: bash sh/build/build.sh --release "$VERSION" --out-dir dist
 
+      - name: Check the CLI installed from the wheel
+        run: uv run --no-project --isolated --with dist/*.whl semagentic --help
+
       - uses: pypa/gh-action-pypi-publish@release/v1

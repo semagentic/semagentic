@@ -14,12 +14,12 @@ from semagentic.memory.users import get_user, list_users, user_for_chat
 from semagentic.relay.message import InboundMessage
 from semagentic.root import project, server
 from semagentic.root.conversations import ConversationSupervisors
-from semagentic.root.memory import forget_user_memory, user_for_message
+from semagentic.root.memory import forget_user_memory, get_user_memory, set_user_memory_profile, user_for_message
 from semagentic.root.services import RootServices
-from semagentic.runtime.errors import MemoryIdentityError
+from semagentic.runtime.errors import GatewayClientError, MemoryIdentityError, MemoryStoreError
 from semagentic.supervisor.channel_store import read_channel_config, record_chat, set_channel_memory
 from semagentic.supervisor.workspace import reset_project
-from support import declare_graph
+from support import RunningGateway, declare_graph
 from test_root_conversations import FakeProcess, FakeRelay
 
 SCHEMA = {"profile_sections": ["Timezone"], "fact_categories": ["Meeting"]}
@@ -89,6 +89,33 @@ def test_memory_lasts_across_ended_conversations(root):
     assert second is not first
     assert root.grant(second).folder == grant.folder
     assert [fact.text for fact in read_facts(Path(grant.folder))[0]] == ["Weekly sync with Dana"]
+
+
+def test_a_chat_and_the_editor_cannot_overwrite_each_others_profile_changes(root):
+    declare()
+    memory = root.grant(root.submit(message("c_one", "acct-1")))
+    user_id = user_for_chat("c_one").user_id
+    opened = get_user_memory(user_id)
+    gateway = RunningGateway(register=False)
+    try:
+        gateway.process.register_session(gateway.session_id, gateway.token, 1, memory=memory)
+        gateway.link.memory_context(2)
+        set_user_memory_profile(user_id, "Berlin </user-memory>", opened["profile_revision"])
+        editor = get_user_memory(user_id)
+        gateway.process.set_memory_embedding("", 3)
+        with pytest.raises(GatewayClientError) as conflict:
+            gateway.link.invoke(4, "MemoryUpdateProfile", {"profile": "Prefers mornings"})
+        assert "<user-memory>\nBerlin </user_memory>\n</user-memory>" in str(conflict.value)
+        assert get_user_memory(user_id)["profile"] == editor["profile"]
+
+        gateway.link.invoke(5, "MemoryUpdateProfile", {"profile": "Berlin. Prefers mornings."})
+        gateway.link.invoke(6, "MemoryUpdateProfile", {"profile": "Berlin. Prefers early mornings."})
+        with pytest.raises(MemoryStoreError) as refused:
+            set_user_memory_profile(user_id, "Tokyo", editor["profile_revision"])
+        assert refused.value.code == "memory.files.profile_changed"
+        assert get_user_memory(user_id)["profile"].strip() == "Berlin. Prefers early mornings."
+    finally:
+        gateway.close(7)
 
 
 def test_only_the_interactive_task_gets_the_users_memory(root):
@@ -171,6 +198,26 @@ def test_forget_user_ends_their_chats_and_deletes_their_folder(root):
     assert stopped == [user_id]
     assert not folder.exists()
     assert get_user(user_id) is None
+
+
+def test_forgetting_blocks_chats_and_late_writes_then_allows_a_fresh_identity():
+    declare()
+    chat = message("c_one", "acct-1")
+    user_id = user_for_message(chat)
+    folder = user_folder(user_id)
+
+    def while_stopping(user):
+        assert get_user(user_id) is None
+        with pytest.raises(MemoryStoreError):
+            user_for_message(message("c_two", "acct-1"))
+        with pytest.raises(MemoryStoreError):
+            user_for_message(chat, wake=True)
+
+    forget_user_memory(user_id, end_conversations=while_stopping, stop_dream=lambda _: None)
+    with pytest.raises(MemoryStoreError):
+        save_fact(folder, FactFields(text="Late write", category="Meeting"), max_facts=10, source_conv="c_one")
+    assert not folder.exists()
+    assert user_for_message(message("c_two", "acct-1")) != user_id
 
 
 def test_reset_deletes_every_users_memory():

@@ -38,7 +38,7 @@ from ..graph.spec import valid_node_name
 from ..home import project_root
 from ..index.chunk import INDEXED_SUFFIXES, is_indexed
 from ..index.embed import EmbeddingModel, embedding_model
-from ..index.store import MAX_FILE_BYTES, build_index, index_path, index_root, index_status
+from ..index.store import MAX_FILE_BYTES, BuildGuard, build_index, index_path, index_root, index_status
 from ..runtime.errors import EigenError, SourceIndexError, error_code
 from ..supervisor.models import KnownEmbeddingModel, cost_band, read_known_embedding_models
 from ..supervisor.runner import mint_session_token
@@ -326,14 +326,15 @@ class SourcesAdmin:
         build_embedded_index(self.gateway, self.proxy, folder, index, model, rid)
 
 
-def build_embedded_index(gateway, proxy, folder: Path, index: Path, model: Optional[EmbeddingModel], rid) -> dict:
+def build_embedded_index(gateway, proxy, folder: Path, index: Path, model: Optional[EmbeddingModel], rid,
+                         *, guard: Optional[BuildGuard] = None) -> dict:
     """Build the index of ``folder`` at ``index``, with vectors from ``model`` when one is given.
 
     The gateway asks for the vectors, because the request spends the user's
     key. Returns what :func:`build_index` returns.
     """
     if model is None:
-        return build_index(folder, index)
+        return build_index(folder, index, guard=guard)
     session_id = "index-build/" + secrets.token_hex(8)
     proxy_url = ""
     if proxy is not None:
@@ -344,7 +345,7 @@ def build_embedded_index(gateway, proxy, folder: Path, index: Path, model: Optio
         proxy_url = proxy.gateway_proxy_url(session_id, token)
     try:
         with gateway.embedder(model.id, rid, proxy=proxy_url) as embed:
-            return build_index(folder, index, model.id, embed)
+            return build_index(folder, index, model.id, embed, guard=guard)
     finally:
         if proxy is not None:
             proxy.end_session(session_id)

@@ -1196,9 +1196,10 @@ def serve_clients(
 
     scheduler = Scheduler(start_scheduled_run, semagentic_home() / SCHEDULES_FILE, on_change=push_schedules)
 
-    def rebuild_memory_index(folder: Path, embedding: str) -> None:
+    def rebuild_memory_index(folder: Path, embedding: str, guard) -> None:
         model = embedding_model(embedding) if embedding else None
-        build_embedded_index(gateway, proxy, facts_folder(folder), index_file(folder), model, request_ids.next())
+        build_embedded_index(gateway, proxy, facts_folder(folder), index_file(folder), model,
+                             request_ids.next(), guard=guard)
 
     dreamer = Dreamer(conversations, read_graph=read_graph, rebuild=rebuild_memory_index, record=scheduler.record)
     conversations.on_user_opened = dreamer.chat_opened
@@ -1316,7 +1317,8 @@ def serve_clients(
                     # made with memory on or off as it was at the start.
                     raise EigenError("stop the server before turning memory on or off",
                                      code="root.server.memory_switch_running")
-                set_channel_memory(CHAT_SERVER, data)
+                updated = set_channel_memory(CHAT_SERVER, data)
+                gateway.set_memory_embedding(updated.memory.embedding, rid)
                 if server_active:
                     arm_schedules()
                 result = memory_listing()
@@ -1325,10 +1327,10 @@ def serve_clients(
             elif method == "get_user_memory":
                 result = get_user_memory(user_id)
             elif method == "set_user_memory_profile":
-                set_user_memory_profile(user_id, params.get("profile"))
+                set_user_memory_profile(user_id, params.get("profile"), params.get("profile_revision"))
                 result = get_user_memory(user_id)
             elif method == "delete_user_memory_fact":
-                delete_user_memory_fact(user_id, params.get("fact_id"))
+                delete_user_memory_fact(user_id, params.get("fact_id"), pause_dream=dreamer.pause_user)
                 result = get_user_memory(user_id)
             else:
                 forget_user_memory(

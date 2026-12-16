@@ -72,13 +72,14 @@ from ..mcp.spec import McpServerSpec
 from ..mcp.store import read_servers
 from ..relay.spec import (
     ADMISSIONS,
+    DEFAULT_MAX_OPEN_CHATS,
     DEFAULT_SECRET_KEYS,
     CHAT_SERVER,
     MemoryConfig,
     check_channel_rendering,
-    check_max_open_chats,
     check_service_url,
     default_channel_spec,
+    stored_max_open_chats,
 )
 from ..runtime.errors import EigenError, error_code
 from ..supervisor.channel_store import read_channel_config
@@ -102,8 +103,7 @@ class ChannelSettings:
     rendering: str
     # The chat server channel's chat server address. Not secret: its token is.
     service_url: str = ""
-    # How many conversations may be open at once; 0 is no limit.
-    max_open_chats: int = 0
+    max_open_chats: int = DEFAULT_MAX_OPEN_CHATS
     # The chat server channel's per-user memory settings, the switch included.
     # A user's memory itself is never in a project file.
     memory: MemoryConfig = field(default_factory=MemoryConfig)
@@ -179,7 +179,7 @@ def _project_manifest(project: ProjectFile, version: float, *, include_code: boo
         "version": version,
         "workflow": document_from_graph(graph),
         "channels": {
-            channel: _channel_document(channel, project.channels[channel])
+            channel: _channel_document(project.channels[channel])
             for channel in sorted(project.channels)
         },
         "mcp_servers": {
@@ -189,12 +189,12 @@ def _project_manifest(project: ProjectFile, version: float, *, include_code: boo
     }
 
 
-def _channel_document(channel: str, settings: ChannelSettings) -> dict:
+def _channel_document(settings: ChannelSettings) -> dict:
     """One channel's section: what the operator chose, leaving out a value that is the channel's default."""
     document = {"admission": settings.admission, "rendering": settings.rendering}
     if settings.service_url:
         document["service_url"] = settings.service_url
-    if settings.max_open_chats != default_channel_spec(channel).max_open_chats:
+    if settings.max_open_chats != DEFAULT_MAX_OPEN_CHATS:
         document["max_open_chats"] = settings.max_open_chats
     if settings.memory != MemoryConfig():
         document["memory"] = settings.memory.to_dict()
@@ -464,7 +464,6 @@ def _channels_from_document(raw: Any, where: str) -> Dict[str, ChannelSettings]:
         if service_url and channel != CHAT_SERVER:
             raise EigenError(f"{where}: channel {channel}: only the chat server channel has a service_url",
                              code="root.project_file.channel_service_url")
-        max_open_chats = settings.get("max_open_chats", default_channel_spec(channel).max_open_chats)
         if "memory" in settings and channel != CHAT_SERVER:
             raise EigenError(f"{where}: channel {channel}: only the chat server channel has memory",
                              code="root.project_file.channel_memory")
@@ -472,7 +471,7 @@ def _channels_from_document(raw: Any, where: str) -> Dict[str, ChannelSettings]:
             check_channel_rendering(channel, rendering)
             if service_url:
                 service_url = check_service_url(service_url)
-            check_max_open_chats(max_open_chats)
+            max_open_chats = stored_max_open_chats(settings)
             memory = MemoryConfig.from_data(settings.get("memory"))
         except EigenError as e:
             raise EigenError(f"{where}: channel {channel}: {e}", code=error_code(e)) from e

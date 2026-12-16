@@ -45,6 +45,7 @@ packages = [
 	"semagentic.graph",
 	"semagentic.index",
 	"semagentic.mcp",
+	"semagentic.memory",
 	"semagentic.proxy",
 	"semagentic.relay",
 	"semagentic.relay.plugins",

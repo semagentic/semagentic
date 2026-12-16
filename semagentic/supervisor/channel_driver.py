@@ -158,8 +158,6 @@ class ChannelDriver:
         A message to a conversation already open never is, so nobody is cut
         off mid-conversation.
         """
-        if not spec.max_open_chats:
-            return False
         if self.conversations.chat_open(message.channel, message.conversation):
             return False
         return self.conversations.open_chats(message.channel) >= spec.max_open_chats

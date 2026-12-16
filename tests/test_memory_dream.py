@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import struct
 import threading
 
 import pytest
 
-from semagentic.runtime.errors import GraphError
+from semagentic.runtime.errors import GraphError, SourceIndexError
 from semagentic.graph.workflow_settings import Schedule
 from semagentic.index.store import build_index
-from semagentic.memory.files import FactFields, facts_folder, index_file, save_fact, user_folder
+from semagentic.memory.files import (
+    FactFields, delete_fact, facts_folder, index_file, read_facts, save_fact, user_folder,
+)
 from semagentic.memory.users import resolve_user
 from semagentic.relay.spec import MemoryConfig
 from semagentic.root.conversations import SCHEDULE_CHANNEL
 from semagentic.root.dream import DREAM_SCHEDULE, DREAM_TASK, Dreamer, dream_schedule, needs_dream
-from semagentic.root.memory import memory_settings
+from semagentic.root.memory import delete_user_memory_fact, forget_user_memory, memory_settings
 from semagentic.root.scheduler import OUTCOME_DONE, OUTCOME_FAILED, OUTCOME_PUBLISHED, OUTCOME_STOPPED
 from semagentic.supervisor.channel_store import set_channel_memory
 from semagentic.supervisor.workspace import read_graph
@@ -65,9 +68,13 @@ class Pass:
         self.dreamer = Dreamer(conversations, read_graph=read_graph, rebuild=self.rebuild, record=self.record)
         conversations.dreamer = self.dreamer
 
-    def rebuild(self, folder, embedding):
+    def rebuild(self, folder, embedding, guard):
         self.rebuilt.append(folder.name)
-        build_index(facts_folder(folder), index_file(folder))
+
+        def embed(texts):
+            return [struct.pack("<ff", 1, 0)] * len(texts)
+
+        build_index(facts_folder(folder), index_file(folder), embedding, embed if embedding else None, guard=guard)
 
     def record(self, name, outcome, detail):
         self.recorded.append((name, outcome))
@@ -125,6 +132,129 @@ def test_each_dreamed_user_has_their_index_rebuilt():
 
     assert sorted(run.rebuilt) == sorted([first, second])
     assert not needs_dream(first) and not needs_dream(second)
+
+
+def test_a_change_of_embedding_model_alone_makes_an_index_due_for_a_dream():
+    current = user("current", "Weekly sync", built=True)
+    for model in ("openai/text-embedding-3-small", "openai/text-embedding-3-large", ""):
+        set_channel_memory("chat_server", {"enabled": True, "dream": DREAM, "embedding": model})
+        assert needs_dream(current)
+        run = Pass(FakeConversations())
+        assert run.run() == (DREAM_SCHEDULE, OUTCOME_DONE)
+        assert run.rebuilt == [current]
+        assert run.conversations.dreamed() == []
+        assert not needs_dream(current)
+
+
+def test_failed_index_retry_does_not_repeat_consolidation():
+    current = user("current", "Weekly sync")
+    run = Pass(FakeConversations())
+
+    def fail(*args):
+        raise SourceIndexError("offline", code="test.offline")
+
+    run.dreamer.rebuild = fail
+    assert run.run() == (DREAM_SCHEDULE, OUTCOME_FAILED)
+    assert run.conversations.dreamed() == [current]
+    retry = Pass(FakeConversations())
+    assert retry.run() == (DREAM_SCHEDULE, OUTCOME_DONE)
+    assert retry.conversations.dreamed() == []
+    assert retry.rebuilt == [current]
+
+
+def forget(user_id, run):
+    forget_user_memory(user_id, end_conversations=lambda user: None,
+                       stop_dream=lambda uid: run.dreamer.stop_user(uid, wait=True))
+
+
+def test_an_editor_deletion_stops_consolidation_and_leaves_no_stale_index():
+    current = user("one", "Weekly sync", built=True)
+    folder = user_folder(current)
+    gone = read_facts(folder)[0][0]
+    save_fact(folder, FactFields(text="Team lunch", category="Meeting"), max_facts=10, source_conv="c")
+    conversations = FakeConversations(hold=True)
+    run = Pass(conversations)
+    assert run.dreamer.start_pass()
+    assert conversations.started.wait(5)
+    delete_user_memory_fact(current, gone.id, pause_dream=run.dreamer.pause_user)
+    assert run.done.wait(5)
+    assert conversations.ended and not run.rebuilt
+    assert not index_file(folder).exists()
+    assert [fact.text for fact in read_facts(folder)[0]] == ["Team lunch"]
+
+
+def test_a_forgotten_user_waiting_in_a_pass_never_starts():
+    users = {user(account, "Weekly sync") for account in ("one", "two")}
+    conversations = FakeConversations(hold=True)
+    run = Pass(conversations)
+    assert run.dreamer.start_pass()
+    assert conversations.started.wait(5)
+    [active] = conversations.dreamed()
+    [waiting] = users - {active}
+    forget(waiting, run)
+    conversations.hold = False
+    run.dreamer.dream_finished(OUTCOME_PUBLISHED, "")
+    assert run.done.wait(5)
+    assert conversations.dreamed() == run.rebuilt == [active]
+    assert not user_folder(waiting).exists()
+
+
+@pytest.mark.parametrize("forget_all", [False, True])
+@pytest.mark.parametrize("pause_at", [1, 2, 3])
+def test_forgetting_during_a_build_discards_the_candidate_without_waiting_for_it(monkeypatch, forget_all, pause_at):
+    monkeypatch.setattr("semagentic.index.store.EMBED_BATCH", 1)
+    user_id = user("one", "Weekly sync", "Dentist appointment", "Team lunch")
+    folder = user_folder(user_id)
+    run = Pass(FakeConversations())
+    waiting = threading.Event()
+    finish = threading.Event()
+    batches = []
+
+    def rebuild(folder, embedding, guard):
+        def embed(texts):
+            batches.append(texts)
+            if len(batches) == pause_at:
+                waiting.set()
+                assert finish.wait(5)
+            return [struct.pack("<ff", 1, 0)] * len(texts)
+
+        build_index(facts_folder(folder), index_file(folder), "test/model", embed, guard=guard)
+
+    run.dreamer.rebuild = rebuild
+    assert run.dreamer.start_pass()
+    assert waiting.wait(5)
+    try:
+        if forget_all:
+            forget(user_id, run)
+        else:
+            delete_fact(folder, read_facts(folder)[0][0].id)
+        assert not run.done.is_set()
+    finally:
+        finish.set()
+    assert run.done.wait(5)
+    assert run.recorded == [(DREAM_SCHEDULE, OUTCOME_DONE)]
+    assert len(batches) == pause_at
+    assert not list(folder.glob("*.tmp"))
+    assert not index_file(folder).exists()
+    assert folder.exists() != forget_all
+    if not forget_all:
+        assert needs_dream(user_id)
+
+
+def test_a_dream_uses_the_setting_at_rebuild_time_if_embeddings_were_turned_off():
+    set_channel_memory("chat_server", {"enabled": True, "dream": DREAM, "embedding": "openai/text-embedding-3-small"})
+    dreaming = user("dreaming", "Weekly sync")
+    conversations = FakeConversations(hold=True)
+    run = Pass(conversations)
+
+    assert run.dreamer.start_pass()
+    assert conversations.started.wait(10)
+    set_channel_memory("chat_server", {"enabled": True, "dream": DREAM})
+    run.dreamer.dream_finished(OUTCOME_PUBLISHED, "")
+
+    assert run.done.wait(10)
+    assert run.rebuilt == [dreaming]
+    assert not needs_dream(dreaming)
 
 
 def test_a_user_with_an_open_conversation_is_skipped():

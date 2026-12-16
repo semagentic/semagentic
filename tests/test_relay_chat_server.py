@@ -455,7 +455,7 @@ def test_a_web_chat_with_no_address_yet_reaches_no_host():
     assert spec.service_url == ""
     assert spec.provider_hosts == ()
     assert spec.admission == "anyone"
-    assert spec.max_open_chats == 10
+    assert spec.max_open_chats == 100
 
 
 @pytest.mark.parametrize("url, normalized", [
@@ -494,16 +494,19 @@ def test_only_the_web_chat_takes_an_address_and_it_shows_no_interactive_visuals(
         _spec(rendering="html")
 
 
-@pytest.mark.parametrize("value", [-1, 1001, 2.5, "10", True, None])
+@pytest.mark.parametrize("value", [-1, 1001, 0.0, 2.5, "10", True, False, None])
 def test_a_cap_on_open_chats_is_a_whole_number_in_range(value):
     with pytest.raises(EigenError):
         _spec(max_open_chats=value)
 
 
-def test_a_cap_is_stored_only_when_it_is_not_the_channels_default():
-    assert "max_open_chats" not in _spec().to_dict()
-    assert _spec(max_open_chats=0).to_dict()["max_open_chats"] == 0
-    assert ChannelSpec.from_dict(_spec(max_open_chats=0).to_dict()).max_open_chats == 0
-    telegram = ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN"})
-    assert telegram.max_open_chats == 0
-    assert "max_open_chats" not in telegram.to_dict()
+@pytest.mark.parametrize("channel", ["chat_server", "telegram", "discord", "slack"])
+def test_channels_share_a_default_cap_and_store_only_overrides(channel):
+    spec = default_channel_spec(channel)
+    assert spec.max_open_chats == 100
+    assert "max_open_chats" not in spec.to_dict()
+    assert ChannelSpec.from_dict(spec.to_dict()) == spec
+    assert ChannelSpec.from_dict({**spec.to_dict(), "max_open_chats": 0}) == spec
+    for limit in (1, 10, 1000):
+        custom = ChannelSpec.from_dict({**spec.to_dict(), "max_open_chats": limit})
+        assert custom.to_dict()["max_open_chats"] == limit

@@ -910,6 +910,7 @@ function selectTask(node, tab = "agent") {
   pendingDep = null;
   view.panel = "task";
   view.taskId = node;
+  if (tab === "memory") memoryPage.users = null;
   view.tab = tab;
   render();
 }
@@ -923,8 +924,6 @@ function selectPanel(panel) {
 
 function selectChannel(channel) {
   view.channel = channel;
-  // The users are asked for again each time the page is opened.
-  if (channel === MEMORY_CHANNEL) memoryPage.users = null;
   selectPanel("channel");
 }
 
@@ -1078,19 +1077,18 @@ function memorySchemaFilled(task) {
   return Boolean(schema.profile_sections && schema.fact_categories);
 }
 
-/** Whether memory is on: the workflow takes Chat server input and the channel's memory switch is on. */
-function memoryOn() {
-  return workflow.input === MEMORY_CHANNEL && channelInfo(MEMORY_CHANNEL).settings?.memory?.enabled === true;
+/** Only the interactive task of a Chat server workflow can manage visitor memory. */
+function memoryAvailable(task) {
+  return workflow.input === MEMORY_CHANNEL && task.authored && task.agent.canInteract;
 }
 
-/** Whether `task` remembers its users while memory is on: an interactive task authored here. */
-function remembers(task) {
-  return task.authored && task.agent.canInteract;
+function memoryOn(task) {
+  return memoryAvailable(task) && channelInfo(MEMORY_CHANNEL).settings?.memory?.enabled === true;
 }
 
 /** The mark on the Memory tab of an interactive task with no schema while memory is on, or null. */
 function memoryMark(task) {
-  if (!memoryOn() || !remembers(task) || memorySchemaFilled(task)) return null;
+  if (!memoryOn(task) || memorySchemaFilled(task)) return null;
   return { pulse: true, title: "Memory needs profile sections and fact categories" };
 }
 
@@ -1360,12 +1358,10 @@ function closeDropdown() {
   if (portal) portal.innerHTML = "";
 }
 
-// The least room a menu is drawn in, for one anchored so low that the window
-// leaves it almost none. Below this it scrolls rather than shrinking further:
-// a menu two rows tall is not one the eye can pick from.
+// Open above the button if there is too little room below to browse the menu.
 const MENU_MIN_HEIGHT = 160;
 
-/** A menu under `anchor`, one row per choice.
+/** A menu beside `anchor`, one row per choice.
  *
  * Positioned against the viewport and appended to the portal, so the panel
  * that opened it may scroll or redraw without carrying it along. It closes on
@@ -1394,12 +1390,12 @@ function openDropdown(anchor, choices, chosen, remove, wide, alignEnd = false) {
   menu.className = "dropdown" + (wide ? " wide" : "");
   if (alignEnd) menu.style.right = Math.max(0, window.innerWidth - box.right) + "px";
   else menu.style.left = box.left + "px";
-  menu.style.top = box.bottom + 4 + "px";
-  // As tall as the room under the anchor, and no taller. The menu opens
-  // downward and does not flip, so anything past the bottom of the window is a
-  // row that cannot be reached — and the model menu is long enough to get
-  // there: three sections and the "Local model…" that ends it.
-  menu.style.maxHeight = Math.max(MENU_MIN_HEIGHT, window.innerHeight - box.bottom - 16) + "px";
+  const below = window.innerHeight - box.bottom - 16;
+  const above = box.top - 16;
+  const flip = below < MENU_MIN_HEIGHT && above > below;
+  if (flip) menu.style.bottom = window.innerHeight - box.top + 4 + "px";
+  else menu.style.top = box.bottom + 4 + "px";
+  menu.style.maxHeight = Math.max(0, flip ? above : below) + "px";
   // The heading the rows being added belong to, and how many are still under
   // it. Removable rows are what makes this worth tracking: a heading whose
   // last row has been dropped names a group of nothing.
@@ -1642,6 +1638,8 @@ function drawDetail() {
   const task = currentTask();
   if (!task) return renderNoTaskPanel(panel);
 
+  // A save or a users refresh redraws the whole task. Keep the current section in view.
+  const memoryScroll = view.tab === "memory" && panel.querySelector(".memory-schema")?.closest(".dt-body").scrollTop;
   const status = STATUS[task.status] || STATUS.ready;
   const codeLocked = Boolean(task.agent.code && (session.serverActive || session.serverTransition));
   panel.innerHTML =
@@ -1724,11 +1722,9 @@ function drawDetail() {
     tabs.push({ key: "sources", icon: "file-text", label: "Documents" },
       { key: "code", icon: "code", label: "Code" });
   }
-  // Whether memory is on is one of the Chat server channel's settings.
-  if (workflow.input === MEMORY_CHANNEL) ensureChannelSettings(MEMORY_CHANNEL);
-  // The interactive task's while memory is on, and any task's whose file has a
-  // schema, so the schema can be seen and cleared.
-  if (task.authored && ((remembers(task) && memoryOn()) || memorySchemaSaved(task))) {
+  if (memoryAvailable(task)) ensureChannelSettings(MEMORY_CHANNEL);
+  // A saved schema must stay accessible so it can be cleared after an input or role change.
+  if (memoryOn(task) || (task.authored && memorySchemaSaved(task))) {
     tabs.push({ key: "memory", icon: "brain", label: "Memory" });
   }
   // A schedule is saved under the task it starts, so only a task authored here can
@@ -1754,6 +1750,7 @@ function drawDetail() {
     button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.pulse ? " pulsing" : "") : "") + esc(tab.label);
     if (mark) button.title = mark.title;
     button.onclick = () => {
+      if (tab.key === "memory" && view.tab !== "memory") memoryPage.users = null;
       view.tab = tab.key;
       renderDetail();
     };
@@ -1765,7 +1762,10 @@ function drawDetail() {
   else if (view.tab === "graph") renderGraphTab(task);
   else if (view.tab === "sources") renderSourcesTab(task);   // in app.js: it talks to the server
   else if (view.tab === "schedules") renderSchedulesTab(task);
-  else if (view.tab === "memory") renderMemoryTab(task);
+  else if (view.tab === "memory") {
+    renderMemoryTab(task);
+    if (memoryScroll) panel.querySelector(".dt-body").scrollTop = memoryScroll;
+  }
   else renderTestTab(task);   // in app.js: the one tab with a session behind it
 }
 
@@ -1806,6 +1806,87 @@ function modelGroups() {
     else groups.push({ section: known.provider, ids: [known.model] });
   }
   return groups;
+}
+
+/** The task and Dreaming menus offer the same models and the same local name editor. */
+function modelPickerHtml(id, model, baseUrl = null) {
+  const address = baseUrl !== null;
+  const showsUrl = address && (splitModelId(model).engine !== NO_ENGINE || baseUrl);
+  return '<button class="prop-input prop-picker" id="' + id + '" type="button" title="' + esc(model) + '">' +
+    esc(modelLabel(model)) + voiceModelMark(model) + "</button>" +
+    (showsUrl
+      ? '<input class="prop-input mono model-url" id="modelUrl" spellcheck="false" ' +
+        'title="Where this model is served" placeholder="' + esc(URL_ASK_ENGINE) + '" value="' + esc(baseUrl) + '">'
+      : "") +
+    '<div class="model-custom" id="modelCustom" hidden>' +
+    '<div class="model-custom-row">' +
+    '<button class="prop-picker prop-input" id="engineBtn" type="button" ' +
+    'title="The local engine serving it, which becomes the id\'s prefix"></button>' +
+    '<input class="prop-input mono" id="engineModel" spellcheck="false" placeholder="a model name"></div>' +
+    (address ? '<input class="prop-input mono model-custom-url" id="engineUrl" spellcheck="false" ' +
+      'title="Where this model is served, if it is served on this machine">' : "") +
+    "</div>";
+}
+
+/** Read the model list on each open so a new run or a removal updates Recent. */
+function modelChoices() {
+  const choices = [];
+  for (const group of modelGroups()) {
+    if (!group.ids.length) continue;
+    choices.push({ heading: group.section });
+    for (const id of group.ids) {
+      choices.push({ value: id, label: modelLabel(id), after: voiceModelMark(id) + modelCostMark(id),
+        removable: Boolean(group.removable) });
+    }
+  }
+  choices.push({ value: OTHER_MODEL, label: "Local model…", divider: true });
+  return choices;
+}
+
+/** The local name and engine compose one id. The caller decides when to save it. */
+function wireModelPicker(button, current, choose, showAddress) {
+  const custom = document.getElementById("modelCustom");
+  const engineBtn = document.getElementById("engineBtn");
+  const input = document.getElementById("engineModel");
+  let engine = NO_ENGINE;
+  const setEngine = (name, opening) => {
+    engine = name;
+    engineBtn.textContent = engine || NO_ENGINE_LABEL;
+    if (showAddress) showAddress(engine, opening);
+  };
+  button.onclick = (event) => {
+    event.stopPropagation();
+    openDropdown(button, modelChoices(), (id) => {
+      if (id !== OTHER_MODEL) return choose(id);
+      const split = splitModelId(current());
+      setEngine(split.engine, true);
+      input.value = modelLabel(split.name);
+      custom.hidden = false;
+      input.focus();
+      input.select();
+    }, (id) => forgetModel(id));
+  };
+  engineBtn.onclick = (event) => {
+    event.stopPropagation();
+    const engines = workflow.engines.map((name) => ({ value: name, label: name }));
+    engines.push({ value: NO_ENGINE, label: NO_ENGINE_LABEL });
+    openDropdown(engineBtn, engines, (name) => {
+      if (name === engine) return;
+      // A name belongs to the engine serving it. A new engine needs a new name.
+      input.value = "";
+      setEngine(name, false);
+      input.focus();
+    });
+  };
+  return {
+    input,
+    get engine() { return engine; },
+    modelId() {
+      const name = input.value.trim();
+      if (!name) return "";
+      return engine ? engine + "/" + name : modelIdFor(name);
+    },
+  };
 }
 
 /** The curated entry `name` means, by its id or by the label shown for it. An id wins. */
@@ -2080,7 +2161,7 @@ function renderAgentTab(task) {
     );
   }).join("");
   const mcpTags = servers.map((server) => mcpServerTag(task, server)).join("");
-  const memoryTags = remembers(task) ? memoryToolTags() : "";
+  const memoryTags = memoryAvailable(task) ? memoryToolTags(task) : "";
   // The MCP servers the `+` under MCP tools offers: an approved one opens a
   // menu of its tools, and one that is not approved opens its page.
   const mcpOffered = (mcp.servers || []).filter((server) => server.approved && server.tools.length);
@@ -2131,31 +2212,11 @@ function renderAgentTab(task) {
       : '<span class="empty">' + esc(emptyText) + "</span>";
   };
 
-  // The address is shown under the model whenever the model is served here: an
-  // id under an engine always is, and a bare id is when it was given an address.
-  const showsUrl = splitModelId(task.agent.model).engine !== NO_ENGINE || Boolean(task.agent.baseUrl);
-
   document.getElementById("tabContent").innerHTML =
     '<div class="agent-tab"><div class="agent-layout">' +
     '<div class="prop-grid agent-primary">' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + " Model</div>" +
-    '<button class="prop-input prop-picker" id="modelBtn" type="button" title="' +
-    esc(task.agent.model) + '">' +
-    esc(modelLabel(task.agent.model)) + voiceModelMark(task.agent.model) + "</button>" +
-    (showsUrl
-      ? '<input class="prop-input mono model-url" id="modelUrl" spellcheck="false" ' +
-        'title="Where this model is served" placeholder="' + esc(URL_ASK_ENGINE) + '" value="' +
-        esc(task.agent.baseUrl) + '">'
-      : "") +
-    '<div class="model-custom" id="modelCustom" hidden>' +
-    '<div class="model-custom-row">' +
-    '<button class="prop-picker prop-input" id="engineBtn" type="button" ' +
-    'title="The local engine serving it, which becomes the id\'s prefix"></button>' +
-    '<input class="prop-input mono" id="engineModel" spellcheck="false" placeholder="a model name">' +
-    "</div>" +
-    '<input class="prop-input mono model-custom-url" id="engineUrl" spellcheck="false" ' +
-    'title="Where this model is served, if it is served on this machine">' +
-    "</div></div>" +
+    modelPickerHtml("modelBtn", task.agent.model, task.agent.baseUrl || "") + "</div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("brain") + " Thinking</div>" +
     '<div id="thinkingControls">' + thinkingControls(task) + "</div></div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("message-chatbot") + " Interactive</div>" +
@@ -2169,7 +2230,7 @@ function renderAgentTab(task) {
     ">Yes — agent responds to user messages</option>" +
     '<option value="no"' + (!task.agent.canInteract ? " selected" : "") +
     ">No — agent responds to internal messages</option>" +
-    "</select></div>" +
+    "</select>" + (memoryAvailable(task) ? memorySwitchHtml() : "") + "</div>" +
     '<div class="prop-card"><div class="prop-card-label">' + icon("stairs") + " Thinking level</div>" +
     '<div id="thinkingLevelControls">' + thinkingLevelControl(task) + "</div></div>" +
     "</div>" +
@@ -2236,58 +2297,39 @@ function renderAgentTab(task) {
     listensField(task) + "</div></div></div>";
 
   const modelBtn = document.getElementById("modelBtn");
-  const custom = document.getElementById("modelCustom");
-  const engineBtn = document.getElementById("engineBtn");
-  const engineModel = document.getElementById("engineModel");
   const engineUrl = document.getElementById("engineUrl");
   const modelUrl = document.getElementById("modelUrl");
-  // The prefix the helper will put on whatever is typed beside it. It lives
-  // here rather than on the task because it is half of an id being composed,
-  // and only a whole id is a model.
-  let engine = NO_ENGINE;
-
-  /** Show the engine chosen, and what the address box is asking for under it.
-   *
-   * The box is the same under every engine and always filled in; what changes
-   * is what an empty one would mean, which is what the hint says. Under a
-   * prefix the model is served here and the address is simply wanted. Under
-   * `<none>` the id may be a local `ollama pull` tag or a hosted model this
-   * build does not list, so clearing the box is a real answer: it is how the
-   * second kind says it is reached at its provider's own address.
-   */
-  const showEngine = () => {
-    engineBtn.textContent = engine || NO_ENGINE_LABEL;
-    engineUrl.placeholder = engine === NO_ENGINE ? URL_ASK_NONE : URL_ASK_ENGINE;
+  const choose = (id) => {
+    // Only on a real change. Picking the id already set is not a new
+    // answer to where it is served, and must not take an address away.
+    if (id !== task.agent.model) {
+      const previousDefault = modelCapabilityValue(task.agent.model, "default_output_tokens") || DEFAULT_MAX_TOKENS;
+      // A budget chosen for one model's window is not an answer for
+      // another's, so a new model starts from its own.
+      task.agent.historyChars = null;
+      const previous = task.agent.model;
+      task.agent.model = id;
+      dropVoiceSchedules(task);
+      syncBaseUrl(task, previous);
+      const capabilities = modelCapabilities(id);
+      if (capabilities && task.agent.maxTokens === previousDefault) {
+        task.agent.maxTokens = modelCapabilityValue(id, "default_output_tokens") || DEFAULT_MAX_TOKENS;
+      }
+    }
+    renderDetail();
   };
+  const local = wireModelPicker(modelBtn, () => task.agent.model, choose, (engine, opening) => {
+    // Keep the task's address on opening. Changing engines needs the new engine's own address.
+    engineUrl.placeholder = engine === NO_ENGINE ? URL_ASK_NONE : URL_ASK_ENGINE;
+    engineUrl.value = (opening && task.agent.baseUrl) || localBaseUrl(engine);
+    if (modelUrl) modelUrl.hidden = true;
+  });
 
-  // What this task's address box starts at. The page default under every
-  // engine, `<none>` included: a bare id is a local `ollama pull` tag often
-  // enough that starting it empty makes the common case the one that is typed
-  // out. Clearing the box is how a hosted id says it is reached at its
-  // provider's own address.
-  const seedUrl = () => localBaseUrl(engine);
-
-  /** Write the id the two controls compose, and show it, without redrawing.
-   *
-   * Never redraws, and that is what makes the helper usable in either order.
-   * The two controls make one id between them, so moving from the name box to
-   * the engine button is still mid-edit — a redraw there would replace the
-   * button under the click that asked for it. So the id is composed as it is
-   * typed and shown on the button above, and the row closes only when the user
-   * says it is finished.
-   *
-   * An empty name composes nothing: a prefix on its own is not an id, and the
-   * task keeps the model it had.
-   */
+  // Update the task as the name is typed, without redrawing the controls mid-edit.
   const compose = () => {
-    const typed = engineModel.value.trim();
-    if (!typed) return;
-    task.agent.model = engine ? engine + "/" + typed : modelIdFor(typed);
-    // Written together with the id, because they are one decision: the id says
-    // which model and the address says which of this machine's servers has it.
-    // Taken as given under every engine — one machine may serve several models
-    // on several ports, and which of them this is cannot be inferred from the
-    // name it is served under.
+    const id = local.modelId();
+    if (!id) return;
+    task.agent.model = id;
     task.agent.baseUrl = engineUrl.value.trim();
     modelBtn.innerHTML = esc(modelLabel(task.agent.model)) + voiceModelMark(task.agent.model);
     modelBtn.title = task.agent.model;
@@ -2297,33 +2339,7 @@ function renderAgentTab(task) {
     interactive.disabled = isScheduled(task) || isVoiceModel(task.agent.model);
     refreshThinkingControls(task);
   };
-
-  engineBtn.onclick = function (e) {
-    e.stopPropagation();
-    // `<none>` last, and always offered: it is what a bare Ollama tag and
-    // anything else the runtime routes by name are typed as.
-    const choices = workflow.engines.map((name) => ({ value: name, label: name }));
-    choices.push({ value: NO_ENGINE, label: NO_ENGINE_LABEL });
-    openDropdown(this, choices, (name) => {
-      if (name === engine) return;
-      engine = name;
-      // A model name belongs to the engine serving it, so it does not survive
-      // a move to another one: carrying it over would compose `vllm/gpt-5.6-luna`
-      // out of two halves that were each right once, and nothing about that id
-      // looks wrong until the run fails. Cleared rather than re-prefixed,
-      // because which model the other engine serves is the user's to say.
-      engineModel.value = "";
-      showEngine();
-      // The address goes with the name, and for the same reason: it is where
-      // the engine being left was listening. What replaces it is the address
-      // this page keeps for the new engine — two engines on one machine are two
-      // servers on two ports, so carrying the old port over would leave exactly
-      // the stale value the cleared name would have been.
-      engineUrl.value = seedUrl();
-      engineModel.focus();
-    });
-  };
-  engineModel.oninput = compose;
+  local.input.oninput = compose;
   engineUrl.oninput = compose;
   // An address typed for one task is what the next local model on the same
   // engine is offered. Only a non-empty one: clearing the box answers for this
@@ -2331,14 +2347,14 @@ function renderAgentTab(task) {
   const rememberUrl = (on, url) => {
     if (url) setLocalBaseUrl(on, url);
   };
-  engineUrl.onchange = () => rememberUrl(engine, engineUrl.value.trim());
+  engineUrl.onchange = () => rememberUrl(local.engine, engineUrl.value.trim());
   if (modelUrl) {
     modelUrl.onchange = () => {
       task.agent.baseUrl = modelUrl.value.trim();
       rememberUrl(splitModelId(task.agent.model).engine, task.agent.baseUrl);
     };
   }
-  engineModel.onkeydown = (e) => {
+  local.input.onkeydown = (e) => {
     // Enter is the only thing that closes the helper. Anything else — a click
     // on the engine button, a click away — leaves it open on an id that is
     // already the task's, because `compose` has been writing it all along.
@@ -2348,65 +2364,6 @@ function renderAgentTab(task) {
     // Here and not in `compose`, where a half-typed id could match a voice model.
     dropVoiceSchedules(task);
     renderDetail();
-  };
-
-  modelBtn.onclick = function (e) {
-    e.stopPropagation();
-    const choices = [];
-    for (const group of modelGroups()) {
-      if (!group.ids.length) continue;
-      choices.push({ heading: group.section });
-      for (const id of group.ids) {
-        // Only what the install noticed can be forgotten. See `modelGroups`.
-        choices.push({ value: id, label: modelLabel(id), after: voiceModelMark(id) + modelCostMark(id), removable: Boolean(group.removable) });
-      }
-    }
-    // Last, and under no heading of its own: it is not a model but the way to
-    // name one no list here has. Ruled off for that reason — sitting flush
-    // under the last provider's ids reads as one of them.
-    choices.push({ value: OTHER_MODEL, label: "Local model…", divider: true });
-    openDropdown(
-      this,
-      choices,
-      (id) => {
-        if (id === OTHER_MODEL) {
-          // Opened on the id that is already set, split back into the two
-          // controls, so editing one of them is editing and not retyping.
-          const split = splitModelId(task.agent.model);
-          engine = split.engine;
-          engineModel.value = modelLabel(split.name);
-          showEngine();
-          // This task's own address, which for a local id it already has. The
-          // page default is only for one that has never been given one.
-          engineUrl.value = task.agent.baseUrl || seedUrl();
-          // The helper has its own address box, so the one under the model
-          // steps aside rather than showing the same value twice.
-          if (modelUrl) modelUrl.hidden = true;
-          custom.hidden = false;
-          engineModel.focus();
-          engineModel.select();
-          return;
-        }
-        // Only on a real change. Picking the id already set is not a new
-        // answer to where it is served, and must not take an address away.
-        if (id !== task.agent.model) {
-          const previousDefault = modelCapabilityValue(task.agent.model, "default_output_tokens") || DEFAULT_MAX_TOKENS;
-          // A budget chosen for one model's window is not an answer for
-          // another's, so a new model starts from its own.
-          task.agent.historyChars = null;
-          const previous = task.agent.model;
-          task.agent.model = id;
-          dropVoiceSchedules(task);
-          syncBaseUrl(task, previous);
-          const capabilities = modelCapabilities(id);
-          if (capabilities && task.agent.maxTokens === previousDefault) {
-            task.agent.maxTokens = modelCapabilityValue(id, "default_output_tokens") || DEFAULT_MAX_TOKENS;
-          }
-        }
-        renderDetail();
-      },
-      (id) => forgetModel(id)
-    );
   };
 
   const maxTokens = document.getElementById("maxTokensInput");
@@ -2445,11 +2402,11 @@ function renderAgentTab(task) {
     timeoutInput.value = formatCount(task.agent.responseTimeout);
   };
   refreshThinkingControls(task);
+  if (memoryAvailable(task)) wireMemorySwitch();
   document.getElementById("acceptUserSelect").onchange = (e) => {
     task.agent.canInteract = e.target.value === "yes";
-    // Redrawn rather than patched: the flag opens two ports, and the ports this
-    // task has are drawn from the wiring on every render.
-    renderAgentTab(task);
+    // The role affects the task's ports, Memory tab and sidebar mark.
+    render();
   };
   const filesList = document.getElementById("filesList");
   if (filesList) {
@@ -2670,12 +2627,12 @@ function renderExistingNodeTab(task) {
     "The Test tab runs it as the supervisor describes it.</div></div>";
 }
 
-/* -- Graph tab ----------------------------------------------------------- */
+/* -- Memory tab ---------------------------------------------------------- */
 
 /** The memory tools on an interactive task's Agent tab. They cannot be removed, and are grayed out while memory is off. */
-function memoryToolTags() {
-  const on = memoryOn();
-  const title = on ? "Memory is on" : "Turn on memory in Workflow &gt; Channels &gt; Chat server";
+function memoryToolTags(task) {
+  const on = memoryOn(task);
+  const title = on ? "Memory is on" : "Select Enable memory under Interactive on this tab";
   return Object.keys(MEMORY_TOOLS).map((name) => {
     const tool = toolSwatch(name);
     return '<span class="tool-tag' + (on ? "" : " tool-off") + '" data-memory-tool="' + name + '" title="' + title + '" ' +
@@ -2683,7 +2640,7 @@ function memoryToolTags() {
   }).join("");
 }
 
-/** The Memory tab: what the task remembers about each user. `MemorySchemaSpec`. */
+/** A saved schema can be edited without opening live settings or visitor data. */
 function renderMemoryTab(task) {
   const schema = task.agent.memorySchema;
   const field = (key, label, placeholder, note) =>
@@ -2691,15 +2648,18 @@ function renderMemoryTab(task) {
     '<textarea class="field-textarea auto-textarea" id="memory-' + key + '" data-memory-field="' + key +
     '" spellcheck="false" placeholder="' + esc(placeholder) + '">' + esc(schema[key]) + "</textarea>" +
     (note ? '<div class="field-note">' + note + "</div>" : "") + "</div>";
-  const off = workflow.input !== MEMORY_CHANNEL
-    ? "Memory works with Chat server input."
-    : memoryOn() ? "" : "Memory is off. Turn it on in Workflow &gt; Channels &gt; Chat server.";
+  const active = memoryOn(task);
+  const off = !task.agent.canInteract ? "Only an interactive task can use memory. Set Interactive to Yes or clear these fields."
+    : workflow.input !== MEMORY_CHANNEL ? "Memory works with Chat server input."
+    : "Memory is off. Select Enable memory under Interactive on the Agent tab.";
   document.getElementById("tabContent").innerHTML =
-    '<div class="panel-note">' + (off ? icon("alert-triangle") + " " + off : "What this task remembers about each signed-in visitor.") + "</div>" +
+    '<div class="panel-note">' + (active ? "What this task remembers about each signed-in visitor." : icon("alert-triangle") + " " + off) +
+    '</div><div class="memory-schema">' +
     field("profileSections", "Profile sections", "Timezone\nAvailability\nUpcoming meetings", "One per line. Kept up to date for each user.") +
     field("factCategories", "Fact categories", "Meeting\nPreference\nContact", "One per line. The kinds of dated facts to save.") +
     field("captureRules", "Capture rules", "When to save a fact, and when to set its dates.", "") +
-    field("exclusions", "Exclusions (optional)", "What must never be stored, such as card numbers or passwords.", "");
+    field("exclusions", "Exclusions (optional)", "What must never be stored, such as card numbers or passwords.", "") +
+    "</div>" + (active ? memoryErrorHtml() + memorySettingsHtml(task) : "");
   document.querySelectorAll("[data-memory-field]").forEach((box) => {
     resizeFieldTextarea(box);
     box.oninput = () => {
@@ -2708,6 +2668,7 @@ function renderMemoryTab(task) {
       paintMemoryMarks(task);
     };
   });
+  if (active) wireMemorySettings(task);
 }
 
 /** Redraw the marks a schema edit changes, in place, so the box being typed in keeps its caret. */
@@ -2719,6 +2680,8 @@ function paintMemoryMarks(task) {
   button.innerHTML = icon("brain", mark ? "tab-mark pulsing" : "") + "Memory";
   button.title = mark ? mark.title : "";
 }
+
+/* -- Graph tab ----------------------------------------------------------- */
 
 function renderGraphTab(task) {
   document.getElementById("tabContent").innerHTML =
@@ -3964,7 +3927,7 @@ function paintScheduleStatus() {
 const CHANNELS = {
   chat_server: {
     label: "Chat server",
-    icon: "world",
+    icon: "message-circle",
     secrets: ["CHAT_SERVER_TOKEN"],
     account: "chat server",
     token: "token",
@@ -4091,36 +4054,18 @@ function renderChannelsPanel(panel) {
 
 function renderChannelPanel(panel, channel) {
   const about = CHANNELS[channel];
-  const settings = channelInfo(channel).settings;
-  const memory = channel === MEMORY_CHANNEL ? settings?.memory : null;
-  const tabs = [["channel", "Channel", about.icon], ["memory", "Memory", "brain"]];
-  const tab = memory?.enabled ? memoryPage.tab : "channel";
-  const page = channelSetupHtml(channel);
   panel.innerHTML = panelHeader(about.icon, about.label) +
     '<div class="dt-body"><button class="link-btn" id="backToChannels" type="button">' +
     icon("arrow-left") + ' Channels</button>' +
-    (memory ? memorySwitchHtml(memory) : "") +
-    (memory?.enabled
-      ? fileTabBar("channelPage", about.label, tabs, tab) +
-        fileTabPanel("channelPage", "channel", tab === "channel", page) +
-        fileTabPanel("channelPage", "memory", tab === "memory", tab === "memory" ? memoryPageHtml() : "")
-      : page) +
-    "</div>";
+    channelGuideHtml(channel) +
+    '<div class="panel-hdr">Channel settings</div>' +
+    '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + "</div></div>";
   document.getElementById("backToChannels").onclick = () => selectPanel("channels");
   wireChannelSettings(channel);
-  if (memory) wireMemorySwitch();
-  if (memory?.enabled) {
-    wireFileTabs("channelPage", tabs, (key) => {
-      memoryPage.tab = key;
-      render();
-      document.getElementById("channelPageTab-" + key)?.focus();
-    });
-    if (tab === "memory") wireMemoryPage();
-  }
 }
 
-/** A channel's setup steps and its settings. */
-function channelSetupHtml(channel) {
+/** The setup steps above the channel's settings. */
+function channelGuideHtml(channel) {
   const about = CHANNELS[channel];
   const settings = channelInfo(channel).settings;
   return '<div class="channel-guide"><div class="channel-guide-title">Set up this channel</div>' +
@@ -4134,9 +4079,7 @@ function channelSetupHtml(channel) {
         'To limit it to people you invite, change <strong>Who can use this bot</strong> below.</li>'
       : "<li>" + (about.invite || "Create an invite for each participant and have them send the <code>/start</code> " +
         "command with the invite code to your bot." + (about.start ? " " + about.start : "")) + "</li>") + "</ol>" +
-    '<p>Press <strong>Start server</strong> to connect the selected channel. The OS keychain stores the credentials.</p></div>' +
-    '<div class="panel-hdr">Channel settings</div>' +
-    '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + "</div>";
+    '<p>Press <strong>Start server</strong> to connect the selected channel. The OS keychain stores the credentials.</p></div>';
 }
 
 function renderChannelSettings(channel) {
@@ -4178,10 +4121,9 @@ function renderChannelSettings(channel) {
     (open ? '<span class="panel-note">The server accepts messages from anyone who can reach this ' +
       channelAccount(channel) + ".</span>" : "") +
     "</span></div>" +
-    '<label class="settings-row"><span class="settings-key">Open chats at once</span><span class="settings-val">' +
-      '<input class="settings-input" id="channelMaxOpen" type="number" min="0" max="1000" style="max-width:90px" ' +
-      'value="' + esc(String(settings?.max_open_chats ?? 0)) + '"' + (settings ? "" : " disabled") + ">" +
-      '<span class="panel-note">0 is no limit.</span></span></label>' +
+    '<label class="settings-row"><span class="settings-key">Max concurrent chats</span><span class="settings-val">' +
+      '<input class="settings-input" id="channelMaxOpen" type="number" min="1" max="1000" required style="max-width:90px" ' +
+      'value="' + esc(String(settings?.max_open_chats ?? "")) + '"' + (settings ? "" : " disabled") + "></span></label>" +
     (open ? "" :
     '<div class="settings-row"><span class="settings-key">Allowed users</span>' +
     '<span class="settings-val mono">' + esc(senders) + "</span></div>" +
@@ -4290,10 +4232,10 @@ function wireChannelSettings(channel) {
     render();
   };
   document.getElementById("channelMaxOpen").onchange = async (event) => {
-    const text = event.target.value.trim();
+    if (!event.target.reportValidity()) return;
     try {
       info.settings = await session.conn.request("set_channel_max_open_chats", {
-        channel, max_open_chats: text === "" ? 0 : Number(text),
+        channel, max_open_chats: event.target.valueAsNumber,
       });
       info.error = "";
     } catch (error) {
@@ -4336,11 +4278,11 @@ const DREAM_OUTCOMES = {
   missed: "Last pass missed",
 };
 
-/** The Chat server's Memory page: the sub-tab shown, the users root listed
+/** The interactive task's Memory tab: the users root listed
  * (null until it answers), the user opened and their memory, the profile as
  * typed and not yet saved (null for none), the fact filter, and the last error. */
 function newMemoryPage() {
-  return { tab: "channel", users: null, loading: false, open: "", detail: null, profile: null, filter: "", error: "" };
+  return { users: null, loading: false, open: "", detail: null, profile: null, filter: "", error: "" };
 }
 const memoryPage = newMemoryPage();
 
@@ -4354,6 +4296,11 @@ function dreamSchedule() {
   return channelInfo(MEMORY_CHANNEL).settings.memory.dream.schedule || newDreamSchedule();
 }
 
+/** The configured model, or the one Dreaming will use when first enabled. */
+function dreamModelId(task) {
+  return channelInfo(MEMORY_CHANNEL).settings.memory.dream.model || task.agent.model || DEFAULT_MODEL;
+}
+
 /** A dream schedule as the channel's file holds it: only the timing fields its repeat uses. */
 function dreamScheduleForFile(schedule) {
   const { name: _name, message: _message, enabled: _enabled, ...timing } =
@@ -4361,26 +4308,38 @@ function dreamScheduleForFile(schedule) {
   return timing;
 }
 
-/** The switch above the Chat server's sub-tabs, and the Memory page's last error. */
-function memorySwitchHtml(memory) {
-  return '<div class="panel-card"><div class="settings-row"><label class="settings-key" for="memoryEnabled">' +
-    icon("brain") + " Enable memory</label>" +
-    '<span class="settings-val"><input id="memoryEnabled" type="checkbox"' + (memory.enabled ? " checked" : "") +
-    (session.serverActive ? ' disabled title="Stop the server to turn memory on or off"' : "") + "> " +
-    '<span class="panel-note">Remember each signed-in visitor across chats.</span></span></div></div>' +
-    (memoryPage.error ? '<p class="secrets-error">' + esc(memoryPage.error) + "</p>" : "");
+function memoryErrorHtml() {
+  const error = memoryPage.error || channelInfo(MEMORY_CHANNEL).error;
+  return error ? '<p class="secrets-error" id="memoryError" role="alert">' + esc(error) + "</p>" : "";
+}
+
+/** The switch under Interactive on the Agent tab. */
+function memorySwitchHtml() {
+  const memory = channelInfo(MEMORY_CHANNEL).settings?.memory;
+  const running = session.serverActive || session.serverTransition;
+  const title = running ? "Stop the server to turn memory on or off" : "Remember each signed-in visitor across chats";
+  return '<label class="memory-switch" title="' + title + '"><input id="memoryEnabled" type="checkbox"' +
+    (memory?.enabled ? " checked" : "") + (!memory || running ? " disabled" : "") +
+    "> Enable memory</label>" + memoryErrorHtml();
 }
 
 function wireMemorySwitch() {
-  document.getElementById("memoryEnabled").onchange = (event) => saveMemorySettings({ enabled: event.target.checked });
+  document.getElementById("memoryEnabled").onchange = async (event) => {
+    const enabled = event.target.checked;
+    await saveMemorySettings({ enabled });
+    // Bring the result into view unless the user has moved on.
+    if (document.activeElement?.id !== "memoryEnabled") return;
+    if (memoryPage.error) document.getElementById("memoryError")?.scrollIntoView({ block: "nearest" });
+    else if (enabled) document.getElementById("memoryTabBtn")?.focus();
+  };
 }
 
 function settingsRow(key, value) {
   return '<div class="settings-row"><span class="settings-key">' + key + '</span><span class="settings-val">' + value + "</span></div>";
 }
 
-/** The Memory sub-tab: memory settings, dreaming, and the users. */
-function memoryPageHtml() {
+/** The live settings below the task's memory schema. */
+function memorySettingsHtml(task) {
   const settings = channelInfo(MEMORY_CHANNEL).settings;
   const memory = settings.memory;
   const dream = memory.dream;
@@ -4391,9 +4350,6 @@ function memoryPageHtml() {
     (settings.embedding_models || []).map((model) =>
       option(model.id, memory.embedding, model.label + (model.secret_present ? "" : " (needs " + model.secret + ")"))).join("") +
     "</select>";
-  const models = '<datalist id="dreamModels">' +
-    workflow.knownModels.map((known) => '<option value="' + esc(known.model) + '">' + esc(known.label || known.model) + "</option>").join("") +
-    "</datalist>";
   return '<div class="panel-hdr">Memory settings</div><div class="panel-card">' +
     settingsRow("Embedding model", embedding) +
     settingsRow("Profile size", '<input class="settings-input" id="memoryMaxProfile" type="number" min="500" max="20000" ' +
@@ -4405,8 +4361,7 @@ function memoryPageHtml() {
     settingsRow("Dreaming", '<input id="dreamEnabled" type="checkbox"' + (dream.enabled ? " checked" : "") + "> " +
       '<span class="panel-note">Tidies each user\'s memory and rebuilds its index.</span>') +
     settingsRow("Schedule", dreamScheduleHtml(dreamSchedule(), option)) +
-    settingsRow("Model", '<input class="settings-input mono" id="dreamModel" list="dreamModels" spellcheck="false" ' +
-      'style="max-width:320px" value="' + esc(dream.model || "") + '">' + models) +
+    settingsRow("Model", modelPickerHtml("dreamModel", dreamModelId(task))) +
     settingsRow("Instructions", '<textarea class="field-textarea auto-textarea" id="dreamInstructions" spellcheck="false" ' +
       'placeholder="Optional. Added to what the dream is told.">' + esc(dream.instructions || "") + "</textarea>") +
     settingsRow("Last pass", '<span id="dreamStatus">' + dreamStatusHtml() + "</span> " +
@@ -4414,10 +4369,10 @@ function memoryPageHtml() {
       (session.serverActive ? "" : ' disabled title="Start the server to run a dream pass"') + ">" +
       icon("player-play") + " Run now</button>") +
     "</div>" +
-    '<div class="panel-hdr">Users</div><div class="panel-card">' +
-    settingsRow("Users", (memoryPage.users ? memoryPage.users.length : "…") +
-      ' <button class="icon-btn" id="memoryUsersRefresh" type="button" title="Refresh users">' + icon("refresh") + "</button>") +
-    memoryUsersHtml() + "</div>";
+    '<div class="panel-hdr">Users' + (memoryPage.users ? " (" + memoryPage.users.length + ")" : "") +
+      '<button class="icon-btn" id="memoryUsersRefresh" type="button" title="Refresh users" aria-label="Refresh users">' +
+      icon("refresh") + "</button></div>" +
+    '<div class="panel-card">' + memoryUsersHtml() + "</div>";
 }
 
 function dreamScheduleHtml(schedule, option) {
@@ -4491,11 +4446,14 @@ function memoryUserHtml() {
   const detail = memoryPage.detail;
   if (!detail) return '<div class="memory-user-detail empty">Loading…</div>';
   return '<div class="memory-user-detail">' +
+    (detail.profileChanged ? '<div class="field"><div class="field-label">Current saved profile</div>' +
+      '<div class="memory-fact-text">' + esc(detail.profile || "(Empty)") + "</div></div>" : "") +
     '<div class="field"><label class="field-label" for="memoryProfile">Profile</label>' +
     '<textarea class="field-textarea auto-textarea" id="memoryProfile" spellcheck="false">' +
     esc(memoryPage.profile ?? detail.profile) + "</textarea>" +
     '<div><button class="btn" id="memorySaveProfile" type="button">Save profile</button></div></div>' +
     '<div class="field"><div class="field-label">Facts</div>' +
+    '<div class="panel-note">Deleting a fact leaves the profile unchanged. Edit it separately if it mentions the fact.</div>' +
     '<input class="settings-input memory-filter" id="memoryFilter" placeholder="Filter facts" spellcheck="false" value="' +
     esc(memoryPage.filter) + '">' +
     (detail.facts.length ? detail.facts.map(memoryFactHtml).join("") : '<div class="empty">No facts.</div>') +
@@ -4523,13 +4481,10 @@ function memoryFactShown(search) {
   return !query || search.includes(query);
 }
 
-/**
- * Send `method` to root, and keep what went wrong to show. Null when it failed.
- * `unlogged` keeps the request out of the log, for one carrying a user's profile.
- */
-async function memoryRequest(method, params, unlogged = false) {
+/** Send `method` to root, and keep what went wrong to show. Null when it failed. */
+async function memoryRequest(method, params) {
   try {
-    const result = await session.conn.request(method, params, unlogged);
+    const result = await session.conn.request(method, params);
     memoryPage.error = "";
     return result;
   } catch (error) {
@@ -4578,25 +4533,41 @@ async function openMemoryUser(userId) {
   render();
 }
 
-/** Take up root's answer about the opened user, and refresh the users' fact counts. */
-function showMemoryUser(detail) {
-  if (!detail) return render();
-  memoryPage.detail = detail;
-  memoryPage.profile = null;
+/** Save against the profile that was opened. Keep the draft visible if another writer got there first. */
+async function saveMemoryProfile(userId, profile) {
+  const opened = memoryPage.detail;
+  try {
+    // Keep the profile out of the request log.
+    const detail = await session.conn.request("set_user_memory_profile", {
+      user_id: userId, profile, profile_revision: opened.profile_revision,
+    }, true);
+    if (memoryPage.detail !== opened) return;
+    memoryPage.error = "";
+    memoryPage.detail = detail;
+    if (memoryPage.profile === profile) memoryPage.profile = null;
+  } catch (error) {
+    if (memoryPage.detail !== opened) return;
+    if (error.code === "memory.files.profile_changed") {
+      const current = await memoryRequest("get_user_memory", { user_id: userId });
+      if (!current || memoryPage.detail !== opened) return render();
+      memoryPage.detail = { ...current, profileChanged: true };
+      memoryPage.profile ??= profile;
+    }
+    memoryPage.error = errorText(error);
+    return render();
+  }
   loadMemoryUsers();
 }
 
-function wireMemoryPage() {
+function wireMemorySettings(task) {
   const byId = (id) => document.getElementById(id);
   if (memoryPage.users === null && !memoryPage.error) loadMemoryUsers();
   byId("memoryEmbedding").onchange = (event) => saveMemorySettings({ embedding: event.target.value });
   byId("memoryMaxProfile").onchange = (event) => saveMemorySettings({ max_profile_chars: Number(event.target.value) });
   byId("memoryMaxFacts").onchange = (event) => saveMemorySettings({ max_facts: Number(event.target.value) });
   byId("dreamEnabled").onchange = (event) => {
-    const dream = channelInfo(MEMORY_CHANNEL).settings.memory.dream;
     saveDreamSettings(event.target.checked
-      ? { enabled: true, schedule: dreamScheduleForFile(dreamSchedule()),
-          model: dream.model || workflow.tasks.find(remembers)?.agent.model || DEFAULT_MODEL }
+      ? { enabled: true, schedule: dreamScheduleForFile(dreamSchedule()), model: dreamModelId(task) }
       : { enabled: false });
   };
   byId("dreamRepeat").onchange = (event) => saveDreamSchedule({ repeat: event.target.value });
@@ -4609,7 +4580,20 @@ function wireMemoryPage() {
     if (event.target.value) saveDreamSchedule({ at: event.target.value });
   };
   byId("dreamZone").onchange = (event) => saveDreamSchedule({ timezone: event.target.value.trim() });
-  byId("dreamModel").onchange = (event) => saveDreamSettings({ model: event.target.value.trim() });
+  const choose = (model) => saveDreamSettings({ model });
+  const local = wireModelPicker(byId("dreamModel"), () => dreamModelId(task), choose);
+  local.input.onblur = (event) => {
+    if (event.relatedTarget === byId("engineBtn") || event.relatedTarget === byId("dreamModel")) return;
+    const id = local.modelId();
+    byId("modelCustom").hidden = true;
+    if (id && id !== dreamModelId(task)) return choose(id);
+  };
+  local.input.onkeydown = (event) => {
+    if (event.key !== "Enter" && event.key !== "Escape") return;
+    event.preventDefault();
+    if (event.key === "Escape") local.input.value = "";
+    local.input.blur();
+  };
   const instructions = byId("dreamInstructions");
   resizeFieldTextarea(instructions);
   instructions.oninput = () => resizeFieldTextarea(instructions);
@@ -4636,8 +4620,7 @@ function wireMemoryPage() {
     memoryPage.profile = profile.value;
     resizeFieldTextarea(profile);
   };
-  byId("memorySaveProfile").onclick = async () =>
-    showMemoryUser(await memoryRequest("set_user_memory_profile", { user_id: userId, profile: profile.value }, true));
+  byId("memorySaveProfile").onclick = () => saveMemoryProfile(userId, profile.value);
   const filter = byId("memoryFilter");
   filter.oninput = () => {
     memoryPage.filter = filter.value;
@@ -4646,8 +4629,16 @@ function wireMemoryPage() {
     });
   };
   document.querySelectorAll("[data-memory-fact]").forEach((button) => {
-    button.onclick = async () =>
-      showMemoryUser(await memoryRequest("delete_user_memory_fact", { user_id: userId, fact_id: button.dataset.memoryFact }));
+    button.onclick = async () => {
+      const detail = await memoryRequest("delete_user_memory_fact", { user_id: userId, fact_id: button.dataset.memoryFact });
+      if (!detail) return render();
+      // Refreshing facts must leave any profile draft and its original revision together.
+      if (memoryPage.open === userId && memoryPage.detail) {
+        memoryPage.detail.facts = detail.facts;
+        memoryPage.detail.unreadable = detail.unreadable;
+      }
+      loadMemoryUsers();
+    };
   });
   byId("memoryForget").onclick = async () => {
     const sure = await confirmByTyping({   // in app.js

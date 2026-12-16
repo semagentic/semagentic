@@ -4,6 +4,8 @@
 <user folder>/
     profile.md            the profile, rewritten whole
     facts/<fact_id>.md    one fact per file: YAML front matter, then the fact
+    facts.rev             revision of the facts for a build to check
+    consolidated.sha256  snapshot last tidied by the dream
     index.sqlite          built from facts/ by the dream
 ```
 
@@ -22,6 +24,7 @@ import hashlib
 import os
 import re
 import secrets
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -36,6 +39,8 @@ MEMORY_DIR = "memory"
 PROFILE_FILE = "profile.md"
 FACTS_DIR = "facts"
 INDEX_FILE = "index.sqlite"
+FACTS_REVISION = "facts.rev"
+CONSOLIDATED = "consolidated.sha256"
 FACT_SUFFIX = ".md"
 
 # What one fact may hold.
@@ -119,6 +124,73 @@ def valid_fact_id(fact_id: object) -> bool:
     return isinstance(fact_id, str) and _FACT_ID.fullmatch(fact_id) is not None
 
 
+def write_lock(folder: Path) -> ExitStack:
+    """Serialize writers in root and the gateway on the user's directory.
+
+    Each writer opens its own descriptor. The lock spans the checks and the
+    write, and stays on the directory when the destination file is replaced.
+    """
+    try:
+        import fcntl
+
+        with ExitStack() as stack:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            stack.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            # Root may have removed the folder while this writer waited.
+            if not os.path.samestat(os.fstat(fd), folder.stat()):
+                raise MemoryStoreError("the memory folder changed", code="memory.files.folder_changed")
+            return stack.pop_all()
+    except (ImportError, OSError) as e:
+        raise MemoryStoreError(f"could not lock the user's memory: {e}", code="memory.files.lock") from e
+
+
+def read_marker(path: Path) -> str:
+    try:
+        return path.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError) as e:
+        raise MemoryStoreError(f"could not read {path.name}: {e}", code="memory.files.marker") from e
+
+
+def facts_revision(folder: Path) -> str:
+    return read_marker(folder / FACTS_REVISION)
+
+
+def facts_digest(folder: Path) -> str:
+    """Fingerprint the Markdown files independently of the search index, including edits made by hand."""
+    digest = hashlib.sha256()
+    try:
+        directory = facts_folder(folder)
+        for path in sorted(directory.glob("*" + FACT_SUFFIX)):
+            if valid_fact_id(path.stem):
+                try:
+                    data = path.read_bytes()
+                except FileNotFoundError:
+                    continue
+                digest.update(path.stem.encode("ascii"))
+                digest.update(hashlib.sha256(data).digest())
+    except OSError as e:
+        raise MemoryStoreError(f"could not check the facts: {e}", code="memory.files.digest") from e
+    return digest.hexdigest()
+
+
+def _changing_facts(folder: Path, *, discard_index: bool) -> None:
+    """Invalidate before committing. An interrupted write can cost a rebuild, never leave an old index live."""
+    _write_atomic(folder / FACTS_REVISION, secrets.token_hex(16) + "\n")
+    if discard_index:
+        try:
+            index_file(folder).unlink(missing_ok=True)
+        except OSError as e:
+            raise MemoryStoreError(f"could not discard the memory index: {e}", code="memory.files.discard_index") from e
+
+
+def mark_consolidated(folder: Path, digest: str) -> None:
+    """Save the digest of a successful consolidation while holding the writer lock."""
+    _write_atomic(folder / CONSOLIDATED, digest + "\n")
+
+
 # -- the profile ----------------------------------------------------------------
 
 def read_profile(folder: Path) -> str:
@@ -131,14 +203,28 @@ def read_profile(folder: Path) -> str:
         raise MemoryStoreError(f"could not read the profile: {e}", code="memory.files.profile_read") from e
 
 
-def write_profile(folder: Path, text: str, max_chars: int) -> None:
-    """Replace the profile with ``text``, which may be at most ``max_chars`` characters."""
+def profile_revision(text: str) -> str:
+    """Identify the profile a writer read without keeping another copy."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def write_profile(folder: Path, text: str, max_chars: int, *, expected_revision: str) -> str:
+    """Replace the profile if it still matches the writer's copy. Return the new revision."""
     if not isinstance(text, str):
         raise MemoryStoreError("the profile must be text", code="memory.files.profile_text")
     if len(text) > max_chars:
         raise MemoryStoreError(f"the profile is {len(text)} characters, and may be at most {max_chars}",
                                code="memory.files.profile_too_long")
-    _write_atomic(folder / PROFILE_FILE, text.strip() + "\n" if text.strip() else "")
+    # Match the newline handling of read_profile so the next edit compares equal.
+    saved = text.strip().replace("\r\n", "\n").replace("\r", "\n")
+    if saved:
+        saved += "\n"
+    with write_lock(folder):
+        if profile_revision(read_profile(folder)) != expected_revision:
+            raise MemoryStoreError("the profile has changed since it was read",
+                                   code="memory.files.profile_changed")
+        _write_atomic(folder / PROFILE_FILE, saved)
+    return profile_revision(saved)
 
 
 # -- facts ----------------------------------------------------------------------
@@ -198,28 +284,32 @@ def save_fact(folder: Path, fields: FactFields, *, max_facts: int, source_conv: 
     A new fact is refused when the user already has ``max_facts``. A rewrite
     keeps its id and when it was first written.
     """
-    stamp = _stamp(now or datetime.now(timezone.utc))
     checked = check_fact_fields(fields)
-    if replaces_id is not None:
-        old = read_fact(folder, replaces_id)
-        fact = Fact(id=old.id, created_at=old.created_at, updated_at=stamp, source_conv=source_conv,
-                    **_field_values(checked))
-    else:
-        if count_facts(folder) >= max_facts:
-            raise MemoryStoreError(f"this user already has {max_facts} facts, the most they may have. "
-                                   "Replace or delete one first", code="memory.files.facts_full")
-        fact = Fact(id="f_" + secrets.token_hex(8), created_at=stamp, updated_at=stamp,
-                    source_conv=source_conv, **_field_values(checked))
-    facts_folder(folder).mkdir(parents=True, exist_ok=True)
-    _write_atomic(fact_path(folder, fact.id), format_fact(fact))
+    with write_lock(folder):
+        stamp = _stamp(now or datetime.now(timezone.utc))
+        if replaces_id is not None:
+            old = read_fact(folder, replaces_id)
+            fact = Fact(id=old.id, created_at=old.created_at, updated_at=stamp, source_conv=source_conv,
+                        **_field_values(checked))
+        else:
+            if count_facts(folder) >= max_facts:
+                raise MemoryStoreError(f"this user already has {max_facts} facts, the most they may have. "
+                                       "Replace or delete one first", code="memory.files.facts_full")
+            fact = Fact(id="f_" + secrets.token_hex(8), created_at=stamp, updated_at=stamp,
+                        source_conv=source_conv, **_field_values(checked))
+        _changing_facts(folder, discard_index=replaces_id is not None)
+        _write_atomic(fact_path(folder, fact.id), format_fact(fact))
     return fact
 
 
 def delete_fact(folder: Path, fact_id: str) -> None:
-    """Delete the file of fact ``fact_id``. No copy is kept."""
+    """Remove one fact and discard the index that may still contain it."""
     path = fact_path(folder, fact_id)
     try:
-        path.unlink()
+        with write_lock(folder):
+            path.stat()
+            _changing_facts(folder, discard_index=True)
+            path.unlink()
     except FileNotFoundError:
         raise MemoryStoreError(f"there is no fact {fact_id}", code="memory.files.fact_missing")
     except OSError as e:
@@ -341,7 +431,7 @@ def _write_atomic(path: Path, text: str) -> None:
     """Write ``text`` to ``path`` through a temporary file renamed over it."""
     temporary = path.with_name(f".{path.stem}.{secrets.token_hex(4)}.tmp")
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(exist_ok=True)
         with open(temporary, "wb") as stream:
             stream.write(text.encode("utf-8"))
             stream.flush()
@@ -354,4 +444,3 @@ def _write_atomic(path: Path, text: str) -> None:
             temporary.unlink()
         except OSError:
             pass
-

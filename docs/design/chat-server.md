@@ -905,10 +905,9 @@ characters.
 
 ### The cap on open chats
 
-designs.md says a channel open to anyone has no cap on how many conversations
-run at once. Each open conversation runs its own supervisor and containers. A
-public bubble could start dozens at once, and every one spends the owner's
-model credit.
+Each open conversation runs its own supervisor and containers. A public
+bubble could start dozens at once, and every one spends the owner's model
+credit.
 
 - `ChannelSpec.max_open_chats` is the most conversations on a channel that may
   be open at once. An open conversation is one whose supervisor is running.
@@ -919,9 +918,9 @@ model credit.
   told the chat is busy and to try again in a few minutes. Nothing starts.
 - A message to a conversation that is already open is never refused by the
   cap. A visitor mid-conversation is not cut off.
-- A chat server channel starts with a cap of 10. Telegram, Discord and Slack start with
-  no cap, so their behaviour does not change. The owner can set a cap on any
-  of them.
+- Chat server, Telegram, Discord and Slack each default to 100 concurrent
+  chats. The owner can set **Max concurrent chats** to a whole number from
+  1 to 1,000 on each channel.
 - The Direct chat channel is never capped. Only the owner uses it.
 
 The cap limits how many chats run at the same time. It does not limit what
@@ -941,7 +940,7 @@ they spend over a day ([Decisions still open](#decisions-still-open)).
   labelled "Chat server", with a plain chat icon rather than a brand icon. Its
   setup line says to set up the chat server on the site, then copy its token
   and its address. The Configure panel adds the address. It hides the
-  rendering choice. Every channel's panel gains the open-chats cap. A new
+  rendering choice. Every channel's panel includes **Max concurrent chats**. A new
   invite is shown as `/invite CODE`, and the setup steps say that any page of
   the site also takes it as `?chat_invite=CODE`.
 - **Error codes** follow the repo's rule. The plugin's errors carry
@@ -1000,7 +999,7 @@ they spend over a day ([Decisions still open](#decisions-still-open)).
 | History shown after a reload | last 50 items | the chat server |
 | Messages from one visitor | 10 a minute in the ready-made chat server | the chat server |
 | New chats from one address | 30 an hour in the ready-made chat server | the chat server |
-| Open chats at once | 10 for a chat server channel | the install |
+| Max concurrent chats | 100 per channel by default | the install |
 | How long chats are kept | 30 days in the ready-made chat server | the chat server |
 | Chat server token | 32 random bytes | the chat server |
 | Identity secret | 32 random bytes | the chat server |
@@ -1036,10 +1035,9 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
    The one built is Python, in `chat_serv/`, outside the `semagentic`
    package. It runs as-is only on hosts that run Python. PHP runs on more
    small-business hosting. Developers get it today by copying the folder.
-2. **The chat server channel's starting cap.** 10 open chats is a guess.
-3. **Spending over a day.** The cap limits chats running at once. It does not
+2. **Spending over a day.** The cap limits chats running at once. It does not
    stop steady use from adding up. A daily limit would be a separate setting.
-4. **How long the ready-made chat server keeps chats.** 30 days is a guess.
+3. **How long the ready-made chat server keeps chats.** 30 days is a guess.
 
 ## Status
 

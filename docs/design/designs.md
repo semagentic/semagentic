@@ -936,17 +936,16 @@ characters. The page shows images and no interactive visuals, so
 `check_channel_rendering` holds the chat server channel's rendering at `static`, and the
 model is steered to a map tool's static image.
 
-**A channel can cap its open conversations.** `ChannelSpec.max_open_chats` is
-the most conversations on the channel that may run at once, and 0 is no limit.
-`DEFAULT_MAX_OPEN_CHATS` starts the chat server channel at 10, because its page is one
-anyone can find and each conversation runs a supervisor and spends the
-owner's model credit. Every other channel starts at 0, and the stored spec
-holds the value only when it is not the channel's default. `ChannelDriver`
-checks it after admission and before submitting: `_over_cap` never refuses a
-message to a chat whose conversation is already open, so nobody is cut off
-mid-conversation, and otherwise compares
-`ConversationSupervisors.open_chats(channel)`, the conversations on that
-channel with a child running, with the cap. A frozen conversation has no child,
+**Max concurrent chats** sets `ChannelSpec.max_open_chats` to a whole number
+from 1 to 1,000. All relay channels share `DEFAULT_MAX_OPEN_CHATS` (100).
+Channel configs and project files omit the default. An omitted limit or a
+legacy integer zero loads as 100.
+
+`ChannelDriver` checks the limit after admission and before submitting.
+`_over_cap` lets messages through to existing chats so nobody is cut off
+mid-conversation. For a new chat it compares the limit with
+`ConversationSupervisors.open_chats(channel)`, the number of conversations on
+that channel with a child running. A frozen conversation has no child,
 so a chat stops counting when it goes idle. The check runs on the relay's event
 thread, and an event woken in a chat meanwhile is not admitted through it, so
 the count can pass the cap by the chats an event started.
@@ -2738,8 +2737,9 @@ and one folder per user. Root and the gateway read and write it. The
 `semagentic/memory/` package is not copied into the runtime image. The runtime
 imports only the tool names, from `graph/spec.py`.
 
-**Memory is on in the channel, not in the workflow.** `MemoryConfig` is on the
-Chat server's `ChannelSpec` and nowhere else. The interactive task's
+**The project controls memory access.** The interactive task's **Agent** tab
+edits `MemoryConfig.enabled` on the Chat server's `ChannelSpec`. This keeps a
+workflow import from enabling access to visitor data. The interactive task's
 `memory_schema` says what to remember: profile sections, fact categories,
 capture rules and exclusions. `GraphSpec.problems` refuses a schema on a task
 that is not interactive (`memory_schema_not_interactive`).
@@ -2778,11 +2778,13 @@ prompt or a tool result.
 
 ### The gateway enforces the grant
 
-**`SessionGrant.memory` is set only by registration on the control pipe.**
+**Only registration on the control pipe grants a session memory.**
 `permits()` allows a memory tool only through the grant. A tool list that
 names one grants nothing, and `allowed_tools` never holds one. A conversation's
 grant holds `MEMORY_TOOLS`. A dream's grant holds `DREAM_TOOLS`, which add
-`MemoryListRecent`.
+`MemoryListRecent`. When the editor saves memory settings, root sends
+`set_memory_embedding` on the same pipe. The gateway updates open sessions
+and applies the setting to later registrations from existing conversations.
 
 **The worker describes the tools only to a session with a grant.** It also
 answers `memory_context`: the `# User memory` section of the system prompt,
@@ -2806,11 +2808,21 @@ makes each id: `f_` and 16 hex digits for a fact, `u_` and 16 for a user. An id
 from a tool's input must match that pattern, so it can never be a path. Each
 write goes to a temporary file and is renamed over the old one.
 
+- **Writers for one user take turns.** Root and the gateway take an exclusive
+  `flock` on the user's directory before checking the fact count, reading a
+  fact to rewrite or comparing a profile revision. They hold it through the
+  rename or deletion. Readers run without it. Builds take it briefly for
+  batch preparation, file creation and publication.
+- **A whole-profile edit requires the version the writer saw.** The editor
+  returns the SHA-256 from `get_user_memory`. The gateway tracks it per session
+  from `memory_context` and each successful update. A conflict leaves the file
+  intact and shows the writer the latest profile to merge with their edits.
 - **Caps are checked on write.** A user may have at most `max_facts` facts. A
   save beyond that is refused, unless it replaces a fact. The profile may have
   at most `max_profile_chars` characters. A fact's text, category and tags
   have fixed limits.
-- **Forgetting a fact deletes its file.** Nothing is marked deleted.
+- **Forgetting a fact deletes its file.** Replacements and deletions discard
+  the published index first. An addition leaves the previous index in place.
 - **A file that cannot be read is reported and skipped.** The user's other
   facts are still read.
 
@@ -2821,18 +2833,21 @@ is changed so it cannot close them early.
 ### Search and the index
 
 **A user's index is `index.sqlite` in their folder.** `index/store.py` builds
-it from `facts/`, in the same format as a source index. It is rebuilt only
-after a dream. A live write never touches it, so a write and a build never
-race over one file. A build writes a new file and renames it over the old one,
-and leaves out a fact deleted while it reads the folder.
+it from `facts/` in the same format as a source index. Each fact mutation
+changes `facts.rev` under the writer lock. The build guard checks that
+revision and cancellation before each batch, when opening its temporary file
+and before publishing with a rename. A failed check discards the candidate. Embedding
+and building run outside the lock.
 
 **Search never waits on a build.** `search_memory` asks the index for more
 hits than it needs. A hit counts only if its file's SHA-256 still matches the
 one the build recorded. Facts missing from the index, or changed since the
 build, are searched directly by keyword. The two lists are merged by
-reciprocal rank fusion with a constant of 60, as document search does. With
-an embedding model, the gateway embeds the query with the user's key. When that
-fails, the index is searched by keyword and the result says so.
+reciprocal rank fusion with a constant of 60, as document search does. The
+gateway embeds a query only if the index names the configured model and
+embeddings are enabled. Otherwise search uses keywords. If embedding fails,
+the result reports the fallback to keywords. If facts changed during a query
+embedding request, search falls back to the current files.
 
 ### Dreaming
 
@@ -2846,12 +2861,15 @@ timer is shared: a dream is not a chain.
 
 **A pass runs on a thread of its own, one at a time.**
 
-- It picks each user whose index is missing or out of date (`index_status`).
+- It picks each user whose index is missing, whose facts changed or whose
+  indexed embedding model differs from the current setting (`index_status`).
 - It skips anyone with a conversation running.
-- It dreams the rest one at a time. `ConversationSupervisors.run_dream` starts
-  a supervisor for each, with a dream grant for that user.
-- After a dream that succeeded, root rebuilds the user's index with
-  `build_embedded_index`, through the gateway as for a source index.
+- For facts needing consolidation, `ConversationSupervisors.run_dream`
+  starts a supervisor with a dream grant for that user. The gateway retains
+  ordered IDs for pagination and reads the requested page from disk.
+- Root saves a digest in `consolidated.sha256` before rebuilding with
+  `build_embedded_index`. Unchanged facts can skip consolidation after a
+  build failure, loss of an index or change in the embedding setting.
 
 **A dream's workflow is one task root writes.** `dream_workflow` gives it the
 dream's model, and a prompt that quotes the interactive task's prompt as
@@ -2872,23 +2890,27 @@ stops during it.
 
 ### Forgetting, reset and export
 
-**Forget user** ends the user's chats, stops their dream and waits until the
-pass has moved past them, deletes their folder, and removes them from
-`users.json`. A project reset deletes `memory/`. A project file carries the
+**Forget user** blocks new bindings under the registry lock. A queued dream
+claims its user before rechecking the registry. Root ends the user's chats,
+stops their consolidation, cancels publication of any pending build and
+removes their folder and registry entry. Only root can create a user folder.
+Deleting one fact by ID leaves the free-text profile for the writer to review.
+See [Forgetting and reset](memory.md#6-forgetting-and-reset) for the scope.
+A project reset deletes `memory/`. A project file carries the
 Chat server's memory settings and no user data.
 
 ### The editor
 
-- **The Memory tab** shows on the interactive task while memory is on, and on
-  any task whose saved schema is not empty. `memoryMark` and `memoryFlag`
-  pulse until the profile sections and fact categories are filled.
-- **The Agent tab** shows the memory tools as pills on the interactive task.
-  They are never written to `allowed_tools`. They are grayed out while memory
-  is off.
-- **The Chat server channel page** has the memory switch, and while it is on,
-  Channel and Memory sub-tabs. `get_channel` returns the memory settings, and
-  the embedding models with whether each key is stored.
-- **The Memory page's requests** are `set_channel_memory`,
+- **The Agent tab** shows **Enable memory** below **Interactive** when the
+  task is interactive and the workflow input is Chat server. The memory tools
+  appear as fixed pills, grayed out while memory is off. They are never
+  written to `allowed_tools`.
+- **The Memory tab** combines the task's schema with memory settings,
+  Dreaming and Users. `memoryMark` and `memoryFlag` pulse until the profile
+  sections and fact categories are filled. A saved schema remains editable
+  on its own when the task cannot use memory. That view never requests user
+  data. `get_channel` returns the settings and embedding model choices.
+- **The memory controls** use `set_channel_memory`,
   `list_memory_users`, `get_user_memory`, `set_user_memory_profile`,
   `delete_user_memory_fact` and `forget_user_memory`. Their replies carry
   users' emails, profiles and facts, so root sends them unlogged and keeps
@@ -4178,8 +4200,11 @@ inspects first and reports what to do as a plain startup failure.
 which `.github/workflows/release.yml` runs, pushes both images to GHCR, then writes
 their references, each with its version tag and digest, into `semagentic/images.json`
 in the wheel. The images have to be pushed first because the digest does not exist
-until then. A test bundle comes from the same script and the same steps. It loads
-the images into local Docker instead, and `images.json` names them by local tag. `constants.py` reads that file,
+until then. Before publishing to PyPI, the release workflow installs the
+wheel in an isolated environment and runs `semagentic --help` to check that
+the CLI imports its packaged modules. A test bundle comes from the same
+script and the same steps. It loads the images into local Docker instead,
+and `images.json` names them by local tag. `constants.py` reads that file,
 so the image is still fixed by the build and not by the user's environment.
 `pull_published_images` downloads what is missing when `semagentic serve` starts, and
 sends the progress to stderr, where it cannot reach the protocol. The file is

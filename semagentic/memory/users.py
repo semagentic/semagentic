@@ -15,19 +15,21 @@ import json
 import os
 import secrets
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from ..runtime.errors import MemoryStoreError
-from .files import memory_root, new_user_id, valid_user_id
+from .files import memory_root, new_user_id, user_folder, valid_user_id
 
 USERS_FILE = "users.json"
 # How many of an account's chats are kept: enough for every chat still open.
 MAX_CHATS_PER_USER = 100
 
 _lock = threading.Lock()
+_deleting: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,16 @@ def users_path() -> Path:
     return memory_root() / USERS_FILE
 
 
+def _prepare_folder(user_id: str) -> None:
+    """Only root creates user folders, while the registry lock protects the grant."""
+    if user_id in _deleting:
+        raise MemoryStoreError("this user is being forgotten", code="memory.users.deleting")
+    try:
+        user_folder(user_id).mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise MemoryStoreError(f"could not open the user's memory: {e}", code="memory.users.folder") from e
+
+
 def resolve_user(account: str, email: str, chat: str) -> str:
     """The ``user_id`` of ``account``, made the first time, with ``email`` and ``chat`` recorded."""
     if not account:
@@ -57,6 +69,7 @@ def resolve_user(account: str, email: str, chat: str) -> str:
         if entry is None:
             entry = {"user_id": new_user_id(), "email": email, "chats": [], "created_at": _now()}
             accounts[account] = entry
+        _prepare_folder(entry["user_id"])
         entry["email"] = email
         chats = [known for known in entry["chats"] if known != chat] + [chat]
         entry["chats"] = chats[-MAX_CHATS_PER_USER:]
@@ -69,6 +82,8 @@ def user_for_chat(chat: str) -> Optional[MemoryUser]:
     with _lock:
         for account, entry in _read().items():
             if chat in entry["chats"]:
+                if entry["user_id"] in _deleting:
+                    raise MemoryStoreError("this user is being forgotten", code="memory.users.deleting")
                 return _user(account, entry)
     return None
 
@@ -77,16 +92,37 @@ def list_users() -> List[MemoryUser]:
     """Every user, by email."""
     with _lock:
         accounts = _read()
-    users = [_user(account, entry) for account, entry in accounts.items()]
+        users = [_user(account, entry) for account, entry in accounts.items() if entry["user_id"] not in _deleting]
     return sorted(users, key=lambda user: (user.email.lower(), user.account))
 
 
-def get_user(user_id: str) -> Optional[MemoryUser]:
+def get_user(user_id: str, *, prepare: bool = False) -> Optional[MemoryUser]:
     with _lock:
+        if user_id in _deleting:
+            return None
         for account, entry in _read().items():
             if entry["user_id"] == user_id:
+                if prepare:
+                    _prepare_folder(user_id)
                 return _user(account, entry)
     return None
+
+
+@contextmanager
+def forgetting(user_id: str) -> Iterator[MemoryUser]:
+    """Block chat and dream admission for this identity while root drains its sessions."""
+    with _lock:
+        user = next((_user(account, entry) for account, entry in _read().items()
+                     if entry["user_id"] == user_id), None)
+        if user is None or user_id in _deleting:
+            raise MemoryStoreError("there is no active user with this id", code="memory.users.inactive")
+        _deleting.add(user_id)
+    try:
+        yield user
+        remove_user(user_id)
+    finally:
+        with _lock:
+            _deleting.discard(user_id)
 
 
 def remove_user(user_id: str) -> None:

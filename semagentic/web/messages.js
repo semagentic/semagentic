@@ -122,6 +122,7 @@ const PROBLEM_MESSAGES = {
 
 // What each server error the page has a message for says, by its code.
 const ERROR_MESSAGES = {
+  "memory.files.profile_changed": () => "The profile changed. Merge the saved changes into your draft before saving again.",
   "root.server.keychain_locked": () => "Unlock the keychain before starting the server.",
   "root.server.workflow_not_running": () => "Start the server to use chats or calls.",
   "supervisor.workspace.code_read_only": () => "Stop the server before changing task code.",

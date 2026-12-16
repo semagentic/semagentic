@@ -66,13 +66,8 @@ DEFAULT_ADMISSION = {
     CHAT_SERVER: ADMIT_ANYONE,
 }
 
-# How many conversations on a channel may be open at once, until the operator
-# chooses; 0 is no limit. A chat server's bubble is on a page anyone can find,
-# and each open conversation runs its own supervisor and spends the owner's
-# model credit.
-DEFAULT_MAX_OPEN_CHATS = {
-    CHAT_SERVER: 10,
-}
+# Each concurrent chat runs its own supervisor and spends the owner's model credit.
+DEFAULT_MAX_OPEN_CHATS = 100
 MAX_OPEN_CHATS_LIMIT = 1000
 
 # The longest chat server address a chat server channel accepts.
@@ -239,9 +234,7 @@ class ChannelSpec:
     # The chat server channel's chat server address: the base its endpoints are under.
     # Empty until the operator sets it, and on every other channel.
     service_url: str = ""
-    # The most conversations on this channel that may be open at once; 0 is
-    # no limit.
-    max_open_chats: int = 0
+    max_open_chats: int = DEFAULT_MAX_OPEN_CHATS
     # Per-user memory. Only the chat server channel has it, and it is off
     # until the operator turns it on.
     memory: MemoryConfig = field(default_factory=MemoryConfig)
@@ -292,7 +285,7 @@ class ChannelSpec:
         if rendering not in RENDERINGS:
             raise EigenError(f"channel {channel}: rendering must be one of {', '.join(RENDERINGS)}", code="relay.spec.channel_rendering_must")
         check_channel_rendering(channel, rendering)
-        max_open_chats = check_max_open_chats(data.get("max_open_chats", DEFAULT_MAX_OPEN_CHATS.get(channel, 0)))
+        max_open_chats = stored_max_open_chats(data)
         app_secret_key = data.get("app_secret_key", "")
         memory = MemoryConfig.from_data(data.get("memory"), f"channel {channel}: memory")
         if data.get("memory") is not None and channel != CHAT_SERVER:
@@ -328,10 +321,8 @@ class ChannelSpec:
             "rendering": self.rendering,
             **({"app_secret_key": self.app_secret_key} if self.app_secret_key else {}),
             **({"service_url": self.service_url} if self.service_url else {}),
-            # Stored only when the operator chose something other than the
-            # channel's default, so a channel that has no cap stores nothing.
             **({"max_open_chats": self.max_open_chats}
-               if self.max_open_chats != DEFAULT_MAX_OPEN_CHATS.get(self.channel, 0) else {}),
+               if self.max_open_chats != DEFAULT_MAX_OPEN_CHATS else {}),
             # Stored once the operator has set it, so a channel without memory stores nothing.
             **({"memory": self.memory.to_dict()} if self.memory != MemoryConfig() else {}),
         }
@@ -414,11 +405,19 @@ def check_channel_rendering(channel: str, rendering: str) -> None:
 
 
 def check_max_open_chats(value) -> int:
-    """How many conversations may be open at once, as a whole number from 0, which is no limit."""
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_OPEN_CHATS_LIMIT:
-        raise EigenError(f"open chats must be a whole number from 0 to {MAX_OPEN_CHATS_LIMIT}",
+    """Validate a channel's limit on concurrent chats."""
+    if not _whole_within(value, (1, MAX_OPEN_CHATS_LIMIT)):
+        raise EigenError(f"Max concurrent chats must be a whole number from 1 to {MAX_OPEN_CHATS_LIMIT}",
                          code="relay.spec.max_open_chats")
     return value
+
+
+def stored_max_open_chats(settings: dict) -> int:
+    """Use the shared default for an omitted limit or a legacy integer zero."""
+    value = settings.get("max_open_chats", DEFAULT_MAX_OPEN_CHATS)
+    if type(value) is int and value == 0:
+        return DEFAULT_MAX_OPEN_CHATS
+    return check_max_open_chats(value)
 
 
 def default_channel_spec(channel: str) -> ChannelSpec:
@@ -431,5 +430,4 @@ def default_channel_spec(channel: str) -> ChannelSpec:
         secret_key=DEFAULT_SECRET_KEYS[name],
         provider_hosts=DEFAULT_PROVIDER_HOSTS.get(name, ()),
         admission=DEFAULT_ADMISSION.get(name, ADMIT_INVITED),
-        max_open_chats=DEFAULT_MAX_OPEN_CHATS.get(name, 0),
     )

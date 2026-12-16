@@ -69,8 +69,9 @@ def memory_section(schema: MemorySchemaSpec, profile: str, *, dream: bool, today
             f"To correct a fact, save the new version with {MEMORY_SAVE_TOOL} and replaces_id set to its id.",
             f"Keep the profile current with {MEMORY_UPDATE_PROFILE_TOOL}. It replaces the whole profile, so "
             "send all of it, organized by the profile sections.",
-            f"When they ask you to forget something, delete each matching fact with {MEMORY_FORGET_TOOL}, "
-            "and take it out of the profile.",
+            f"When they ask you to forget something, remove it from the profile with {MEMORY_UPDATE_PROFILE_TOOL} "
+            f"if present, then delete every matching fact with {MEMORY_FORGET_TOOL}. Keep unrelated details. "
+            "Check both steps before confirming. Do not save it again from earlier messages.",
         ]
     remember = [
         "Profile sections: " + "; ".join(schema.profile_sections),

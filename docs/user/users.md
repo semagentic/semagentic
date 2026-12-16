@@ -49,7 +49,7 @@ design and planned features, see
   - [The Memory tab](#the-memory-tab)
   - [Memory tools](#memory-tools)
   - [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in)
-  - [The Memory page](#the-memory-page)
+  - [Memory settings and users](#memory-settings-and-users)
   - [Dreaming](#dreaming)
   - [Where memory is kept](#where-memory-is-kept)
 - [Secrets](#secrets)
@@ -868,9 +868,10 @@ mcp_servers:
 The export contains the workflow, the currently selected external channel's
 `admission` and `rendering`, and configured MCP servers' URLs and optional
 `secret`, `header`, or `query`. For **Chat server** it also holds `service_url`,
-the chat server's address, and `memory`, the [memory settings](#the-memory-page),
-when they differ from the defaults. A channel's `max_open_chats` is written only when
-it is not the channel's default. The **Chat** channel exports no channel
+the chat server's address, and `memory`, the [memory settings](#memory-settings-and-users),
+when they differ from the defaults. A channel's `max_open_chats` is written only
+when it differs from 100. An older file with a value of `0` loads with the
+default of 100. The **Chat** channel exports no channel
 settings. Omitted channel rendering defaults to `static`.
 
 Allowed senders, invites, system settings, model lists, MCP approvals,
@@ -1573,10 +1574,12 @@ workflow. Changes affect subsequent messages without a restart.
 
 An admitted message can start containers and make requests using your model
 and tool credentials. The **Max conversations** setting limits saved chats.
-**Open chats at once** limits how many of the channel's conversations run at
-the same time. Someone who would open one more is told to try again later;
-nobody already chatting is cut off. A conversation stops counting once it goes
-idle. `0` is no limit. Chat server starts at 10, the other channels at 0.
+**Max concurrent chats** limits how many conversations can run at the same
+time on a channel. Each channel defaults to **100**. Enter a whole number
+from 1 to 1,000 to change it. When the channel reaches its limit, anyone
+opening another chat is asked to try again later. Existing chats continue
+and stop counting once they go idle.
+
 Choose **Anyone who can message it** when the service's membership and access
 controls match who you want using the workflow.
 For Discord, turning **Public Bot** off restricts who may add the bot to a
@@ -1924,15 +1927,17 @@ read and audit it with ordinary tools. See
 
 1. Press **Stop server**. Memory cannot be turned on or off while the server
    runs.
-2. Open **Workflow > Channels > Chat server** and tick **Enable memory**. The
-   page then shows **Channel** and **Memory** sub-tabs.
-3. Open the interactive task's **Memory** tab and fill it in, as
-   [The Memory tab](#the-memory-tab) describes. The server does not start
-   until it has profile sections and fact categories.
-4. Have your website tell the chat who is signed in, as
+2. In **Workflow > Settings**, choose **Chat server** as the input channel.
+3. Open the task that talks to visitors. On its **Agent** tab, set
+   **Interactive** to **Yes** and tick **Enable memory** just below it.
+   Clear the same checkbox to turn memory off.
+4. On that task's **Memory** tab, fill in **Profile sections** and
+   **Fact categories**. Both are required to start the server. The same tab
+   lets you configure [Dreaming](#dreaming) and choose its model.
+5. Have your website tell the chat who is signed in, as
    [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in)
    describes.
-5. Press **Start server**.
+6. Press **Start server**.
 
 ### The Memory tab
 
@@ -1951,14 +1956,16 @@ Click the icon to open the tab.
 Keep the task's **System prompt** about its role, tone and behaviour. The
 **Memory** tab says what to remember.
 
-The tab is saved in `workflow.yaml` as the task's `memory_schema`, and travels
-with the workflow when you export it. It holds no visitor's data. A task whose
-file has a schema keeps its **Memory** tab while memory is off, so you can
-see and clear it. Only the interactive task may have one.
+These four fields are saved in `workflow.yaml` as the task's `memory_schema`.
+They travel with the workflow and hold no visitor data. A saved schema stays
+visible for editing or removal even if you turn memory off, switch channels,
+or change **Interactive** to **No**. Only the interactive task can use it.
+The [memory settings and users](#memory-settings-and-users) appear below the
+schema while memory is enabled for that task.
 
 ### Memory tools
 
-On the interactive task's **Agent** tab, four memory tools appear under
+With **Chat server** selected, the interactive task's **Agent** tab shows four memory tools under
 **Actions allowed**. They cannot be removed and are not saved in
 `allowed_tools`. They are grayed out while memory is off. Other tasks never
 have them.
@@ -1967,13 +1974,15 @@ have them.
 | --- | --- | --- |
 | Search memory | `MemorySearch` | Finds the saved facts that best match a question. |
 | Save to memory | `MemorySave` | Saves one fact, or rewrites a saved one. |
-| Forget from memory | `MemoryForget` | Deletes one fact's file. No copy is kept. |
+| Forget from memory | `MemoryForget` | Deletes one fact and discards the visitor's search index. |
 | Update user profile | `MemoryUpdateProfile` | Replaces the visitor's whole profile. |
 
 The tools run in the gateway. They never ask for approval, whatever **Tool's
 permission** says, because they only reach the signed-in visitor's own
-memory. When a visitor asks the assistant to forget something, it deletes
-the facts that say it.
+memory. When a visitor asks the assistant to forget something, the assistant
+is instructed to remove it from the profile and delete matching facts.
+Deleting saved memory cannot retract text already in an open chat, message
+history, an audit log or a request sent to a model.
 
 At the start of each chat, the task's system prompt gains a **User memory**
 section. It holds the Memory tab's fields, the visitor's profile, and how to
@@ -2040,10 +2049,12 @@ each time:
   the visitor signs out, or a visitor who was not signed in signs in, the
   chat ends. The next message starts a new chat.
 
-### The Memory page
+### Memory settings and users
 
-Open **Workflow > Channels > Chat server > Memory**. Each change is saved at
-once.
+Open the interactive task's **Memory** tab and scroll below the schema.
+Changes to **Memory settings** and **Dreaming** save immediately. These
+settings and **Enable memory** stay with the project's Chat server
+configuration. Opening a workflow file alone cannot turn on memory.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -2052,7 +2063,7 @@ once.
 | **Facts per user** | 200 | The most facts a visitor may have, from 10 to 100,000. A new fact past it is refused until one is deleted or rewritten. |
 | **Dreaming** | Off | Tidy each visitor's memory on a schedule. See [Dreaming](#dreaming). |
 | **Schedule** | Every day at 3:00 AM in your browser's time zone | When dream passes run. The fields work as a [task's schedule](#schedule-fields) does. |
-| **Model** | The interactive task's model | The model a dream runs on. It may differ from the chat's model. |
+| **Model** | The interactive task's model | Under **Dreaming**, choose from the task's [model menu](#choosing-a-model). This choice applies only to dreams. Local models use their engine's default address. |
 | **Instructions** | Blank | Optional instructions added to what each dream is told. |
 
 **Last pass** shows when the next pass is due and how the last one went.
@@ -2062,12 +2073,18 @@ passes in a row, dreaming stops until you press **Resume**.
 **Users** lists each signed-in visitor by email, with how many facts they
 have. Click a visitor to open their memory:
 
-- Edit the profile and press **Save profile**.
+- Edit the profile and press **Save profile**. If another chat or a dream
+  changed the profile while you were editing, the page shows the latest saved
+  profile above your draft. Merge the changes and save again.
 - Type in **Filter facts** to find facts. Click a fact's trash icon to delete
-  it.
+  it. Edit the profile separately if it mentions the same information.
 - **Forget user** asks you to type `forget`. It ends the visitor's open chats
   and stops their dream, then deletes their memory folder and their entry in
-  the users list. There is no going back.
+  the users list. A returning visitor starts with empty memory.
+
+Deleting or rewriting a fact discards that visitor's search index immediately.
+Keyword search continues over the remaining facts. Vector search resumes
+after a successful rebuild. With dreaming off, keyword search still works.
 
 ### Dreaming
 
@@ -2078,7 +2095,11 @@ and gives each fact one of the fact categories. Then Semagentic rebuilds that
 visitor's search index.
 
 - Passes run on the dream's schedule while the server runs.
-- A pass picks only visitors whose facts changed since their index was built.
+- A pass picks visitors whose index is missing, whose facts changed, or whose
+  index was built with a different embedding setting.
+- If the facts have already been tidied, a pass can rebuild the index alone.
+  Changing embedding models or retrying a failed build skips the dream model
+  when the facts are unchanged.
 - A visitor with a chat open is skipped, and picked up by the next pass. A
   chat that opens during a visitor's dream stops it.
 - Each visitor's dream runs in a sandbox of its own, one visitor at a time. It
@@ -2091,8 +2112,10 @@ visitor's search index.
   visitors costs more.
 
 Search works without dreaming. Facts saved since the last index build are
-searched by keyword, and with no index at all every fact is. Vector search
-needs an embedding model and an index a dream has built.
+searched by keyword, and with no index at all every fact is. Choosing **None**
+stops new searches from using embeddings, including in open chats. If you
+select a different model, searches use keywords until a dream builds the
+visitor's index with that model.
 
 ### Where memory is kept
 
@@ -2102,6 +2125,8 @@ needs an embedding model and an index a dream has built.
   <user id>/
     profile.md                the visitor's profile
     facts/<fact id>.md        one fact per file
+    facts.rev                 a revision that changes on each fact edit
+    consolidated.sha256       a fingerprint of the last tidied facts
     index.sqlite              the search index a dream builds
 ```
 

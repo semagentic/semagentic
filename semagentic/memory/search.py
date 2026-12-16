@@ -19,7 +19,7 @@ from typing import Callable, Dict, List, Optional
 
 from ..index.store import index_files, search_index
 from ..runtime.errors import EigenError, SourceIndexError
-from .files import FACT_SUFFIX, Fact, index_file, read_facts
+from .files import FACT_SUFFIX, Fact, facts_revision, index_file, read_facts
 
 # How many results the index is asked for, as a multiple of how many are wanted:
 # some may be dropped for having changed.
@@ -42,14 +42,15 @@ class MemorySearch:
     notes: List[str] = field(default_factory=list)
 
 
-def search_memory(folder: Path, query: str, limit: int, embed: Optional[EmbedQuery] = None) -> MemorySearch:
+def search_memory(folder: Path, query: str, limit: int, *, embedding: str = "",
+                  embed: Optional[EmbedQuery] = None) -> MemorySearch:
     """The ``limit`` facts of the user at ``folder`` that best match ``query``.
 
-    ``embed`` embeds the query with the model the index was built with, when
-    the index has vectors. When it fails, the index is searched by keyword and
-    the notes say so.
+    Only embed the query when the index's model matches the configured one.
+    If embedding fails, the index is searched by keyword and the notes say so.
     """
     result = MemorySearch()
+    revision = facts_revision(folder)
     facts, unreadable = read_facts(folder)
     if unreadable:
         result.notes.append("could not read: " + "; ".join(unreadable))
@@ -62,7 +63,7 @@ def search_memory(folder: Path, query: str, limit: int, embed: Optional[EmbedQue
 
         def embed_query(model: str) -> Optional[bytes]:
             nonlocal how
-            if embed is None:
+            if not embedding or model != embedding or embed is None:
                 return None
             try:
                 vector = embed(model, query)
@@ -88,6 +89,16 @@ def search_memory(folder: Path, query: str, limit: int, embed: Optional[EmbedQue
             ranked.append(found)
             unindexed -= unchanged
             result.notes.append(f"{len(unchanged)} indexed facts by {how} search")
+    # A provider request can outlive a deletion or rewrite. Drop the old
+    # snapshot and answer from the current files without another provider call.
+    if revision != facts_revision(folder) or not folder.is_dir():
+        facts, unreadable = read_facts(folder)
+        current = {fact.id: fact for fact in facts}
+        unindexed = set(current)
+        ranked.clear()
+        result.notes = ["facts changed during search"]
+        if unreadable:
+            result.notes.append("could not read: " + "; ".join(unreadable))
     result.notes.append(f"{len(unindexed)} facts by keyword search")
     ranked.append(_keyword_ranked([current[fact_id] for fact_id in unindexed], query))
 

@@ -119,6 +119,10 @@ class SessionGrant:
         # The one user's memory this session reads and writes, when root bound
         # it to that user. Only root's registration over the control pipe sets it.
         self.memory = memory
+        # The profile this session last saw in its prompt or through an update.
+        self.profile_revision = ""
+        # A dream pages through these ids even when its own edits change the sort order.
+        self.memory_fact_ids: Optional[List[str]] = None
         self._clients: Dict[str, McpClient] = {}
         self._refused: Dict[str, str] = {}
         # One call at a time for the whole grant: a client matches a reply to

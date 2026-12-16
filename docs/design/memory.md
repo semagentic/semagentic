@@ -1,8 +1,9 @@
 # Per-user memory for the Chat server channel
 
-*Design and implementation plan for memory that lasts across conversations,
-kept per user, and given only to a workflow's interactive task and its
-dreamer.*
+*Memory lasts across conversations. Each user's interactive task and dreamer
+share one store. See [Forgetting and reset](#6-forgetting-and-reset) for the
+deletion contract and [Decisions and next steps](#12-decisions-and-next-steps)
+for where to pick up this work.*
 
 Section numbers written `§n.n` refer to
 [semagentic-architecture.md](semagentic-architecture.md).
@@ -25,9 +26,9 @@ is per user and per workflow. Seven rules bound the design:
 
 1. **Chat server channel only, and off until the operator turns it on.** The
    browser's Chat channel, Telegram, Discord, Slack, group chats and scheduled
-   chains never get memory. The switch is on **Workflow > Channels > Chat
-   server** and is stored with the channel's settings
-   (`.semagentic/channels/chat_server/config.json`), not in `workflow.yaml`.
+   chains never get memory. The switch appears below **Interactive** on the
+   interactive task's **Agent** tab. The project stores it with the channel's
+   settings in `.semagentic/channels/chat_server/config.json`.
    Opening someone else's `workflow.yaml` never turns memory on. A project file
    carries the channel's settings, the switch included, because it restores a
    whole project (§7).
@@ -74,7 +75,7 @@ interactive task, after **Code** (`Agent` · `Graph` · `Documents` · `Code` ·
 `Memory` · `Schedule` · `Test`). It stays visible on any task that already has
 a saved schema.
 
-The tab edits `NodeSpec.memory_schema` in `workflow.yaml`:
+The first four fields edit `NodeSpec.memory_schema` in `workflow.yaml`.
 
 - **Profile sections.** The sections each user's profile keeps. For health
   triage: `Symptoms`, `Medications`, `Allergies`, `Follow-ups`. For a
@@ -86,7 +87,9 @@ The tab edits `NodeSpec.memory_schema` in `workflow.yaml`:
   government IDs or passwords.
 
 The schema travels with the workflow and holds no user data. The live agent
-and the dreamer both follow it.
+and the dreamer both follow it. The rest of the tab shows **Memory settings**,
+**Dreaming** and **Users** only while this task can use memory. A task with
+an inactive schema can still edit or clear it without loading visitor data.
 
 ### The start gate
 
@@ -162,6 +165,8 @@ search and compare it with ordinary tools.
 .semagentic/memory/<user_id>/
     profile.md            the profile, organized by the schema's profile sections
     facts/<fact_id>.md    one fact per file
+    facts.rev             opaque revision changed on every fact mutation
+    consolidated.sha256   digest of the facts last successfully tidied
     index.sqlite          built from facts/ by the dream (§5)
 ```
 
@@ -183,15 +188,19 @@ room.
 
 ### Writing
 
-- The gateway writes every file to a temporary file and renames it into place,
-  so no reader sees half a file.
+- Root and the gateway lock the user's directory from the first check through
+  the write or deletion. Replacements use a temporary file renamed into place
+  so readers see a complete file. Searches run without the lock. Builds hold
+  it briefly to prepare each batch, open their temporary file and publish it.
 - The gateway names each fact file with a random id. The model never supplies
   a path. An id the model passes (`replaces_id`, `MemoryForget`) must name an
   existing file in that user's `facts/`.
 - `MemorySave` writes a new fact, or rewrites the fact named by `replaces_id`.
-- `MemoryForget` deletes the fact's file. When a user asks the agent to forget
-  something, it is deleted and no copy is kept.
-- `MemoryUpdateProfile` rewrites `profile.md`.
+- Deleting or replacing a fact discards the published index (§6). A new fact
+  leaves the index available for older facts.
+- `MemoryUpdateProfile` and the editor replace `profile.md` only if its SHA-256
+  still matches the profile the writer saw. On a conflict, the writer gets
+  the current profile to merge their edits into.
 
 ### Memory is data, not instructions
 
@@ -209,17 +218,16 @@ is a preference.
 
 `MemorySearch` combines the built index with a direct look at the files:
 
-- **The index** answers with keyword search (FTS5) and, when an embedding
-  model is set, vector search. It uses a flat scan or a FAISS index depending
-  on size, exactly as document search does (`index/vectors.py`). The two
-  result lists are merged by rank.
+- **The index** answers with keyword search (FTS5) and, when the configured
+  embedding model matches the index, vector search. It uses a flat scan or
+  a FAISS index depending on size, exactly as document search does
+  (`index/vectors.py`). The two result lists are merged by rank.
 - **A hit counts only if its file is unchanged since the build.** The build
   records each file's SHA-256 (`index/store.py`). A hit whose file was changed
   or deleted after the build is dropped.
 - **Files added or changed since the build are searched directly**, by keyword,
   and merged by rank with the rest. They get vectors at the next dream.
-- With no index yet, or with dreaming off, every file is searched directly by
-  keyword.
+- With no index yet, every file is searched directly by keyword.
 
 Search never writes. Saving never waits on an embedding call or an index
 build.
@@ -234,7 +242,7 @@ dream tidies each user's memory and then rebuilds that user's index.
 
 ### Settings
 
-On **Workflow > Channels > Chat server > Memory**:
+The interactive task's **Memory** tab has a **Dreaming** section with
 
 - dreaming on or off
 - a schedule, with the same fields as a task's schedule
@@ -262,20 +270,23 @@ schedule has a reserved name that no task can have.
 
 ### One pass
 
-1. **Pick the users whose memory changed.** A user needs a dream when their
-   index is missing or out of date: `index_status` reports a file added,
-   changed or removed since the build. No separate "last dreamed" record is
-   kept.
-2. **Skip anyone with an open conversation.** They stay out of date, so the
-   next pass picks them up.
-3. **Dream each user in turn.** For each user, Root starts a supervisor, as it
+1. **Check each queued identity again.** Root records the current user before
+   checking the registry so **Forget user** can stop a pass already in progress.
+   Skip a missing or retiring user and anyone with an open conversation.
+2. **Decide which work is due.** Changed facts need consolidation. A missing,
+   unreadable, stale or model-mismatched index needs a build. A current index
+   also counts as evidence of a completed consolidation for an existing store
+   with no `consolidated.sha256` yet.
+3. **Consolidate when needed.** Root starts a supervisor, as it
    does for a scheduled run (§1.9). Root never drives a sandbox itself: the
    process that holds Docker access never reads model output (§3.4). The
    supervisor runs one dream task that Root builds:
    - Its model and instructions come from the settings.
    - It is given the schema, the interactive task's system prompt as context it
      does not follow, and the user's profile. It reads the facts with
-     `MemoryListRecent`.
+     `MemoryListRecent`. Offset zero orders the fact IDs once. Later pages
+     read just their slice of that order, skipping deleted files. Deleting a
+     duplicate on page one cannot shift an unread fact off page two.
    - Its only tools are the memory tools for that one user: `MemorySearch`,
      `MemoryListRecent`, `MemorySave`, `MemoryForget` and
      `MemoryUpdateProfile`. It has no `Emit`, no edges, no `PublishFiles`, and
@@ -285,14 +296,15 @@ schedule has a reserved name that no task can have.
 
    The dreamer rewrites the profile, brings categories in line with the
    schema, merges duplicates, and deletes expired or replaced facts. Its
-   supervisor ends before the next user's starts.
-4. **Rebuild the index.** When a user's dream ends, Root rebuilds
-   `index.sqlite` from `facts/` with the document-index build (`build_index`).
-   That build writes a new file and renames it over the old one. It asks the
-   gateway for embeddings the way a source build does (`root/sources.py`).
+   supervisor ends before the next user's starts. Root records a digest of
+   the resulting fact IDs and file contents before requesting embeddings.
+4. **Rebuild when needed.** Root builds `index.sqlite` from `facts/` with the
+   document-index builder. It asks the gateway for embeddings using the model
+   selected at build time. A model change, a lost index or a failed build
+   can be handled in this step alone if the consolidated digest still matches.
 5. **Record the outcome.** A pass in which any user's dream failed is a failed
    pass. A dream that keeps failing therefore stops the schedule after three
-   passes, and its error shows on the Chat server's **Memory** page.
+   passes, and its error shows on the interactive task's **Memory** tab.
 
 ### Live chats during a pass
 
@@ -300,24 +312,45 @@ schedule has a reserved name that no task can have.
   user's dream and skip the rebuild. The user stays out of date for the next
   pass. The worst left behind is a half-finished merge, or a profile the live
   agent then rewrites. The next dream redoes both from the facts.
-- **Saves and deletions during a rebuild** do not race with it. The rebuild
-  only reads `facts/` and writes `index.sqlite`. The live tools only write
-  `facts/` and `profile.md`. A fact saved or changed during the build is
-  missing from the index or fails the hash check (§4), so search reads it
-  directly until the next dream. A fact deleted during the build is left out
-  of it.
+- **A mutation during a rebuild invalidates the candidate.** Each fact write
+  changes `facts.rev` under the user directory lock before changing Markdown.
+  A build captures that revision. It checks the revision and cancellation
+  under the same lock before each embedding batch, when opening its temporary
+  database and when renaming it into place. Embedding and constructing the
+  index run outside the lock. A stale build is discarded.
 
 ---
 
 ## 6. Forgetting and reset
 
-- **One fact.** `MemoryForget`, or **Delete** in the editor, deletes its file.
-- **One user.** **Forget user** in the editor ends that user's open
-  conversations and stops their dream, then deletes their folder and their
-  entry in `users.json`. Ending the conversations first keeps a live session
-  from writing into a folder that is being deleted.
-- **The project.** A project reset (`reset_project`) deletes
-  `.semagentic/memory/` with the rest of the project's state.
+**One fact.** `MemoryForget` and the editor's delete action discard the user's
+published index before removing the file. A rewrite also discards it because
+it can contain the previous text. If the index cannot be removed, the operation
+fails before changing the fact. Other users keep their indexes. Keyword search
+over the remaining Markdown works immediately, even with dreaming disabled.
+If a fact changes during a query embedding call, search drops those results
+and uses the current files. A later eligible pass restores vector search.
+
+**A request to forget a subject.** The agent must remove the subject from the
+free-text profile and delete every matching fact. Each file has its own write.
+Deleting a single fact by ID cannot identify paraphrases in the profile or
+other facts. The editor calls this out so the operator can review the profile.
+An editor deletion stops an active consolidation that could have seen the fact.
+
+**One user.** Root marks the identity as being deleted under the registry
+lock. It blocks new chat bindings, ends existing chats, stops the supervisor
+and revokes publication by an in-flight build. It removes the folder under
+its writer lock, then removes the account mapping. Only Root can create a
+user folder. A late gateway write cannot recreate it. A queued dream rechecks
+the old ID even if the same account has since returned with a fresh ID.
+
+**Scope.** These operations govern saved memory and its published index.
+They cannot retract text already in a prompt, a conversation transcript, an
+audit log or an in-flight provider request. A running build can finish work
+on a temporary file before discarding it. Never promise erasure of all copies.
+
+**The project.** A project reset (`reset_project`) deletes
+`.semagentic/memory/` with the rest of the project's state.
 
 ---
 
@@ -352,6 +385,8 @@ same settings.
         <user_id>/
             profile.md
             facts/<fact_id>.md
+            facts.rev
+            consolidated.sha256
             index.sqlite
 ```
 
@@ -470,18 +505,19 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   user's dream run.
 - `root/dream.py`: the dream pass of §5, armed through `Scheduler` under its
   reserved name. One supervisor per user. Stop a user's dream when their chat
-  opens. Rebuild the index after each user. Record the outcome.
+  opens. Guard publication and retry indexing independently. Record the outcome.
 - **Forget user** ends the user's conversations and dream before deleting the
   folder.
 - `delete_project_files()` includes `memory/`.
 
 ### Gateway (`mcp/tools.py`, `gateway/memory.py`, `gateway/worker.py`)
 
-- `MemoryGrant` on `SessionGrant`, set only through `register_session` on the
-  control pipe.
+- Root gives a `SessionGrant` its `MemoryGrant` through `register_session` on
+  the control pipe. The pipe also carries `set_memory_embedding` to update
+  the search model for open sessions and later registrations.
 - `gateway/memory.py`: `describe(grant)` (the tool schemas),
-  `session_context(grant)` (the `# User memory` section: the schema, the
-  framed profile, and how to use the tools), and `invoke(grant, name, input,
+  `session_context(session)` (the `# User memory` section with the schema, the
+  framed profile, and how to use the tools), and `invoke(session, name, input,
   post)` (the tools, against that user's folder only).
 - `worker.py` advertises and serves them, answers the `memory_context` frame
   with `session_context`, and refuses a call from a session with no memory
@@ -506,16 +542,14 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 - The interactive task's **Memory** tab (§2), with `memoryMark(task)` and
   `memoryFlag(task)` beside `sourcesMark`, `sourcesFlag` and
   `codeRegistrationMark`.
-- On an interactive task's **Agent** tab, the memory tools show as fixed pills
-  that are never written to `allowed_tools`. They are active when the channel
-  is Chat server with memory on. Otherwise they are grayed out, with a tooltip
-  saying where to turn memory on. Tasks that are not interactive do not show
-  them.
-- **Workflow > Channels > Chat server** gains an **Enable memory** switch, off
-  by default. When it is on, the page shows **Channel** and **Memory**
-  sub-tabs (`fileTabBar`). **Memory** holds the embedding model, the caps, the
-  dream settings with the last pass's outcome and **Run now**, and the users
-  list. For each user, the list shows the email, the profile (editable), the
+- When the workflow targets Chat server and **Interactive** is **Yes**, the
+  task's **Agent** tab shows **Enable memory** below **Interactive**. The
+  checkbox is off by default and locked while the server runs. Fixed memory
+  tool pills are grayed out until enabled and never written to `allowed_tools`.
+- The task's **Memory** tab holds the schema, the embedding model, the caps, the dream
+  settings with the last pass's outcome and **Run now**, and the users
+  list. Dreaming shares the task's model picker and saves the model ID in
+  `dream.model`. For each user, the list shows the email, the profile (editable), the
   facts (searchable and deletable), and **Forget user**, which asks for
   confirmation. The last pass's outcome comes from `list_schedules`, under the
   dream's reserved name `:dream`.
@@ -543,9 +577,9 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   never do. Export and import round-trip the settings and carry no user data.
   Reset and **Forget user** delete the folder.
 - **Dream** (`tests/test_memory_dream.py`): armed through the Scheduler under
-  the reserved name. Picks only users whose index is out of date. Skips a user
-  with an open conversation. Stops a user's dream when their chat opens.
-  Rebuilds the index after each user. A failed dream fails the pass.
+  the reserved name. Skips open chats and forgotten users. Stops a user's
+  dream when their chat opens. Tests index-only retries, model changes and
+  deletion while a provider call is in flight. A failed dream fails the pass.
 - **Security suite (§8.2)** (`tests/test_memory_isolation.py`): user A cannot
   reach user B's folder. A supervisor or sandbox cannot name a `user_id` or a
   path. A worker task gets no memory tools and is refused on a direct gateway
@@ -582,3 +616,61 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
    `GET /api/relay/messages`.
 5. **[relay.md](relay.md)**: "history" where it means a conversation's
    messages.
+
+---
+
+## 12. Decisions and next steps
+
+### Why keep retrieval
+
+| Source | How it reaches the model | What it is for |
+| --- | --- | --- |
+| Profile | Included once in the session prompt | Stable details useful in most conversations |
+| User facts | Selected by `MemorySearch` | Personal history relevant to this turn |
+| Task documents | Selected by `DocumentSearch` | Reference material supplied by the workflow author |
+
+The profile saves repeated lookups. Retrieving selected facts is a form of
+retrieval-augmented generation over personal memory. The Markdown files are
+authoritative. The index is a disposable accelerator and enables semantic
+matches when a question and a fact share few words. Consolidation can read
+the files directly. Keep both stages on one schedule and keep expensive
+work off the chat path.
+
+### What the measurements tell us
+
+A local check used short synthetic facts, a keyword query matching five
+files, and no provider calls. Median elapsed times over three searches were
+about 37 ms for 200 facts, 182 ms for 1,000 and 916 ms for 5,000 without an
+index. With a keyword index they were 37, 182 and 892 ms. Both paths read,
+parse and hash every file. A separate index lookup plus five file reads
+took about 1 ms but omitted freshness checks. These timings describe one
+machine and workload. The 100,000-fact configuration ceiling is not a tested
+capacity target. The default is 200 per user.
+
+### Where to resume
+
+1. **Measure retrieval quality and latency.** Repeat the experiment with
+   realistic sizes and paraphrased questions. Track file reads, missed
+   matches, stale hits and time spent in provider calls. Test with dreaming
+   disabled and after a failed build.
+2. **Avoid a full scan per query.** Explore tracking added, changed and
+   removed IDs alongside the published revision. Query the index, check
+   candidate files, and search the changed set directly. Account for manual
+   edits and interrupted writes before relying on the change tracking.
+3. **Reduce rebuild cost.** Evaluate incremental SQLite keyword updates and
+   reusing embeddings for unchanged content under the same model. Remove
+   obsolete text and vectors on forget. Retain the discard-and-rebuild path
+   for recovery. No live write should wait for the embedding provider.
+4. **Bound consolidation cost.** Paging avoids repeated directory scans,
+   but the model still reads every fact. Try changed facts plus related
+   memories, with periodic full reviews for expiry and missed duplicates.
+   Compare token use, runtime and missed corrections against a full pass.
+5. **Revisit storage only with evidence.** Consider a database as the
+   authoritative store if measured workloads require it. Preserve per-user
+   isolation, inspectability and deletion semantics in any migration.
+
+For every step, rerun the deletion races in `tests/test_memory_dream.py`,
+the file and search tests in `tests/test_memory_store.py`, and the gateway
+and identity cases in `tests/test_memory_isolation.py` and
+`tests/test_memory_flow.py`. A stale build must never restore a forgotten
+fact or recreate a forgotten user's folder.

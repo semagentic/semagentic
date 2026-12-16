@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import struct
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,8 +13,12 @@ import pytest
 from semagentic.gateway import memory as user_memory
 from semagentic.gateway import worker as worker_mod
 from semagentic.graph.spec import DREAM_TOOLS, MEMORY_LIST_RECENT_TOOL, MEMORY_TOOLS, MemorySchemaSpec
+from semagentic.index.store import build_index
 from semagentic.mcp.tools import SessionGrant
-from semagentic.memory.files import FactFields, fact_path, read_facts, save_fact, user_folder, write_profile
+from semagentic.memory.files import (
+    FactFields, delete_fact, fact_path, facts_folder, index_file, profile_revision, read_facts,
+    save_fact, user_folder, write_profile,
+)
 from semagentic.memory.grant import MemoryGrant
 from semagentic.memory.users import get_user, resolve_user, user_for_chat
 from semagentic.relay.message import InboundMessage
@@ -31,6 +37,12 @@ BEN = "u_" + "b" * 16
 SCHEMA = MemorySchemaSpec(profile_sections=("Timezone",), fact_categories=("Meeting",))
 
 
+@pytest.fixture(autouse=True)
+def memory_folders():
+    for user_id in (ANA, BEN):
+        user_folder(user_id).mkdir(parents=True)
+
+
 def grant(user_id, dream=False):
     return MemoryGrant(folder=str(user_folder(user_id)), schema=SCHEMA, max_profile_chars=1000, max_facts=50,
                        source_conv="c_" + user_id, dream=dream)
@@ -41,7 +53,7 @@ def fact(user_id, text):
 
 
 def call(memory, tool, **input):
-    return user_memory.invoke(memory, tool, input, post=None).to_wire()
+    return user_memory.invoke(SessionGrant(memory=memory), tool, input, post=None).to_wire()
 
 
 def frame(session, method="invoke", **fields) -> dict:
@@ -56,6 +68,69 @@ def test_a_users_search_finds_only_their_own_facts():
     fact(BEN, "Weekly sync with Dana")
 
     assert "No fact matched" in json.dumps(call(grant(ANA), "MemorySearch", query="Dana"))
+
+
+def test_a_dream_pages_once_and_its_own_deletions_do_not_shift_the_next_page(monkeypatch):
+    memory = grant(ANA, dream=True)
+    session = SessionGrant(memory=memory)
+    for text in ("one", "two", "three", "four"):
+        fact(ANA, text)
+    ordered = read_facts(memory.path)[0]
+    first = frame(session, tool="MemoryListRecent", input={"limit": 2})
+    assert ordered[0].id in json.dumps(first["content"])
+    delete_fact(memory.path, ordered[0].id)
+    delete_fact(memory.path, ordered[2].id)
+    monkeypatch.setattr(user_memory, "read_facts", lambda folder: pytest.fail("rescanned the folder"))
+    second = frame(session, tool="MemoryListRecent", input={"offset": 2, "limit": 2})
+    assert ordered[3].id in json.dumps(second["content"])
+    assert ordered[2].id not in json.dumps(second["content"])
+
+
+def test_search_rechecks_facts_after_embedding(monkeypatch):
+    memory = replace(grant(ANA), embedding="openai/text-embedding-3-small")
+    gone = fact(ANA, "Weekly sync with Dana")
+    vector = struct.pack("<ff", 1, 0)
+    build_index(facts_folder(memory.path), index_file(memory.path), memory.embedding, lambda texts: [vector] * len(texts))
+
+    def embed(*args):
+        delete_fact(memory.path, gone.id)
+        return [vector]
+
+    monkeypatch.setattr(user_memory, "embed_texts", embed)
+    assert "No fact matched" in json.dumps(call(memory, "MemorySearch", query="Dana"))
+
+
+def test_memory_search_embeds_only_with_the_current_matching_model(monkeypatch):
+    model = "openai/text-embedding-3-small"
+    memory = replace(grant(ANA), embedding=model)
+    fact(ANA, "Weekly sync with Dana")
+    vector = struct.pack("<ff", 1, 0)
+    build_index(facts_folder(memory.path), index_file(memory.path), model, lambda texts: [vector] * len(texts))
+    calls = []
+
+    def embed(model, texts, post):
+        calls.append((model, texts))
+        return [vector]
+
+    monkeypatch.setattr(user_memory, "embed_texts", embed)
+    sessions = worker_mod._Sessions()
+    sessions.register("chat", "token", tools={"memory": memory.to_wire()})
+
+    def search(session):
+        reply = frame(sessions.grant_for(session), tool="MemorySearch", input={"query": "Dana"})
+        assert reply["ok"] and "Weekly sync" in json.dumps(reply["content"])
+        return json.dumps(reply["content"])
+
+    assert "keyword and vector" in search("chat")
+    assert calls == [(model, ["Dana"])]
+    calls.clear()
+    sessions.set_memory_embedding("")
+    assert "keyword and vector" not in search("chat")
+    sessions.register("later", "token", tools={"memory": memory.to_wire()})
+    assert "keyword and vector" not in search("later")
+    sessions.set_memory_embedding("openai/text-embedding-3-large")
+    assert "keyword and vector" not in search("chat")
+    assert calls == []
 
 
 @pytest.mark.parametrize("tool, input", [
@@ -146,9 +221,10 @@ def test_the_account_and_email_never_reach_a_child_a_grant_or_a_prompt():
     child = root.submit(InboundMessage("chat_server", "c_one", "c_one", "1", "hello",
                                        user_account="acct-secret-1", user_email="ana@example.com"))
     memory = root.grant(child)
-    write_profile(memory.path, "## Timezone\nEurope/Berlin", 1000)
+    write_profile(memory.path, "## Timezone\nEurope/Berlin", 1000, expected_revision=profile_revision(""))
     try:
-        sent = json.dumps(child.requests) + json.dumps(memory.to_wire()) + user_memory.session_context(memory)
+        context = user_memory.session_context(SessionGrant(memory=memory))
+        sent = json.dumps(child.requests) + json.dumps(memory.to_wire()) + context
         written = b"".join(path.read_bytes() for path in Path(child.execution_root).rglob("*") if path.is_file())
         for private in ("acct-secret-1", "ana@example.com"):
             assert private not in sent

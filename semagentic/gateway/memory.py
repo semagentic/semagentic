@@ -1,9 +1,8 @@
 """The memory tools: one user's profile and facts, read and written for one session.
 
-Served by the gateway, because the memory folder is never mounted in a
-sandbox, and a search over an index with vectors embeds the query with the
-user's key. Which user's folder a session reaches is in its grant, which root
-wrote: no tool's input names a user or a path, and a fact id the model passes
+The gateway serves these tools because the memory folder is never mounted
+in a sandbox and vector search uses the user's key. Root's grant names the
+folder. No tool input names a user or a path, and a fact id the model passes
 must be one of that user's facts.
 
 Offered only to a session with a memory grant: the interactive task of a Chat
@@ -23,16 +22,19 @@ from ..graph.spec import (
     MEMORY_UPDATE_PROFILE_TOOL,
 )
 from ..index.embed import Post, embed_texts
+from ..mcp.tools import SessionGrant
 from ..memory.files import (
     MAX_FACT_CHARS,
     FactFields,
     delete_fact,
+    profile_revision,
+    read_fact,
     read_facts,
     read_profile,
     save_fact,
     write_profile,
 )
-from ..memory.framing import framed_facts, memory_section
+from ..memory.framing import framed, framed_facts, memory_section
 from ..memory.grant import MemoryGrant
 from ..memory.search import search_memory
 from ..runtime.errors import MemoryStoreError, ToolError
@@ -70,7 +72,7 @@ def describe(grant: MemoryGrant) -> List[dict]:
                  "replaces_id": {"type": "string", "description": "The id of the saved fact this one rewrites"},
              }, ["text", "category"]),
         _row(MEMORY_FORGET_TOOL,
-             "Delete one saved fact by its id. No copy is kept.",
+             "Delete one saved fact by its id. Remove any mention from the profile with MemoryUpdateProfile too.",
              {"id": {"type": "string", "description": "The fact's id"}}, ["id"]),
         _row(MEMORY_UPDATE_PROFILE_TOOL,
              "Replace this person's whole profile with new text, organized by the profile sections. At most "
@@ -85,38 +87,42 @@ def describe(grant: MemoryGrant) -> List[dict]:
             {
                 "offset": {"type": "integer", "description": "How many facts to skip (default 0)"},
                 "limit": {"type": "integer", "description": f"Facts per page (default {DEFAULT_PAGE}, cap {MAX_PAGE})"},
-            }, [], parallel=True))
+            }, []))
     return rows
 
 
-def session_context(grant: MemoryGrant) -> str:
+def session_context(session: SessionGrant) -> str:
     """The ``# User memory`` part of the session's system prompt, with the profile as it is now."""
+    grant = session.memory
     try:
         profile = read_profile(grant.path)
     except MemoryStoreError as e:
         raise ToolError(str(e)) from e
+    session.profile_revision = profile_revision(profile)
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d") if grant.dream else ""
     return memory_section(grant.schema, profile, dream=grant.dream, today=today)
 
 
-def invoke(grant: MemoryGrant, name: str, input: dict, post: Post) -> ToolResultContent:
+def invoke(session: SessionGrant, name: str, input: dict, post: Post) -> ToolResultContent:
     """Answer one call to a memory tool, against the granted user's folder only."""
-    if name not in grant.tools():
+    if session.memory is None or name not in session.memory.tools():
         raise ToolError(f"{name} is not one of this session's memory tools")
     try:
-        return ToolResultContent.text(_answer(grant, name, input, post))
+        return ToolResultContent.text(_answer(session, name, input, post))
     except MemoryStoreError as e:
         raise ToolError(str(e)) from e
 
 
-def _answer(grant: MemoryGrant, name: str, input: dict, post: Post) -> str:
+def _answer(session: SessionGrant, name: str, input: dict, post: Post) -> str:
+    grant = session.memory
     folder = grant.path
     if name == MEMORY_SEARCH_TOOL:
         query = req_str(input, "query").strip()
         if not query:
             raise ToolError("query is empty")
         limit = max(1, min(opt_int(input, "max_results", DEFAULT_MAX_RESULTS), MAX_RESULTS_CAP))
-        found = search_memory(folder, query, limit, lambda model, text: embed_texts(model, [text], post)[0])
+        found = search_memory(folder, query, limit, embedding=grant.embedding,
+                              embed=lambda model, text: embed_texts(model, [text], post)[0])
         lines = ["Searched: " + "; ".join(found.notes)]
         lines.append(framed_facts(found.facts) if found.facts else "No fact matched.")
         return "\n".join(lines)
@@ -143,19 +149,44 @@ def _answer(grant: MemoryGrant, name: str, input: dict, post: Post) -> str:
         return f"Deleted fact {fact_id}."
     if name == MEMORY_UPDATE_PROFILE_TOOL:
         profile = req_str(input, "profile")
-        write_profile(folder, profile, grant.max_profile_chars)
+        try:
+            session.profile_revision = write_profile(folder, profile, grant.max_profile_chars,
+                                                     expected_revision=session.profile_revision)
+        except MemoryStoreError as e:
+            if e.code != "memory.files.profile_changed":
+                raise
+            current = read_profile(folder)
+            session.profile_revision = profile_revision(current)
+            raise ToolError("The profile changed. Merge your edits into the current profile and try again.\n"
+                            + framed(current)) from e
         return f"Saved the profile ({len(profile.strip())} of {grant.max_profile_chars} characters)."
     # MEMORY_LIST_RECENT_TOOL, which only a dream is given.
     offset = max(0, opt_int(input, "offset", 0))
     limit = max(1, min(opt_int(input, "limit", DEFAULT_PAGE), MAX_PAGE))
-    facts, unreadable = read_facts(folder)
-    page = facts[offset:offset + limit]
-    lines = [f"Facts {offset + 1} to {offset + len(page)} of {len(facts)}, most recently changed first."
-             if page else f"No facts after the first {min(offset, len(facts))} of {len(facts)}."]
+    # Keep the order, never a copy of a deleted fact's text. Starting at
+    # offset zero opens a fresh listing.
+    if session.memory_fact_ids is None or offset == 0:
+        facts, unreadable = read_facts(folder)
+        session.memory_fact_ids = [fact.id for fact in facts]
+        page = facts[offset:offset + limit]
+    else:
+        page, unreadable = [], []
+        for fact_id in session.memory_fact_ids[offset:offset + limit]:
+            try:
+                page.append(read_fact(folder, fact_id))
+            except MemoryStoreError as e:
+                if e.code != "memory.files.fact_missing":
+                    unreadable.append(f"{fact_id}: {e}")
+    total = len(session.memory_fact_ids)
+    end = min(offset + limit, total)
+    lines = [f"Facts {offset + 1} to {end} of {total}, most recently changed first."
+             if offset < total else f"No facts after the first {total} of {total}."]
     if unreadable:
         lines.append("Could not read: " + "; ".join(unreadable))
     if page:
         lines.append(framed_facts(page))
+    if end < total:
+        lines.append(f"Continue with offset {end}.")
     return "\n".join(lines)
 
 

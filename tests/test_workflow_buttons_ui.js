@@ -181,6 +181,15 @@ test("each channel is shown by its label", () => {
   assert.equal(run('inputLabel("chat_server")'), "Chat server");
 });
 
+test("Chat server uses the chat bubble in Channels and the input picker", () => {
+  const run = editor();
+  run(fs.readFileSync(path.join(__dirname, "../semagentic/web/icons.js"), "utf8"));
+  run('const panel = document.getElementById("panel"); renderChannelsPanel(panel);');
+  assert.match(run("ICON_SYMBOLS"), /id="i-message-circle"/);
+  assert.match(run("panel.innerHTML"), /href="#i-message-circle"\/><\/svg><span>Chat server<\/span>/);
+  assert.match(run('inputChannelOption("chat_server")'), /href="#i-message-circle"/);
+});
+
 test("the chat server channel can be chosen only once both its token and its chat server address are set", () => {
   const run = editor();
   const menu = () => {
@@ -200,22 +209,35 @@ test("the chat server channel's settings ask for its address and leave out the r
   const run = editor();
   run(`channelInfo("chat_server").settings = {token_present: true, running: false, admission: "invited",
          rendering: "static", allow_from: [], credentials: {CHAT_SERVER_TOKEN: "CHAT_SERVER_TOKEN"},
-         service_url: "https://shop.example/chat/api", max_open_chats: 10};
+         service_url: "https://shop.example/chat/api", max_open_chats: 100};
        channelInvite = {channel: "chat_server", code: "K7P2QX9M"};`);
   const html = run('renderChannelSettings("chat_server")');
 
   assert.match(html, /id="channelServiceUrl" value="https:\/\/shop.example\/chat\/api"/);
-  assert.match(html, /id="channelMaxOpen"[^>]*value="10"/);
+  assert.match(html, /id="channelMaxOpen"[^>]*value="100"/);
   assert.doesNotMatch(html, /id="channelRendering"/);
   assert.match(html, /<code>\/invite K7P2QX9M<\/code>/);
 
   run(`channelInfo("telegram").settings = {token_present: true, running: false, admission: "invited",
-         rendering: "static", allow_from: [], credentials: {}, service_url: "", max_open_chats: 0};
+         rendering: "static", allow_from: [], credentials: {}, service_url: "", max_open_chats: 5};
        channelInvite = {channel: "telegram", code: "K7P2QX9M"};`);
   const telegram = run('renderChannelSettings("telegram")');
   assert.doesNotMatch(telegram, /id="channelServiceUrl"/);
+  assert.doesNotMatch(telegram, /id="memoryEnabled"/);
+  assert.match(telegram, /id="channelMaxOpen"[^>]*value="5"/);
   assert.match(telegram, /id="channelRendering"/);
   assert.match(telegram, /<code>\/start K7P2QX9M<\/code>/);
+});
+
+test("every channel requires a positive Max concurrent chats limit", () => {
+  const run = editor();
+  for (const channel of run("Object.keys(CHANNELS)")) {
+    run(`channelInfo("${channel}").settings = {allow_from: [], max_open_chats: 100};`);
+    const html = run(`renderChannelSettings("${channel}")`);
+    assert.match(html, /Max concurrent chats/);
+    assert.match(html, /id="channelMaxOpen"[^>]*min="1" max="1000" required[^>]*value="100"/);
+    assert.doesNotMatch(html, /no limit|unlimited/i);
+  }
 });
 
 test("the chat server channel's settings are sent to root by the names root takes", async () => {
@@ -224,17 +246,17 @@ test("the chat server channel's settings are sent to root by the names root take
        globalThis.render = () => {};
        session.conn = { request: async (method, params) => { sent.push([method, params]); return {}; } };
        channelInfo("chat_server").settings = {token_present: true, running: false, admission: "invited",
-         rendering: "static", allow_from: [], credentials: {}, service_url: "", max_open_chats: 10};
+         rendering: "static", allow_from: [], credentials: {}, service_url: "", max_open_chats: 100};
        wireChannelSettings("chat_server");
        document.getElementById("channelServiceUrl").value = "https://shop.example/chat/api";`);
   await run(`document.getElementById("channelServiceUrl").onchange()`);
-  await run(`document.getElementById("channelMaxOpen").onchange({target: {value: " 4 "}})`);
-  await run(`document.getElementById("channelMaxOpen").onchange({target: {value: ""}})`);
+  const change = run(`document.getElementById("channelMaxOpen").onchange`);
+  await change({target: {reportValidity: () => false, valueAsNumber: 0}});
+  await change({target: {reportValidity: () => true, valueAsNumber: 4}});
 
   assert.equal(run("JSON.stringify(sent)"), JSON.stringify([
     ["set_channel_service_url", {channel: "chat_server", service_url: "https://shop.example/chat/api"}],
     ["set_channel_max_open_chats", {channel: "chat_server", max_open_chats: 4}],
-    ["set_channel_max_open_chats", {channel: "chat_server", max_open_chats: 0}],
   ]));
 });
 

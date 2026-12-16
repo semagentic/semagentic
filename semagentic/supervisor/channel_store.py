@@ -149,8 +149,9 @@ def set_channel_service_url(channel: str, url: str) -> ChannelSpec:
 
 
 def set_channel_max_open_chats(channel: str, value) -> ChannelSpec:
-    """Store how many conversations on a channel may be open at once; 0 is no limit."""
-    updated = replace(ensure_channel(channel), max_open_chats=check_max_open_chats(value))
+    """Store the channel's limit on concurrent chats."""
+    limit = check_max_open_chats(value)
+    updated = replace(ensure_channel(channel), max_open_chats=limit)
     write_channel_config(updated)
     return updated
 

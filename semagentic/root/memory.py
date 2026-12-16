@@ -16,24 +16,26 @@ from __future__ import annotations
 
 import shutil
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Callable, ContextManager, Optional
 
 from ..graph.spec import GraphSpec
 from ..memory.files import (
     count_facts,
     delete_fact,
+    profile_revision,
     read_facts,
     read_profile,
     user_folder,
     valid_user_id,
+    write_lock,
     write_profile,
 )
 from ..memory.grant import MemoryGrant
 from ..memory.users import (
     MemoryUser,
+    forgetting,
     get_user,
     list_users,
-    remove_user,
     resolve_user,
     user_for_chat,
 )
@@ -111,21 +113,27 @@ def get_user_memory(user_id) -> dict:
     user = _user(user_id)
     folder = user_folder(user.user_id)
     facts, unreadable = read_facts(folder)
+    profile = read_profile(folder)
     return {
         "user": user.to_dict(),
-        "profile": read_profile(folder),
+        "profile": profile,
+        "profile_revision": profile_revision(profile),
         "facts": [fact.to_dict() for fact in facts],
         "unreadable": unreadable,
     }
 
 
-def set_user_memory_profile(user_id, profile) -> None:
+def set_user_memory_profile(user_id, profile, expected_revision) -> None:
     config = memory_settings() or MemoryConfig()
-    write_profile(user_folder(_user(user_id).user_id), profile, config.max_profile_chars)
+    write_profile(user_folder(_user(user_id).user_id), profile, config.max_profile_chars,
+                  expected_revision=expected_revision)
 
 
-def delete_user_memory_fact(user_id, fact_id) -> None:
-    delete_fact(user_folder(_user(user_id).user_id), str(fact_id or ""))
+def delete_user_memory_fact(user_id, fact_id, *, pause_dream: Callable[[str], ContextManager]) -> None:
+    user = _user(user_id)
+    # An active consolidation may already have seen the fact.
+    with pause_dream(user.user_id):
+        delete_fact(user_folder(user.user_id), str(fact_id or ""))
 
 
 def forget_user_memory(user_id, end_conversations: Callable[[MemoryUser], None],
@@ -135,24 +143,23 @@ def forget_user_memory(user_id, end_conversations: Callable[[MemoryUser], None],
     Their conversations end and their dream stops first, so no session is
     left writing into the folder as it goes.
     """
-    user = _user(user_id)
-    end_conversations(user)
-    stop_dream(user.user_id)
-    folder = user_folder(user.user_id)
-    try:
-        shutil.rmtree(folder)
-    except FileNotFoundError:
-        pass
-    except OSError as e:
-        raise MemoryStoreError(f"could not delete the memory of {user.email or user.user_id}: {e}",
-                               code="root.memory.forget") from e
-    remove_user(user.user_id)
+    folder = user_folder(user_id)
+    with forgetting(user_id) as user:
+        end_conversations(user)
+        stop_dream(user.user_id)
+        try:
+            if folder.exists():
+                with write_lock(folder):
+                    shutil.rmtree(folder)
+        except OSError as e:
+            raise MemoryStoreError(f"could not delete the memory of {user.email or user.user_id}: {e}",
+                                   code="root.memory.forget") from e
 
 
 def _user(user_id) -> MemoryUser:
     if not valid_user_id(user_id):
         raise MemoryStoreError(f"{user_id!r} is not a user id", code="root.memory.user_id")
-    user = get_user(user_id)
+    user = get_user(user_id, prepare=True)
     if user is None:
         raise MemoryStoreError(f"there is no user {user_id}", code="root.memory.no_user")
     return user

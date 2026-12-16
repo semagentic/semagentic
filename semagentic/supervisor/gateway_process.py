@@ -299,6 +299,11 @@ class GatewayProcess:
         self._raise_for_status(resp, "gateway refused the session registration")
         self._sessions.add(session_id)
 
+    def set_memory_embedding(self, embedding: str, rid: Optional[int]) -> None:
+        """Update the model used for memory searches, including in open chats."""
+        resp = self._call({"rid": rid, "method": "set_memory_embedding", "embedding": embedding})
+        self._raise_for_status(resp, "gateway refused the memory embedding model")
+
     def grant_voice(self, session_id: str, provider: str, rid: Optional[int]) -> None:
         """Let ``session_id`` open sessions with one voice model provider. Over the pipe, so no sandbox can ask for it."""
         resp = self._call({"rid": rid, "method": "grant_voice", "session_id": session_id, "provider": provider})

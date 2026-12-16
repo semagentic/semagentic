@@ -554,6 +554,8 @@ input.dt-title:focus { outline: none; border-color: var(--fill-accent); backgrou
   flex: none;
 }
 
+#tabBar { flex-wrap: wrap; }
+
 .tab {
   padding: 6px 14px;
   font-size: 14px;
@@ -884,9 +886,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
   padding: 4px;
   z-index: 20;
   min-width: 150px;
-  /* The height is set on the element as the menu opens, from the room left
-     under its anchor. This is the fallback for a menu opened before layout has
-     a rectangle to measure. */
+  /* The menu uses the space above or below its button once measured. */
   max-height: 260px;
   overflow-y: auto;
   font-size: 15px;
@@ -1382,8 +1382,14 @@ option { background: var(--surface-2); color: var(--text-primary); }
 /* A memory tool on a task while memory is off. */
 .tool-tag.tool-off { opacity: 0.45; }
 
-/* -- the Chat server's Memory page --------------------------------------- */
+/* -- the interactive task's memory --------------------------------------- */
 
+.memory-switch { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 14px; color: var(--text-primary); }
+.memory-switch input { margin: 0; }
+.memory-schema { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 14px; flex: none; }
+#dreamModel, #dreamModel + .model-custom { max-width: 320px; }
+#memoryUsersRefresh { margin-inline-start: auto; }
+#memoryUsersRefresh:hover { color: var(--text-accent); }
 .memory-user { border-bottom: 0.5px solid var(--border); }
 .memory-user:last-child { border-bottom: none; }
 .memory-user-row {
@@ -1414,6 +1420,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 .channel-state { margin-left: auto; color: var(--text-secondary); font-size: 13px; }
 
 @media (max-width: 560px) {
+  .memory-schema { grid-template-columns: minmax(0, 1fr); }
   .settings-row { align-items: flex-start; flex-wrap: wrap; }
   .settings-key { width: 100%; }
 }

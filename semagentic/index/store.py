@@ -26,10 +26,11 @@ import sys
 import time
 import uuid
 from array import array
+from contextlib import nullcontext
 from dataclasses import dataclass
 from itertools import chain, repeat
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Callable, ContextManager, Dict, Iterator, List, Optional, Tuple
 
 from ..home import semagentic_home
 from ..runtime.errors import SourceIndexError
@@ -123,14 +124,20 @@ def _manifest(contents: Dict[str, bytes]) -> Dict[str, str]:
 
 # -- building -----------------------------------------------------------------
 
-def build_index(folder: Path, destination: Path, embedding: str = "", embed: Optional[Embedder] = None) -> dict:
+BuildGuard = Callable[[], ContextManager]
+
+
+def build_index(folder: Path, destination: Path, embedding: str = "", embed: Optional[Embedder] = None,
+                *, guard: Optional[BuildGuard] = None) -> dict:
     """Index the files of ``folder`` into ``destination``, replacing any index there.
 
     ``embedding`` names the model ``embed`` asks, and is recorded so a search
     embeds its query with the same one. With neither, the index is keyword
     search only.
 
-    Returns what :func:`index_status` says about the new index.
+    A guard may cancel a build before a batch, at creation or at publication
+    in a caller-owned folder. Embedding and indexing run outside the guard.
+    Returns the new index status.
     """
     if bool(embedding) != (embed is not None):
         raise SourceIndexError("an embedding model and the means to ask it go together", code="index.store.embedding_and_embedder")
@@ -146,7 +153,7 @@ def build_index(folder: Path, destination: Path, embedding: str = "", embed: Opt
     except OSError as e:
         raise SourceIndexError(f"could not read the files in {folder}: {e}", code="index.store.could_not_read_files")
 
-    batches = _embedded_batches(chunks, embed) if embed is not None else iter(())
+    batches = _embedded_batches(chunks, embed, guard) if embed is not None else iter(())
     first = next(batches, [])
     dimensions = len(first[0]) // 4 if first else 0
     strategy = vector_index.strategy_for(len(chunks), dimensions)
@@ -154,12 +161,13 @@ def build_index(folder: Path, destination: Path, embedding: str = "", embed: Opt
     build_id = uuid.uuid4().hex
     temporary = destination.with_name(f".{destination.name}.{build_id}.tmp")
     try:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        # What a build that was cut off left behind. One index is built by one
-        # caller at a time, so nothing else is writing these.
-        for leftover in destination.parent.glob(f".{destination.name}.*.tmp"):
-            leftover.unlink()
-        db = sqlite3.connect(temporary)
+        with guard() if guard else nullcontext():
+            if guard is None:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+            # Only one caller builds this index at a time.
+            for leftover in destination.parent.glob(f".{destination.name}.*.tmp"):
+                leftover.unlink()
+            db = sqlite3.connect(temporary)
         try:
             with db:
                 db.executescript(
@@ -194,7 +202,8 @@ def build_index(folder: Path, destination: Path, embedding: str = "", embed: Opt
                 vector_index.write_native(db, strategy, vectors, dimensions)
         finally:
             db.close()
-        os.replace(temporary, destination)
+        with guard() if guard else nullcontext():
+            os.replace(temporary, destination)
     except (OSError, sqlite3.Error) as e:
         raise SourceIndexError(f"could not write the index at {destination}: {e}", code="index.store.could_not_write_index") from e
     finally:
@@ -211,12 +220,15 @@ def _embedded_text(chunk: Chunk) -> str:
     return f"{title}\n\n{chunk.text}"
 
 
-def _embedded_batches(chunks: List[Chunk], embed: Embedder) -> Iterator[List[bytes]]:
+def _embedded_batches(chunks: List[Chunk], embed: Embedder,
+                      guard: Optional[BuildGuard] = None) -> Iterator[List[bytes]]:
     """Embed chunks in order and validate the common vector width as batches arrive."""
     size = 0
     for at in range(0, len(chunks), EMBED_BATCH):
-        batch = chunks[at:at + EMBED_BATCH]
-        answered = embed([_embedded_text(chunk) for chunk in batch])
+        with guard() if guard else nullcontext():
+            batch = chunks[at:at + EMBED_BATCH]
+            texts = [_embedded_text(chunk) for chunk in batch]
+        answered = embed(texts)
         if len(answered) != len(batch):
             raise SourceIndexError(
                 f"the embedding model answered {len(answered)} vectors for {len(batch)} texts",

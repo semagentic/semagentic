@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from datetime import datetime, timezone
 
 import pytest
@@ -18,6 +20,7 @@ from semagentic.memory.files import (
     format_fact,
     index_file,
     parse_fact,
+    profile_revision,
     read_fact,
     read_facts,
     read_profile,
@@ -43,6 +46,8 @@ OTHER = "u_fedcba9876543210"
 
 @pytest.fixture
 def folder():
+    user_folder(USER).mkdir(parents=True)
+    user_folder(OTHER).mkdir()
     return user_folder(USER)
 
 
@@ -84,6 +89,50 @@ def test_a_new_fact_is_refused_once_the_user_has_max_facts(folder):
         save(folder, "three", max_facts=2)
     assert refused.value.code == "memory.files.facts_full"
     assert count_facts(folder) == 2
+
+
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_other_mutations_wait_for_the_checked_write_of_the_same_user(folder, monkeypatch, rewrite):
+    original = save(folder, "original") if rewrite else None
+    writing = threading.Event()
+    release = threading.Event()
+    started = threading.Event()
+    write = files._write_atomic
+
+    def paused_write(path, text):
+        if path.parent == facts_folder(folder):
+            writing.set()
+            assert release.wait(5)
+        write(path, text)
+
+    def competing_write():
+        started.set()
+        if rewrite:
+            delete_fact(folder, original.id)
+        else:
+            save(folder, "second", max_facts=1)
+
+    monkeypatch.setattr(files, "_write_atomic", paused_write)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(save, folder, "first", max_facts=1, replaces_id=original.id if rewrite else None)
+        try:
+            assert writing.wait(5)
+            second = pool.submit(competing_write)
+            assert started.wait(5)
+            pool.submit(save, user_folder(OTHER), "independent").result(timeout=5)
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.1)
+        finally:
+            release.set()
+        first.result()
+        if rewrite:
+            second.result()
+            assert count_facts(folder) == 0
+        else:
+            with pytest.raises(MemoryStoreError) as refused:
+                second.result()
+            assert refused.value.code == "memory.files.facts_full"
+            assert count_facts(folder) == 1
 
 
 @pytest.mark.parametrize("fields, code", [
@@ -136,13 +185,14 @@ def test_a_user_id_this_store_did_not_make_is_refused(user_id):
 
 
 def test_the_profile_is_replaced_whole_and_capped(folder):
-    write_profile(folder, "## Timezone\nEurope/Berlin", 100)
-    write_profile(folder, "## Timezone\nAsia/Tokyo", 100)
+    first = write_profile(folder, "## Timezone\r\nEurope/Berlin", 100, expected_revision=profile_revision(""))
+    assert first == profile_revision(read_profile(folder))
+    second = write_profile(folder, "## Timezone\nAsia/Tokyo", 100, expected_revision=first)
     assert "Asia/Tokyo" in read_profile(folder)
     assert "Berlin" not in read_profile(folder)
 
     with pytest.raises(MemoryStoreError):
-        write_profile(folder, "x" * 101, 100)
+        write_profile(folder, "x" * 101, 100, expected_revision=second)
     assert "Asia/Tokyo" in read_profile(folder)
 
 
@@ -216,16 +266,38 @@ def test_search_drops_an_indexed_fact_rewritten_after_the_build(folder):
     rebuild(folder)
     save(folder, "Weekly sync with Robin", replaces_id=fact.id)
 
+    assert not index_file(folder).exists()
     assert search_memory(folder, "Dana", 5).facts == []
     assert [found.text for found in search_memory(folder, "Robin", 5).facts] == ["Weekly sync with Robin"]
 
 
 def test_search_drops_an_indexed_fact_deleted_after_the_build(folder):
     fact = save(folder, "Weekly sync with Dana")
+    kept = save(folder, "Dentist appointment")
     rebuild(folder)
     delete_fact(folder, fact.id)
 
+    assert not index_file(folder).exists()
+    assert search_memory(folder, "Dentist", 5).facts[0].id == kept.id
     assert search_memory(folder, "Dana", 5).facts == []
+
+
+def test_failure_to_discard_the_index_preserves_the_fact(folder, monkeypatch):
+    original = save(folder, "Weekly sync")
+    rebuild(folder)
+    path_type = type(index_file(folder))
+    unlink = path_type.unlink
+
+    def refuse_index(path, *args, **kwargs):
+        if path == index_file(folder):
+            raise PermissionError("read only")
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(path_type, "unlink", refuse_index)
+    with pytest.raises(MemoryStoreError) as refused:
+        delete_fact(folder, original.id)
+    assert refused.value.code == "memory.files.discard_index"
+    assert read_fact(folder, original.id) == original
 
 
 def test_search_reads_a_current_index(folder):
@@ -255,7 +327,7 @@ def test_a_build_survives_a_fact_deleted_while_it_runs(folder, monkeypatch):
     assert [found.id for found in search_memory(folder, "Dana", 5).facts] == [kept.id]
 
 
-def test_one_users_search_never_sees_another_users_facts():
+def test_one_users_search_never_sees_another_users_facts(folder):
     mine = user_folder(USER)
     theirs = user_folder(OTHER)
     save(theirs, "Weekly sync with Dana")
