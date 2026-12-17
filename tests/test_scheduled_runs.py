@@ -69,8 +69,8 @@ class FakeProcess:
         self.requests.append(request)
         return True
 
-    def close(self, *, forget_memory=True, rid=None):
-        self.forgot = forget_memory
+    def close(self, *, forget_history=True, rid=None):
+        self.forgot = forget_history
         self.closed = True
 
     def emit(self, event):

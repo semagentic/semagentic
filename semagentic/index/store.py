@@ -26,10 +26,11 @@ import sys
 import time
 import uuid
 from array import array
+from contextlib import nullcontext
 from dataclasses import dataclass
 from itertools import chain, repeat
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Callable, ContextManager, Dict, Iterator, List, Optional, Tuple
 
 from ..home import semagentic_home
 from ..runtime.errors import SourceIndexError
@@ -82,7 +83,8 @@ def index_path(node: str, source: str) -> Path:
 def source_files(folder: Path) -> Tuple[Dict[str, Path], List[str]]:
     """The files of ``folder`` an index reads, by path below it, and the ones left out for size.
 
-    Skipping symlinks confines indexing to files inside the source folder.
+    Skipping symlinks confines indexing to files inside the source folder. A
+    file deleted while the folder is listed is left out.
     """
     found: Dict[str, Path] = {}
     oversized: List[str] = []
@@ -93,41 +95,65 @@ def source_files(folder: Path) -> Tuple[Dict[str, Path], List[str]]:
             relative = path.relative_to(folder).as_posix()
             if not is_indexed(name) or path.is_symlink() or not path.is_file():
                 continue
-            if path.stat().st_size > MAX_FILE_BYTES:
+            try:
+                size = path.stat().st_size
+            except FileNotFoundError:
+                continue
+            if size > MAX_FILE_BYTES:
                 oversized.append(relative)
                 continue
             found[relative] = path
     return found, oversized
 
 
-def _manifest(files: Dict[str, Path]) -> Dict[str, str]:
+def _contents(files: Dict[str, Path]) -> Dict[str, bytes]:
+    """Each file's bytes, by path, read once. A file deleted since it was listed is left out."""
+    contents: Dict[str, bytes] = {}
+    for relative, path in files.items():
+        try:
+            contents[relative] = path.read_bytes()
+        except FileNotFoundError:
+            continue
+    return contents
+
+
+def _manifest(contents: Dict[str, bytes]) -> Dict[str, str]:
     """Each file's SHA-256, by path. What an index is compared with to say whether it is current."""
-    return {relative: hashlib.sha256(path.read_bytes()).hexdigest() for relative, path in files.items()}
+    return {relative: hashlib.sha256(data).hexdigest() for relative, data in contents.items()}
 
 
 # -- building -----------------------------------------------------------------
 
-def build_index(folder: Path, destination: Path, embedding: str = "", embed: Optional[Embedder] = None) -> dict:
+BuildGuard = Callable[[], ContextManager]
+
+
+def build_index(folder: Path, destination: Path, embedding: str = "", embed: Optional[Embedder] = None,
+                *, guard: Optional[BuildGuard] = None) -> dict:
     """Index the files of ``folder`` into ``destination``, replacing any index there.
 
     ``embedding`` names the model ``embed`` asks, and is recorded so a search
     embeds its query with the same one. With neither, the index is keyword
     search only.
 
-    Returns what :func:`index_status` says about the new index.
+    A guard may cancel a build before a batch, at creation or at publication
+    in a caller-owned folder. Embedding and indexing run outside the guard.
+    Returns the new index status.
     """
     if bool(embedding) != (embed is not None):
         raise SourceIndexError("an embedding model and the means to ask it go together", code="index.store.embedding_and_embedder")
     try:
         files, oversized = source_files(folder)
-        manifest = _manifest(files)
+        # Hashed and chunked from the same bytes, so the hash recorded for a
+        # file is the hash of what was indexed, even if it changes meanwhile.
+        contents = _contents(files)
+        manifest = _manifest(contents)
         chunks: List[Chunk] = []
-        for relative, path in files.items():
-            chunks.extend(chunk_text(relative, path.read_bytes().decode("utf-8", errors="replace")))
+        for relative, data in contents.items():
+            chunks.extend(chunk_text(relative, data.decode("utf-8", errors="replace")))
     except OSError as e:
         raise SourceIndexError(f"could not read the files in {folder}: {e}", code="index.store.could_not_read_files")
 
-    batches = _embedded_batches(chunks, embed) if embed is not None else iter(())
+    batches = _embedded_batches(chunks, embed, guard) if embed is not None else iter(())
     first = next(batches, [])
     dimensions = len(first[0]) // 4 if first else 0
     strategy = vector_index.strategy_for(len(chunks), dimensions)
@@ -135,12 +161,13 @@ def build_index(folder: Path, destination: Path, embedding: str = "", embed: Opt
     build_id = uuid.uuid4().hex
     temporary = destination.with_name(f".{destination.name}.{build_id}.tmp")
     try:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        # What a build that was cut off left behind. One index is built by one
-        # caller at a time, so nothing else is writing these.
-        for leftover in destination.parent.glob(f".{destination.name}.*.tmp"):
-            leftover.unlink()
-        db = sqlite3.connect(temporary)
+        with guard() if guard else nullcontext():
+            if guard is None:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+            # Only one caller builds this index at a time.
+            for leftover in destination.parent.glob(f".{destination.name}.*.tmp"):
+                leftover.unlink()
+            db = sqlite3.connect(temporary)
         try:
             with db:
                 db.executescript(
@@ -175,7 +202,8 @@ def build_index(folder: Path, destination: Path, embedding: str = "", embed: Opt
                 vector_index.write_native(db, strategy, vectors, dimensions)
         finally:
             db.close()
-        os.replace(temporary, destination)
+        with guard() if guard else nullcontext():
+            os.replace(temporary, destination)
     except (OSError, sqlite3.Error) as e:
         raise SourceIndexError(f"could not write the index at {destination}: {e}", code="index.store.could_not_write_index") from e
     finally:
@@ -192,12 +220,15 @@ def _embedded_text(chunk: Chunk) -> str:
     return f"{title}\n\n{chunk.text}"
 
 
-def _embedded_batches(chunks: List[Chunk], embed: Embedder) -> Iterator[List[bytes]]:
+def _embedded_batches(chunks: List[Chunk], embed: Embedder,
+                      guard: Optional[BuildGuard] = None) -> Iterator[List[bytes]]:
     """Embed chunks in order and validate the common vector width as batches arrive."""
     size = 0
     for at in range(0, len(chunks), EMBED_BATCH):
-        batch = chunks[at:at + EMBED_BATCH]
-        answered = embed([_embedded_text(chunk) for chunk in batch])
+        with guard() if guard else nullcontext():
+            batch = chunks[at:at + EMBED_BATCH]
+            texts = [_embedded_text(chunk) for chunk in batch]
+        answered = embed(texts)
         if len(answered) != len(batch):
             raise SourceIndexError(
                 f"the embedding model answered {len(answered)} vectors for {len(batch)} texts",
@@ -261,6 +292,17 @@ def index_embedding(path: Path) -> str:
     return meta.get("embedding", "")
 
 
+def index_files(path: Path) -> Dict[str, str]:
+    """Each file the index at ``path`` was built from, by path, with the SHA-256 it had then."""
+    db, _ = _open(path)
+    try:
+        return dict(db.execute("SELECT path, sha256 FROM files"))
+    except sqlite3.Error as e:
+        raise SourceIndexError(f"could not read the index at {path}: {e}", code="index.store.could_not_read_index")
+    finally:
+        db.close()
+
+
 def index_status(folder: Path, path: Path) -> Optional[dict]:
     """What the index at ``path`` holds. ``None`` when it needs to be built.
 
@@ -283,7 +325,7 @@ def index_status(folder: Path, path: Path) -> Optional[dict]:
     finally:
         db.close()
     try:
-        current = _manifest(source_files(folder)[0])
+        current = _manifest(_contents(source_files(folder)[0]))
     except OSError as e:
         raise SourceIndexError(f"could not read the files in {folder}: {e}", code="index.store.could_not_read_files")
     return {

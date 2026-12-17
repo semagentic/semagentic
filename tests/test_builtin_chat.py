@@ -1,0 +1,440 @@
+"""Integration between the managed server, its browser client and the ordinary chat relay."""
+
+import http.client
+from email.message import Message
+import sys
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+from unittest.mock import Mock
+from urllib.parse import urlsplit
+from wsgiref.simple_server import make_server
+
+import pytest
+
+from chat_serv.app import Config, HttpError
+from chat_serv.builtin import BuiltinServer, BuiltinStore, public_app
+from chat_serv.store import _hash
+from semagentic.constants import AGENT_RUNTIME_IMAGE
+from semagentic.home import semagentic_home
+from semagentic.memory.files import FactFields, fact_path, save_fact, user_folder
+from semagentic.memory.users import list_users, resolve_user
+from semagentic.supervisor.relay_process import RelayProcess
+from semagentic.root import server
+from semagentic.root.scheduler import COMPACTION_SCHEDULE
+from semagentic.root.conversations import ConversationSupervisors
+from semagentic.runtime.errors import EigenError
+from semagentic.supervisor import builtin_chat
+from semagentic.supervisor.builtin_chat import BuiltinChat
+from semagentic.supervisor.chat_preview import ChatPreview
+from semagentic.supervisor.httprequest import HttpRequest
+from semagentic.supervisor.transport import SupervisorListener
+from semagentic.supervisor.channel_store import (
+    ensure_channel, read_channel_state, read_chats, record_chat, set_channel_service_url,
+    set_chat_hosting, write_channel_state,
+)
+from test_memory_flow import declare
+from test_root_conversations import FakeProcess
+from test_session_lifetime import _Server, _close
+
+
+def test_external_and_builtin_keep_separate_queues_and_event_subscribers():
+    assert ensure_channel("chat_server").builtin
+    record_chat("chat_server", "~local", "local")
+    write_channel_state("chat_server", {"cursor": "15"})
+    set_channel_service_url("chat_server", "https://shop.example/chat/api")
+    assert not ensure_channel("chat_server").builtin
+    assert not read_chats("chat_server")
+    assert not read_channel_state("chat_server")
+    write_channel_state("chat_server", {"cursor": "7"})
+    local = set_chat_hosting(True)
+    assert not local.provider_hosts
+    assert read_channel_state("chat_server") == {"cursor": "15"}
+    assert read_chats("chat_server")[0]["conversation"] == "~local"
+    assert set_chat_hosting(False).provider_hosts == ("shop.example",)
+    assert read_channel_state("chat_server") == {"cursor": "7"}
+
+
+def test_editor_can_review_and_edit_saved_users_while_stopped(monkeypatch):
+    user_id = resolve_user("\0builtin:ana", "", "~one")
+    folder = user_folder(user_id)
+    fact = save_fact(folder, FactFields("Likes trains.", "Travel"), max_facts=10, source_conv="~one")
+    path = fact_path(folder, fact.id)
+    source = path.read_text().replace("category: Travel", "category: 'Travel' # train journeys")
+    path.write_text(source)
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+
+        def request(rid, method, **params):
+            tab.send_json({"id": rid, "method": method, "params": params, "unlogged": True})
+            reply = tab.read_json()
+            assert reply["ok"] and reply["unlogged"]
+            return reply["result"]
+
+        listing = request(1, "list_memory_users")
+        assert not listing["active"]
+        assert [user["account_label"] for user in listing["users"]] == ["ana"]
+        opened = request(2, "get_user_memory", user_id=user_id)
+        request(3, "set_user_memory_profile", user_id=user_id, profile="Likes trains.",
+                profile_revision=opened["profile_revision"])
+        assert request(4, "get_user_memory", user_id=user_id)["profile"] == "Likes trains.\n"
+        raw = request(5, "read_user_memory_fact", user_id=user_id, fact_id=fact.id)
+        assert raw["text"] == source
+        assert request(6, "has_visitor_memory") == {"has_memory": True}
+        tab.send_json({"id": 7, "method": "delete_user_memory_fact", "unlogged": True,
+                       "params": {"user_id": user_id, "fact_id": fact.id}})
+        reply = tab.read_json()
+        assert not reply["ok"] and reply["code"] == "dispatcher.unknown_method"
+        assert path.read_text() == source
+        assert request(8, "forget_user_memory", user_id=user_id)["users"] == []
+        assert request(9, "has_visitor_memory") == {"has_memory": False}
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_managed_links_allow_return_visits_and_independent_sessions(tmp_path, monkeypatch):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    start = time.time()
+    monkeypatch.setattr(time, "time", lambda: start)
+    store.issue("ana", "personal")
+    first = store.redeem("personal")
+    second = store.redeem("personal")
+    assert first != second
+    store.revoke(first)
+    assert not store.account(first)
+    assert store.account(second) == "ana"
+    monkeypatch.setattr(time, "time", lambda: start + 86400 - 1)
+    reopened = BuiltinStore(store.path)
+    last = reopened.redeem("personal")
+    monkeypatch.setattr(time, "time", lambda: start + 86400)
+    assert not reopened.account(second)
+    assert reopened.account(last) == "ana"
+    with pytest.raises(HttpError):
+        reopened.redeem("personal")
+
+
+def test_replacement_and_revocation_are_scoped_to_one_account(tmp_path):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    store.issue("ana", "first")
+    store.issue("ben", "other")
+    other = store.redeem("other")
+    store.issue("ana", "second")
+    with pytest.raises(HttpError):
+        store.redeem("first")
+    sessions = [store.redeem("second"), store.redeem("second")]
+    store.revoke_account("ana")
+    with pytest.raises(HttpError):
+        store.redeem("second")
+    assert not any(store.account(token) for token in sessions)
+    assert store.account(other) == store.account(store.redeem("other")) == "ben"
+
+
+def test_existing_one_use_link_cannot_be_reused_after_upgrade(tmp_path):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    store._db().execute("INSERT INTO logins VALUES (?, 'ana', 'link', ?)", (_hash("once"), time.time() + 900))
+    assert store.account(store.redeem("once")) == "ana"
+    with pytest.raises(HttpError):
+        store.redeem("once")
+
+
+def test_revocation_blocks_a_reply_waiting_in_an_open_browser(tmp_path, monkeypatch):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    app = BuiltinServer(Config(database=store.path), store)
+    store.issue("ana", "personal")
+    token = store.redeem("personal")
+    cookie, chat = store.new_visitor("ana")
+
+    def during_poll(query, look):
+        store.revoke_account("ana")
+        store.add_message(chat, "private")
+        return look()
+
+    monkeypatch.setattr(app, "_held_open", during_poll)
+    with pytest.raises(HttpError) as refused:
+        app._get_chat({"HTTP_COOKIE": f"semagentic_session={token}; semagentic_chat={cookie}",
+                       "QUERY_STRING": "after=0&wait=25"})
+    assert refused.value.code == "identity_expired"
+
+
+def test_message_volume_in_other_chats_does_not_block_a_new_visitor(tmp_path):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    for i in range(1000):
+        store.add_message(f"chat_{i}", "hello")
+    assert store.add_message("another", "hello") == 1001
+
+
+def test_preview_uses_forwarded_editor_port_and_scoped_launch_cookie():
+    preview = ChatPreview("/chat/project", "/unused")
+    listener = SupervisorListener("127.0.0.1:0", visitor_handler=preview.response)
+    forwarded = "localhost:18080"
+
+    def request(path, cookie="", method="GET", origin="", host=forwarded):
+        client = http.client.HTTPConnection("127.0.0.1", listener.port, timeout=3)
+        try:
+            headers = {"Host": host, "Cookie": cookie}
+            if origin:
+                headers["Origin"] = origin
+            client.request(method, path, headers=headers)
+            response = client.getresponse()
+            return response.status, response.headers, response.read()
+        finally:
+            client.close()
+
+    try:
+        assert request(preview.url, host="foreign.example")[0] == 403
+        assert request(preview.prefix + "/")[0] == 403
+        status, headers, _ = request(preview.url)
+        assert status == 303
+        assert headers["Location"] == preview.prefix + "/"
+        assert "HttpOnly" in headers["Set-Cookie"]
+        assert "Path=/chat/project/" in headers["Set-Cookie"]
+        cookie = headers["Set-Cookie"].split(";")[0]
+        status, headers, page = request(preview.prefix + "/", cookie)
+        assert status == 200
+        assert headers["Referrer-Policy"] == "no-referrer"
+        assert b"semagentic-chat.js" in page and listener.token.encode() not in page
+        assert request(preview.prefix + "/api/relay/messages", cookie)[0] == 404
+        assert request("/chat/other/", cookie)[0] == 404
+        path = preview.prefix + "/api/visitor/messages"
+        for origin in ("", "https://foreign.example", "http://localhost:9999"):
+            assert request(path, cookie, "POST", origin)[0] == 403
+        assert request(preview.prefix + "/", cookie, "POST", "http://" + forwarded)[0] == 404
+        preview = ChatPreview(preview.prefix, "/unused")
+        listener._visitor_handler = preview.response
+        assert request(preview.prefix + "/", cookie)[0] == 403
+    finally:
+        listener.close()
+
+
+def test_preview_filters_container_responses_and_editor_headers(monkeypatch):
+    preview = ChatPreview("/chat/project", "/private/visitor.sock")
+    connection = Mock()
+    monkeypatch.setattr("semagentic.supervisor.chat_preview.ChatSocket", lambda *a, **kw: connection)
+    answer = connection.getresponse.return_value
+    answer.status = 200
+    answer.headers = Message()
+    answer.headers["Content-Type"] = "text/html"
+    answer.read.return_value = b"{}"
+    request = HttpRequest("GET", preview.prefix + "/api/visitor/chat", {
+        "cookie": f"semagentic_access={preview.access}; other=private; semagentic_chat=abc",
+        "authorization": "private", "referer": "http://localhost/?token=private",
+    })
+    assert preview.response(request, None).startswith(b"HTTP/1.1 502")
+    forwarded = connection.request.call_args.args[-1]
+    assert forwarded["Cookie"] == "semagentic_chat=abc"
+    assert "private" not in str(forwarded)
+    answer.headers.replace_header("Content-Type", "application/json")
+    answer.headers["Set-Cookie"] = "unrelated=value; Max-Age=3600; Path=/"
+    answer.headers["Set-Cookie"] = "semagentic_session=abc; Max-Age=1000; Path=/"
+    reply = preview.response(request, None)
+    assert reply.startswith(b"HTTP/1.1 200")
+    assert b"unrelated" not in reply
+    assert b"semagentic_session=abc; Path=/chat/project/;" in reply
+
+
+@pytest.mark.parametrize("path, host, status", [
+    ("/favicon.ico", "chat.example", 404),
+    ("/chat/project/", "other.example", 403),
+])
+def test_public_page_keeps_its_body_after_an_empty_response(path, host, status):
+    app = Mock(prefix="/chat/project", public="https://chat.example")
+    with make_server("127.0.0.1", 0, public_app(app)) as server:
+        def get(path, host="chat.example"):
+            client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+            try:
+                client.request("GET", path, headers={"Host": host})
+                server.handle_request()
+                response = client.getresponse()
+                return response.status, response.read()
+            finally:
+                client.close()
+
+        page = get("/chat/project/")
+        assert page[0] == 200 and b"semagentic-chat.js" in page[1]
+        assert get(path, host) == (status, b"")
+        assert get("/chat/project/") == page
+
+
+@pytest.fixture
+def docker_chat():
+    if not shutil.which("docker") or subprocess.run(
+            ["docker", "image", "inspect", AGENT_RUNTIME_IMAGE], capture_output=True).returncode:
+        pytest.skip("requires Docker and the local Semagentic runtime image")
+    (semagentic_home() / "instance.json").write_text('{"id":"pytest-chat","port":null}')
+
+
+def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch):
+    chat = BuiltinChat()
+    try:
+        chat.start()
+        assert chat.status()["public_url"] == ""
+        assert chat.remote is None
+        with pytest.raises(EigenError):
+            chat.publish("proxy", "http://shop.example", 8108)
+        assert chat.remote is None
+        tunnel = Mock(url="https://test.trycloudflare.com")
+        tunnel.process.poll.return_value = None
+        monkeypatch.setattr(builtin_chat, "open_tunnel", lambda port, program: tunnel)
+        chat.publish("temporary", "", None)
+        port = chat.remote.port
+        host = urlsplit(chat.public_url).hostname
+        def status(path, host=host):
+            client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            try:
+                client.request("GET", chat.prefix + path, headers={"Host": host})
+                return client.getresponse().status
+            finally:
+                client.close()
+        assert status("/") == 200
+        for origin in ("https://malicious.example", ""):
+            client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            client.request("POST", chat.prefix + "/api/visitor/messages", body=b"{}",
+                           headers={"Host": host, "Origin": origin})
+            assert client.getresponse().status == 403
+            client.close()
+        assert status("/", "other.example") == 403
+        assert status("/api/relay/messages") == 404
+        assert status("/api/relay/replies") == 404
+        chat.unpublish()
+        tunnel.close.assert_called_once()
+        with pytest.raises(OSError):
+            status("/")
+        chat.publish("proxy", "https://chat.example", port)
+        assert status("/", "chat.example") == 200
+        assert status("/") == 403
+        assert chat.status() == {"public_url": chat.public_url, "port": port, "temporary": False}
+    finally:
+        chat.close()
+
+
+@pytest.mark.parametrize("desktop", [False, True] if hasattr(os, "O_PATH") and not builtin_chat._desktop_sockets() else [True])
+def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, monkeypatch, desktop, capsys):
+    monkeypatch.setattr(builtin_chat, "_desktop_sockets", lambda: desktop)
+    playwright = pytest.importorskip("playwright.sync_api")
+    declare()
+    other = resolve_user("ana", "", "external")
+    FakeProcess.instances = []
+
+    class LocalRelay(RelayProcess):
+        def __init__(self, **kwargs):
+            # Real child process and wire protocol, without opening the developer's keychain.
+            script = """
+from semagentic.relay import relay, __main__
+from semagentic import logger
+logger.set_output_type("none")
+relay.secret_store_needs_passphrase = lambda: False
+raise SystemExit(__main__.main())
+"""
+            super().__init__(command=[sys.executable, "-c", script], **kwargs)
+
+    monkeypatch.setattr(server, "RelayProcess", LocalRelay)
+    monkeypatch.setattr(server, "ConversationSupervisors",
+                        lambda **kwargs: ConversationSupervisors(process_factory=FakeProcess, **kwargs))
+    with playwright.sync_playwright() as api:
+        if not Path(api.chromium.executable_path).exists():
+            pytest.skip("Chromium is not installed")
+        srv = _Server(monkeypatch)
+        try:
+            tab = srv.tab()
+            tab.send_json({"id": 1, "method": "start_server", "params": {}})
+            # Status reaches the editor even with an empty queue, before
+            # anyone opens the visitor page or asks for a manual refresh.
+            startup = [tab.read_json() for _ in range(4)]
+            [schedules] = [f["schedules"] for f in startup if f["type"] == "schedules"]
+            assert [(row["name"], row["armed"]) for row in schedules] == [(COMPACTION_SCHEDULE, True)]
+            assert [f["ok"] for f in startup if f["type"] == "result"] == [True]
+            assert [(f["channel"], f["state"]) for f in startup if f["type"] == "channel_state"] == [
+                ("chat_server", "connecting"), ("chat_server", "connected"),
+            ]
+            tab.send_json({"id": 4, "method": "open_chat", "params": {"channel": "chat_server"}})
+            launch = tab.read_json()
+            assert launch["unlogged"]
+            assert launch["result"]["url"].startswith("/chat/")
+            origin = f"http://127.0.0.1:{srv.listener.port}"
+            tab.send_json({"id": 2, "method": "chat_signin", "params": {"channel": "chat_server", "account": "ana"}})
+            frame = tab.read_json()
+            assert frame["unlogged"]
+            with api.chromium.launch() as browser:
+                page = browser.new_page()
+                page.set_default_timeout(8000)
+                page.goto(origin + launch["result"]["url"])
+                page.locator("textarea").wait_for()
+                page.set_viewport_size({"width": 1800, "height": 900})
+                panel = page.get_by_role("dialog", name="Chat")
+                bounds = panel.bounding_box()
+                assert bounds["width"] == 1200 and bounds["x"] == 300
+                assert "/open/" not in page.url
+                assert srv.listener.token not in page.url
+                # Follow the link from another site, as a visitor opening it
+                # from a message would. The redirect must still work.
+                page.route("http://editor.test/", lambda route: route.fulfill(
+                    content_type="text/html", body="<html><body>editor</body></html>"))
+                page.goto("http://editor.test/")
+                page.evaluate("url => location.replace(url)", origin + frame["result"]["url"])
+                page.get_by_text("Sign out").wait_for()
+                message = page.get_by_role("textbox", name="Message")
+                end = page.get_by_role("button", name="End this chat")
+                assert end.is_disabled()
+                single_line = message.bounding_box()["height"]
+                message.fill("one\ntwo\nthree")
+                assert message.bounding_box()["height"] > single_line
+                message.fill("hello")
+                page.get_by_role("button", name="Send message").click()
+                page.get_by_text("Working on your request.").wait_for()
+                assert not page.url.endswith(frame["result"]["url"].split("#")[-1])
+                users = list_users()
+                assert len(users) == 2
+                assert [u.to_dict()["account_label"] for u in users if u.user_id != other] == ["ana"]
+                child, = FakeProcess.instances
+                assert child.requests[0]["params"]["inputs"] == {"assistant:input": ["hello"]}
+                child.on_event({"type": "workflow_event", "event": {
+                    "type": "event", "event": {"type": "output", "output": {"text": "answer"}},
+                }})
+                page.get_by_text("answer", exact=True).wait_for()
+                assert end.is_enabled()
+                page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")
+                page.get_by_role("button", name="Copy text to clipboard").click()
+                copied = page.evaluate("window.copied")
+                assert "hello" in copied and "answer" in copied and "ana" not in copied
+                page.set_viewport_size({"width": 360, "height": 640})
+                bounds = panel.bounding_box()
+                assert bounds["width"] == 344 and bounds["x"] == 8
+                assert end.bounding_box()["y"] > message.bounding_box()["y"]
+                page.get_by_text("Sign out").click()
+                page.get_by_text("Sign out").wait_for(state="detached")
+                page.get_by_text("answer", exact=True).wait_for(state="detached")
+                assert page.get_by_role("button", name="Copy text to clipboard").is_hidden()
+                # A shared link can be opened in the same tab after signing out.
+                fragment = urlsplit(frame["result"]["url"]).fragment
+                page.goto(page.url + "#" + fragment)
+                page.get_by_text("Sign out").wait_for()
+                assert not urlsplit(page.url).fragment
+                tab.send_json({"id": 5, "method": "revoke_chat_signin", "unlogged": True,
+                               "params": {"channel": "chat_server", "account": "ana"}})
+                for _ in range(20):
+                    revoked = tab.read_json()
+                    if revoked.get("type") == "result":
+                        assert revoked["ok"]
+                        break
+                else:
+                    pytest.fail("revoking sign-in did not return")
+                page.reload()
+                page.get_by_role("textbox", name="Message").wait_for()
+                assert page.get_by_text("Sign out").count() == 0
+                page.goto(origin + frame["result"]["url"])
+                page.get_by_text("This sign-in link is invalid or expired.", exact=False).wait_for()
+                assert len(list_users()) == 2
+            tab.send_json({"id": 3, "method": "stop_server", "params": {}})
+            for _ in range(20):
+                if tab.read_json().get("type") == "result":
+                    break
+            else:
+                pytest.fail("the chat server did not stop")
+            _close(tab)
+        finally:
+            srv.stop()
+        assert "[relay] chat_server: cannot reach built-in chat server" not in capsys.readouterr().err

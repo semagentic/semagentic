@@ -16,7 +16,7 @@ from ..secrets import (
     secret_store_needs_passphrase,
     unlock_secret_store,
 )
-from .channel_http import ChannelHttp, HttpResponse
+from .channel_http import ChannelHttp, HttpResponse, private_chat_http
 from .channel_ws import ChannelSocket, ChannelWebSocket
 from .message import InboundMessage, OutboundMessage
 from .spec import DEFAULT_SECRET_KEYS, EXTRA_SECRET_KEYS, ChannelSpec, channel_key, channel_secret_keys, check_channel_credential
@@ -99,6 +99,7 @@ class Relay:
         *,
         cursors: Optional[Mapping[str, str]] = None,
         proxies: Optional[Mapping[str, str]] = None,
+        chat_socket: str = "",
     ) -> None:
         self.close()
         cursors = cursors or {}
@@ -107,8 +108,10 @@ class Relay:
             key = spec.key
             try:
                 names = spec.credential_names() if spec.channel in DEFAULT_SECRET_KEYS else {}
-                credential = _channel_secret(spec.secret_key, DEFAULT_SECRET_KEYS.get(spec.channel))
-                if not credential:
+                if spec.builtin and not chat_socket:
+                    raise ReportedError("missing private chat socket", code="relay.relay.missing_chat_socket")
+                credential = "" if spec.builtin else _channel_secret(spec.secret_key, DEFAULT_SECRET_KEYS.get(spec.channel))
+                if not spec.builtin and not credential:
                     raise ReportedError(f"missing channel secret {spec.secret_key}", code="relay.relay.missing_channel_secret")
                 secrets = {role: _channel_secret(names[role], role) for role in EXTRA_SECRET_KEYS.get(spec.channel, ())}
                 missing = [name for name, value in secrets.items() if not value]
@@ -123,7 +126,7 @@ class Relay:
                     proxy_url=proxies.get(key, ""),
                     deliver=self._deliver,
                     checkpoint=lambda value, _spec=spec: self._checkpoint(_spec, value),
-                    http=context_http(proxies.get(key, "")),
+                    http=private_chat_http(chat_socket) if spec.builtin else context_http(proxies.get(key, "")),
                     websocket=ChannelWebSocket(proxies.get(key, "")).connect,
                     report=lambda state, detail, _spec=spec: self._state(_spec, state, detail),
                     stopping=stopping,

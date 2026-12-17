@@ -4,7 +4,7 @@
 limits, the tools it may call. It is per-session and changeable mid-session, and
 it is the one config object handed to the runtime, so nothing belongs in it that
 the sandboxed half must not see. What the *install* runs with is separate and
-lives in the supervisor's settings (:mod:`semagentic.supervisor.memory`).
+lives in the supervisor's settings (:mod:`semagentic.supervisor.settings`).
 
 Resolved in a layered precedence order (higher wins):
 

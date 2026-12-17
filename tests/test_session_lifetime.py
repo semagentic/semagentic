@@ -27,7 +27,7 @@ import pytest  # noqa: E402
 
 from semagentic.runtime.errors import EXIT_OK  # noqa: E402
 from semagentic.root import server  # noqa: E402
-from semagentic.supervisor.memory import (  # noqa: E402
+from semagentic.supervisor.settings import (  # noqa: E402
     config_path,
     semagentic_home,
     system_settings,
@@ -991,7 +991,7 @@ def test_an_unstarted_task_test_does_not_attach_to_another_task():
 
 
 def test_test_sessions_leave_no_state_after_ending():
-    """Ending a task Test chat clears the session and its memory from the dispatcher."""
+    """Ending a task Test chat clears the session and its history from the dispatcher."""
     from semagentic.supervisor.dispatcher import Dispatcher
     from semagentic.supervisor.session import Session
     from tests.support import declare_graph
@@ -1017,9 +1017,9 @@ def test_test_sessions_leave_no_state_after_ending():
     assert dispatcher.session_for("alpha") is dispatcher.session_for(None)
 
 
-def test_a_task_test_starts_without_persisted_memory():
+def test_a_task_test_starts_without_persisted_history():
     """A Test chat must not restore context from a prior workflow or chat."""
-    from semagentic.graph.layout import read_memory, write_memory
+    from semagentic.graph.layout import read_history, write_history
     from semagentic.supervisor.dispatcher import Dispatcher
     from semagentic.supervisor.session import Session
     from semagentic.supervisor.workspace import node_workspace
@@ -1028,7 +1028,7 @@ def test_a_task_test_starts_without_persisted_memory():
     declare_graph({"alpha": {"can_interact": True}})
     workspace = node_workspace("alpha")
     workspace.mkdir(parents=True)
-    write_memory(workspace, [{"role": "user", "content": [{"type": "text", "text": "earlier"}]}])
+    write_history(workspace, [{"role": "user", "content": [{"type": "text", "text": "earlier"}]}])
     dispatcher = Dispatcher(Session(FakeBackend(), gateway=FakeGateway()))
 
     dispatcher.dispatch_request({
@@ -1037,7 +1037,7 @@ def test_a_task_test_starts_without_persisted_memory():
         "params": {"node": "alpha", "config": {}, "test": True},
     })
 
-    assert read_memory(workspace) == []
+    assert read_history(workspace) == []
 
 
 def test_a_task_test_reports_a_wired_output_as_not_delivered():

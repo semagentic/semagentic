@@ -327,7 +327,7 @@ class GraphRunner:
         stopped where it stands. The thread running the pass then reads the end
         of that runtime's output, the node fails, and the pass ends with no node
         left to take one. The turn that was cut short is not remembered: a runtime
-        writes its memory when a turn ends, and this one did not end. Earlier
+        writes its history when a turn ends, and this one did not end. Earlier
         turns are already on disk.
 
         The runtimes are stopped but not released. :meth:`close` still does
@@ -584,7 +584,7 @@ class GraphRunner:
         runtime = self.runtimes.get(spec.name)
         if runtime is not None and runtime.backend.ended():
             # A runtime that failed fatally, or crashed, takes no more turns.
-            # The node's memory is in its workspace, so the runtime started in
+            # The node's history is in its workspace, so the runtime started in
             # its place carries on the node's conversation.
             self._release(self.runtimes.pop(spec.name), rid)
             runtime = None

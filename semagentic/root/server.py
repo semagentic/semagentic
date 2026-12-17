@@ -23,6 +23,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable, Optional
 
 try:
@@ -54,23 +55,25 @@ from ..supervisor.backends import (
     build_backend,
     gateway_bind_host_for,
 )
+from ..supervisor.builtin_chat import BuiltinChat
 from ..supervisor.channel_driver import ChannelDriver
 from ..supervisor.channel_store import (
     channel_problems, create_invite, ensure_channel, read_channel_config, read_channel_state,
-    read_chats, set_channel_admission, set_channel_credential, set_channel_max_open_chats, set_channel_rendering,
-    set_channel_service_url, write_channel_state,
+    read_chats, set_channel_admission, set_channel_credential, set_channel_max_open_chats, set_channel_memory,
+    set_channel_rendering, set_channel_service_url, set_chat_hosting, write_channel_state,
 )
 from ..supervisor.gateway_process import GatewayProcess
 from ..supervisor.launcher import pull_published_images
-from ..supervisor.memory import load_system_settings
 from ..supervisor.models import local_model_info
 from ..supervisor.dispatcher import Dispatcher
 from ..supervisor.proxy_process import EgressProxy, egress_proxy_for
 from ..supervisor.relay_process import RelayProcess
 from ..supervisor.runner import mint_session_token
 from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # noqa: F401
+from ..supervisor.settings import load_system_settings
 from ..supervisor.workspace import (
     DOCS_DIR,
+    memory_problems,
     prepare_workflow_code,
     read_graph,
     reset_project as clear_project,
@@ -82,9 +85,21 @@ from ..graph.workflow_settings import INPUT_LOCAL, Schedule
 from . import recurrence
 from .conversations import BROWSER_CHANNEL, ConversationSupervisors, new_browser_job_id, scheduled_message
 from .events import EventDelivery
-from .scheduler import Scheduler
+from .compaction import Compactor, compaction_schedule
+from .memory import (
+    forget_user_memory,
+    get_user_memory,
+    has_visitor_memory,
+    list_memory_users,
+    memory_settings,
+    read_user_memory_fact,
+    set_user_memory_profile,
+)
+from .scheduler import COMPACTION_SCHEDULE, Scheduler
+from ..index.embed import embedding_model
+from ..memory.files import facts_folder, index_file
 from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin
-from .sources import METHODS as SOURCE_METHODS, SourcesAdmin
+from .sources import METHODS as SOURCE_METHODS, SourcesAdmin, build_embedded_index, embedding_model_choices
 from .project_file import open_project_import, read_project, write_project_file
 from .request_ids import REQUEST_ID_FILE, RequestIds
 from .services import RootServices
@@ -99,7 +114,7 @@ from .unattended import (
     was_running,
 )
 from ..relay.message import InboundMessage
-from ..relay.spec import ADMIT_ANYONE, DEFAULT_SECRET_KEYS, default_channel_spec
+from ..relay.spec import ADMIT_ANYONE, CHAT_SERVER, DEFAULT_SECRET_KEYS, MemoryConfig, default_channel_spec
 from ..supervisor.transport import (
     SupervisorListener,
     Transport,
@@ -121,6 +136,9 @@ SCHEDULED_RUN_LIMIT_SECONDS = 60 * 60.0
 _PREVIEW_COUNT = 3
 CALL_METHODS = frozenset({"call_info", "start_call", "end_call"})
 SCHEDULE_METHODS = frozenset({"list_schedules", "preview_schedule", "time_zone_offsets", "run_schedule_now", "resume_schedule"})
+# The editor's requests about per-user memory: its settings, and the users it keeps.
+MEMORY_METHODS = frozenset({"set_channel_memory", "has_visitor_memory", "list_memory_users", "get_user_memory",
+                            "read_user_memory_fact", "set_user_memory_profile", "forget_user_memory"})
 
 
 def scheduled_prompt(schedule: Schedule, started_at: float) -> str:
@@ -198,6 +216,10 @@ def _relay_cursors(specs) -> dict[str, str]:
         cursor = read_channel_state(spec.channel).get("cursor")
         if cursor:
             cursors[spec.key] = str(cursor)
+        elif spec.builtin:
+            # The local queue is ours from creation, including any messages
+            # that arrived before the first poll.
+            cursors[spec.key] = "0"
     return cursors
 
 
@@ -205,9 +227,8 @@ def _relay_proxies(proxy: Optional[EgressProxy], specs, tokens: dict[str, str]) 
     proxies = {}
     for spec in specs:
         if not spec.provider_hosts:
-            # An empty list would let the channel reach any host. Only a web
-            # chat with no chat service address has none, and it refuses to
-            # start without one, so it is given no grant at all.
+            # An empty proxy allowlist would grant every host. Built-in chat
+            # uses only its private socket and gets no proxy grant.
             proxies[spec.key] = ""
             continue
         token = tokens.setdefault(spec.channel, mint_session_token())
@@ -253,7 +274,8 @@ def _remember_relay_event(event: dict) -> None:
     write_channel_state(channel, state)
 
 
-def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: dict[str, str], active: bool) -> list:
+def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: dict[str, str], active: bool,
+                     chat_socket: str = "") -> list:
     # The relay and gateway live as long as the project is served, so their
     # keychains stay unlocked across server starts. Channel connections and
     # their proxy grants belong to the active server.
@@ -270,6 +292,7 @@ def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: 
         specs,
         cursors=_relay_cursors(specs),
         proxies=_relay_proxies(proxy, specs, tokens),
+        **({"chat_socket": chat_socket} if chat_socket else {}),
     )
     return specs
 
@@ -321,6 +344,8 @@ def _new_served_session(
     call_handler: Optional[Callable[[dict], None]] = None,
     call_audio: Optional[Callable[[dict], None]] = None,
     on_detach: Optional[Callable[[], None]] = None,
+    memory_handler: Optional[Callable[[dict], None]] = None,
+    builtin_chat: Optional[BuiltinChat] = None,
 ) -> Root:
     session = Root(
         build_backend(CONTAINER),
@@ -348,6 +373,8 @@ def _new_served_session(
         workflow_saved=workflow_saved,
         call_handler=call_handler,
         call_audio=call_audio,
+        memory_handler=memory_handler,
+        builtin_chat=builtin_chat,
     )
     session.dispatcher.on_detach = on_detach
     session.start()
@@ -397,11 +424,14 @@ class Root:
         media: Optional[Callable[[str, str], dict]] = None,
         app: Optional[Callable[[str, str, str], dict]] = None,
         schedule_handler: Optional[Callable[[dict], None]] = None,
+        memory_handler: Optional[Callable[[dict], None]] = None,
         server_running: Optional[Callable[[], bool]] = None,
         workflow_saved: Optional[Callable[[], None]] = None,
         call_handler: Optional[Callable[[dict], None]] = None,
         call_audio: Optional[Callable[[dict], None]] = None,
+        builtin_chat: Optional[BuiltinChat] = None,
     ):
+        self.builtin_chat = builtin_chat
         self.gateway = gateway or GatewayProcess()
         # The egress proxy has the gateway's lifetime and is owned by whoever
         # owns the gateway, for the same reason: both are install-lifetime, and
@@ -441,6 +471,9 @@ class Root:
         # Answers the requests in SCHEDULE_METHODS, which are about the
         # schedules root runs rather than about any session.
         self.schedule_handler = schedule_handler
+        # Answers the requests in MEMORY_METHODS, which need the conversations
+        # and the compaction that root runs.
+        self.memory_handler = memory_handler
         self._server_active = False
         self.server_running = server_running or (lambda: self._server_active)
         # Root rearms schedules when their saved definitions change.
@@ -508,6 +541,7 @@ class Root:
         if request.get("method") in {
             "get_channel", "create_channel_invite", "set_channel_admission", "set_channel_rendering",
             "set_channel_credential", "set_channel_service_url", "set_channel_max_open_chats",
+            "set_chat_hosting", "publish_chat", "unpublish_chat", "chat_signin", "revoke_chat_signin", "open_chat",
         }:
             self._handle_channel(request)
             return
@@ -540,6 +574,9 @@ class Root:
             return
         if request.get("method") in SCHEDULE_METHODS and self.schedule_handler is not None:
             self.schedule_handler(request)
+            return
+        if request.get("method") in MEMORY_METHODS and self.memory_handler is not None:
+            self.memory_handler(request)
             return
         if request.get("method") in CALL_METHODS and self.call_handler is not None:
             self.call_handler(request)
@@ -606,6 +643,28 @@ class Root:
                 raise EigenError(f"unknown channel: {channel}", code="root.server.unknown_channel")
             spec = read_channel_config(channel)
             running = self.channel_running(channel) if getattr(self, "channel_running", None) else False
+            if method == "set_chat_hosting":
+                builtin = params.get("builtin")
+                if channel != CHAT_SERVER or type(builtin) is not bool or running:
+                    raise EigenError("Choose hosting for a stopped chat server.", code="root.server.invalid_hosting")
+                spec = set_chat_hosting(builtin)
+            if method in {"publish_chat", "unpublish_chat", "chat_signin", "revoke_chat_signin", "open_chat"}:
+                chat = self.builtin_chat
+                if channel != CHAT_SERVER or not spec or not spec.builtin or not chat or not chat.running:
+                    raise EigenError("Start the built-in chat server first.", code="root.server.chat_not_running")
+                if method == "publish_chat":
+                    chat.publish(params.get("mode"), params.get("origin"), params.get("port"))
+                elif method == "unpublish_chat":
+                    chat.unpublish()
+                elif method == "revoke_chat_signin":
+                    chat.revoke_signin(params.get("account"))
+                    self.dispatcher.send_result(rid, {})
+                    return
+                else:
+                    url = chat.signin_link(params.get("account")) if method == "chat_signin" else chat.url
+                    self.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True,
+                                           "result": {"url": url}}, record=False)
+                    return
             if method == "create_channel_invite":
                 label = params.get("label", "")
                 if not isinstance(label, str) or len(label) > 120:
@@ -638,10 +697,10 @@ class Root:
             if method == "set_channel_service_url":
                 url = params.get("service_url")
                 if not isinstance(url, str):
-                    raise EigenError("the chat service address must be text", code="root.server.service_url_type")
+                    raise EigenError("the chat server address must be text", code="root.server.service_url_type")
                 if running:
                     # The address decides the host the relay's proxy grant names.
-                    raise EigenError("stop the server before changing its chat service address",
+                    raise EigenError("stop the server before changing its chat server address",
                                      code="root.server.service_url_running")
                 spec = set_channel_service_url(channel, url)
             if method == "set_channel_max_open_chats":
@@ -649,9 +708,10 @@ class Root:
             state = read_channel_state(channel)
             channel_spec = spec or default_channel_spec(channel)
             credentials = channel_spec.credential_names()
+            managed = getattr(self, "builtin_chat", None) if channel_spec.builtin else None
             self.dispatcher.send_result(rid, {
                 "configured": spec is not None,
-                "token_present": all(
+                "token_present": channel_spec.builtin or all(
                     self.gateway.secret_present(rid, name) for name in credentials.values()
                 ),
                 "credentials": credentials,
@@ -663,6 +723,12 @@ class Root:
                 "running": running,
                 "state": state.get("last_state", ""),
                 "detail": state.get("detail", ""),
+                **({
+                    "builtin": channel_spec.builtin,
+                    "sharing": managed.status() if managed and managed.running else None,
+                    "memory": channel_spec.memory.to_dict(),
+                    "embedding_models": embedding_model_choices(self.gateway, rid),
+                } if channel == CHAT_SERVER else {}),
             })
         except EigenError as error:
             self.dispatcher.send_error(rid, str(error), code=error_code(error))
@@ -1078,7 +1144,9 @@ def serve_clients(
     last shut down. ``status_file`` is kept current while the project is served.
     """
     print("Preparing project...", file=sys.stderr, flush=True)
-    listener = SupervisorListener(address, token=token, allowed_origins=allowed_origins)
+    builtin_chat = BuiltinChat()
+    listener = SupervisorListener(address, token=token, allowed_origins=allowed_origins,
+                                  visitor_handler=builtin_chat.visitor_response)
     # Root does not retain a process-wide log. Conversation transport entries
     # are routed to their owning instance audit log by ``conversations`` below.
     set_output_type("none")
@@ -1118,6 +1186,8 @@ def serve_clients(
     server_active = False
 
     def start_scheduled_run(schedule: Schedule, started_at: float) -> bool:
+        if schedule.name == COMPACTION_SCHEDULE:
+            return compactor.start_pass()
         # Read from the authored workflow at each run, the same document the
         # run's folder is given a copy of.
         graph = read_graph()
@@ -1153,7 +1223,8 @@ def serve_clients(
 
     def schedule_listing() -> dict:
         try:
-            schedules = read_graph().schedules()
+            compaction = current_compaction_schedule()
+            schedules = read_graph().schedules() + ([compaction] if compaction is not None else [])
         except EigenError:
             schedules = []
         return {"active": server_active, "schedules": scheduler.status(schedules)}
@@ -1163,22 +1234,47 @@ def serve_clients(
             session.dispatcher.send_job_event({"type": "schedules", **schedule_listing()})
 
     scheduler = Scheduler(start_scheduled_run, semagentic_home() / SCHEDULES_FILE, on_change=push_schedules)
-    conversations.on_scheduled_outcome = scheduler.record
+
+    def rebuild_memory_index(folder: Path, embedding: str, guard) -> None:
+        model = embedding_model(embedding) if embedding else None
+        build_embedded_index(gateway, proxy, facts_folder(folder), index_file(folder), model,
+                             request_ids.next(), guard=guard)
+
+    compactor = Compactor(conversations, read_graph=read_graph, rebuild=rebuild_memory_index, record=scheduler.record)
+    conversations.on_user_opened = compactor.chat_opened
+
+    def scheduled_outcome(name: str, outcome: str, detail: str) -> None:
+        # A compaction pass reports one outcome after all its per-user runs.
+        if name == COMPACTION_SCHEDULE:
+            compactor.compaction_finished(outcome, detail)
+        else:
+            scheduler.record(name, outcome, detail)
+
+    conversations.on_scheduled_outcome = scheduled_outcome
+
+    def current_compaction_schedule() -> Optional[Schedule]:
+        """Only a Chat server workflow with memory enabled has a compaction schedule."""
+        if read_graph().settings.input != CHAT_SERVER:
+            return None
+        return compaction_schedule(memory_settings())
 
     def arm_schedules() -> None:
-        """Arm the authored workflow's schedules if it has any.
+        """Arm the workflow schedules and any memory compaction schedule.
 
         Raises :class:`WorkflowRefused` when the workflow itself cannot run, and
         :class:`GraphError` when a schedule cannot be armed.
         """
         graph = read_graph()
-        if not graph.schedules():
+        compaction = current_compaction_schedule()
+        schedules = graph.schedules() + ([compaction] if compaction is not None else [])
+        if not schedules:
             scheduler.disarm()
             return
-        problems = graph.problems()
-        if problems:
-            raise WorkflowRefused(problems)
-        scheduler.arm(graph.schedules())
+        if graph.schedules():
+            problems = graph.problems()
+            if problems:
+                raise WorkflowRefused(problems)
+        scheduler.arm(schedules)
 
     def workflow_saved() -> None:
         if server_active:
@@ -1224,7 +1320,10 @@ def serve_clients(
                 if not server_active:
                     raise EigenError("start the server before running a schedule", code="root.server.start_workflow_before_running")
                 name = str(params.get("name") or "")
-                schedule = next((s for s in read_graph().schedules() if s.name == name), None)
+                if name == COMPACTION_SCHEDULE:
+                    schedule = current_compaction_schedule()
+                else:
+                    schedule = next((s for s in read_graph().schedules() if s.name == name), None)
                 if schedule is None:
                     raise EigenError(f"this workflow has no schedule called '{name}'", code="root.server.workflow_no_schedule_called")
                 problem = recurrence.problem(schedule)
@@ -1234,6 +1333,56 @@ def serve_clients(
             elif method == "resume_schedule":
                 scheduler.resume(str(params.get("name") or ""))
                 session.dispatcher.send_result(rid, schedule_listing())
+        except EigenError as e:
+            session.dispatcher.send_error(rid, str(e), code=error_code(e))
+
+    def memory_listing() -> dict:
+        """The accounts shown in System > Visitors."""
+        return {"active": server_active, "users": list_memory_users()}
+
+    def handle_memory(request: dict) -> None:
+        rid = request.get("rid")
+        method = request.get("method")
+        params = request.get("params") or {}
+        try:
+            if not isinstance(params, dict):
+                raise EigenError("a memory request must be an object", code="root.server.memory_request_object")
+            user_id = params.get("user_id")
+            if method == "set_channel_memory":
+                data = params.get("memory")
+                was = (read_channel_config(CHAT_SERVER) or default_channel_spec(CHAT_SERVER)).memory
+                if server_active and MemoryConfig.from_data(data).enabled != was.enabled:
+                    # The start check and every conversation's binding are
+                    # made with memory on or off as it was at the start.
+                    raise EigenError("stop the server before turning memory on or off",
+                                     code="root.server.memory_switch_running")
+                updated = set_channel_memory(CHAT_SERVER, data)
+                gateway.set_memory_embedding(updated.memory.embedding, rid)
+                if server_active:
+                    arm_schedules()
+                result = {"active": server_active}
+            elif method == "has_visitor_memory":
+                result = {"has_memory": has_visitor_memory()}
+            elif method == "list_memory_users":
+                result = memory_listing()
+            elif method == "get_user_memory":
+                result = get_user_memory(user_id)
+            elif method == "read_user_memory_fact":
+                result = {"text": read_user_memory_fact(user_id, params.get("fact_id"))}
+            elif method == "set_user_memory_profile":
+                set_user_memory_profile(user_id, params.get("profile"), params.get("profile_revision"))
+                result = get_user_memory(user_id)
+            elif method == "forget_user_memory":
+                forget_user_memory(
+                    user_id,
+                    end_conversations=lambda user: conversations.end_user(user.chats, rid),
+                    stop_compaction=lambda user: compactor.stop_user(user, wait=True),
+                )
+                result = memory_listing()
+            # Not logged and not recorded: replies can carry users' emails,
+            # profiles or facts, and Forget visitor must leave no copy of them.
+            session.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True, "result": result},
+                                     record=False)
         except EigenError as e:
             session.dispatcher.send_error(rid, str(e), code=error_code(e))
 
@@ -1373,6 +1522,8 @@ def serve_clients(
 
     def on_relay_event(event: dict) -> None:
         _remember_relay_event(event)
+        if event.get("type") == "channel_state" and session is not None:
+            session.dispatcher.send_job_event(event)
         if channel_driver is not None:
             channel_driver.on_event(event)
 
@@ -1410,6 +1561,8 @@ def serve_clients(
                     call_handler=handle_call,
                     call_audio=call_audio,
                     on_detach=conversations.deny_unattended_approvals,
+                    memory_handler=handle_memory,
+                    builtin_chat=builtin_chat,
                 )
             if channel_driver is None:
                 channel_driver = ChannelDriver(
@@ -1422,7 +1575,16 @@ def serve_clients(
         elif channel_driver is not None:
             # An empty map disables channel admission.
             channel_driver.specs = {}
-        relay_channels = _configure_relay(relay, proxy, relay_tokens, active=server_active)
+        use_builtin = bool(specs and specs[0].builtin)
+        if use_builtin:
+            builtin_chat.start()
+        try:
+            relay_channels = _configure_relay(relay, proxy, relay_tokens, active=server_active,
+                                              chat_socket=builtin_chat.relay_socket if use_builtin else "")
+        finally:
+            # Tell the relay to stop polling before closing its private socket.
+            if not use_builtin:
+                builtin_chat.close()
 
     def start_server() -> Optional[str]:
         nonlocal server_active
@@ -1433,15 +1595,21 @@ def serve_clients(
         # author gave it, and nothing in its answers would say so. A channel
         # that cannot connect would take no messages, and say so only in its
         # status line.
-        missing = source_problems(graph) + channel_problems(graph.settings.input)
+        missing = source_problems(graph) + memory_problems(graph) + channel_problems(graph.settings.input)
         if missing:
             raise WorkflowRefused(missing)
         conversations.wait_for_ended()
         prepare_workflow_code(graph)
         arm_schedules()
         server_active = True
+        try:
+            configure_channels()
+        except EigenError:
+            server_active = False
+            scheduler.disarm()
+            configure_channels()
+            raise
         remember_running(True)
-        configure_channels()
         return None
 
     def stop_server(rid: Optional[int]) -> Optional[str]:
@@ -1451,6 +1619,7 @@ def serve_clients(
         # Disarm schedules before freezing conversations so no run starts
         # during server shutdown.
         scheduler.disarm()
+        compactor.stop()
         if channel_driver is not None:
             channel_driver.specs = {}
         # Frozen rather than ended, browser and channel alike, so each carries
@@ -1486,9 +1655,13 @@ def serve_clients(
             )
             return
         try:
-            prepare_workflow_code(read_graph())
+            graph = read_graph()
+            if graph.settings.input == CHAT_SERVER and ensure_channel(CHAT_SERVER).builtin:
+                builtin_chat.start()
+            prepare_workflow_code(graph)
             arm_schedules()
         except EigenError as e:
+            builtin_chat.close()
             print(f"not starting the server: {e}", file=sys.stderr)
             return
         server_active = True
@@ -1624,6 +1797,8 @@ def serve_clients(
                             call_handler=handle_call,
                             call_audio=call_audio,
                             on_detach=conversations.deny_unattended_approvals,
+                            memory_handler=handle_memory,
+                            builtin_chat=builtin_chat,
                         )
                         signals.serving(session)
                     configure_channels()
@@ -1646,6 +1821,7 @@ def serve_clients(
                 ("scheduler", scheduler.disarm),
                 ("conversations", conversations.close),
                 ("relay", relay.close),
+                ("built-in chat", builtin_chat.close),
                 ("relay proxy grants", lambda: _end_relay_proxies(proxy, relay_tokens)),
                 # Close the gateway and proxy after the sessions they serve.
                 ("gateway", lambda: gateway.close(None)),
@@ -1855,7 +2031,7 @@ def main(argv=None) -> int:
                     who = "anyone who can message the bot" if anyone else "invited senders only"
                     print(f"  channel {channel} admits {who}", file=sys.stderr)
                     if settings.service_url:
-                        print(f"    it reads its messages from the chat service at {settings.service_url}",
+                        print(f"    it reads its messages from the chat server at {settings.service_url}",
                               file=sys.stderr)
                 for server in imported.mcp_servers:
                     sends = f"is sent the secret {server.secret}" if server.secret else "is sent no secret"

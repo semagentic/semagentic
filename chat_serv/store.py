@@ -1,9 +1,11 @@
-"""The chat service's database: every message and reply, and which chat each visitor's cookie opens.
+"""The chat server's database: every message and reply, and which chat each visitor's cookie opens.
 
 One SQLite file. Every message a visitor sends, and every reply the workflow
 sends back, is one row of the ``messages`` table. Each row has a message id
 from one counter shared by every chat, and the chat id of the chat it belongs
-to. A reply is text, or one image, whose bytes are kept in its row.
+to. A reply is text, or one image, whose bytes are kept in its row. Each
+visitor's row records the store account the chat started with, if any, so a
+chat keeps one identity for its whole life.
 
 The message ids keep three rules, which the relay depends on:
 
@@ -50,10 +52,16 @@ CREATE INDEX IF NOT EXISTS messages_by_direction ON messages (direction, id);
 CREATE TABLE IF NOT EXISTS visitors (
     cookie_hash TEXT PRIMARY KEY,
     chat        TEXT NOT NULL UNIQUE,
-    created_at  TEXT NOT NULL
+    created_at  TEXT NOT NULL,
+    account     TEXT NOT NULL DEFAULT '',
+    email       TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS service_token (
     token_hash  TEXT PRIMARY KEY,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS identity_secret (
+    secret      TEXT NOT NULL,
     created_at  TEXT NOT NULL
 );
 """
@@ -64,7 +72,7 @@ _RETENTION_CHECK_SECONDS = 3600.0
 
 @dataclass(frozen=True)
 class Row:
-    """One message or reply, as the service keeps it."""
+    """One message or reply, as the chat server keeps it."""
 
     id: int
     chat: str
@@ -76,10 +84,23 @@ class Row:
     image_type: Optional[str] = None
     alt: str = ""
     ended: bool = False
+    # The store account and email the chat started with, on a visitor's
+    # message read for the relay. Empty for a visitor who was not logged in.
+    account: str = ""
+    email: str = ""
+
+
+@dataclass(frozen=True)
+class Visitor:
+    """The chat a visitor's cookie opens, and the store account it started with."""
+
+    chat: str
+    account: str
+    email: str
 
 
 class Store:
-    """The service's SQLite file, opened once per thread."""
+    """The chat server's SQLite file, opened once per thread."""
 
     def __init__(self, path: str, *, retention_days: int = 30):
         self.path = path
@@ -100,11 +121,15 @@ class Store:
         with self._write() as db:
             if not any(column[1] == "ended" for column in db.execute("PRAGMA table_info(messages)")):
                 db.execute("ALTER TABLE messages ADD COLUMN ended INTEGER NOT NULL DEFAULT 0")
+            visitor_columns = {column[1] for column in db.execute("PRAGMA table_info(visitors)")}
+            for column in ("account", "email"):
+                if column not in visitor_columns:
+                    db.execute(f"ALTER TABLE visitors ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 
-    # -- the service token --------------------------------------------------
+    # -- the chat server token ----------------------------------------------
 
     def make_token(self) -> str:
-        """Make a new service token and return it. It replaces the old one, which stops working."""
+        """Make a new chat server token and return it. It replaces the old one, which stops working."""
         token = secrets.token_urlsafe(32)
         with self._write() as db:
             db.execute("DELETE FROM service_token")
@@ -122,19 +147,40 @@ class Store:
     def has_token(self) -> bool:
         return self._db().execute("SELECT 1 FROM service_token LIMIT 1").fetchone() is not None
 
-    # -- visitors ------------------------------------------------------------
+    # -- the identity secret ---------------------------------------------------
 
-    def chat_for_cookie(self, cookie: str) -> Optional[str]:
-        row = self._db().execute("SELECT chat FROM visitors WHERE cookie_hash = ?", (_hash(cookie),)).fetchone()
+    def make_identity_secret(self) -> str:
+        """Make a new identity secret and return it. It replaces the old one, so notes signed with that fail.
+
+        It is kept as it is, not hashed, because checking a note's signature needs it.
+        """
+        secret = secrets.token_urlsafe(32)
+        with self._write() as db:
+            db.execute("DELETE FROM identity_secret")
+            db.execute("INSERT INTO identity_secret (secret, created_at) VALUES (?, ?)", (secret, _now()))
+        return secret
+
+    def identity_secret(self) -> Optional[str]:
+        row = self._db().execute("SELECT secret FROM identity_secret LIMIT 1").fetchone()
         return row[0] if row else None
 
-    def new_visitor(self) -> Tuple[str, str]:
-        """Make a chat for a new visitor. Returns the cookie, which is the secret, and the chat id, which is not."""
+    # -- visitors ------------------------------------------------------------
+
+    def visitor_for_cookie(self, cookie: str) -> Optional[Visitor]:
+        row = self._db().execute("SELECT chat, account, email FROM visitors WHERE cookie_hash = ?",
+                                 (_hash(cookie),)).fetchone()
+        return Visitor(*row) if row else None
+
+    def new_visitor(self, account: str = "", email: str = "") -> Tuple[str, str]:
+        """Make a chat for a new visitor, logged in to ``account`` or not.
+
+        Returns the cookie, which is the secret, and the chat id, which is not.
+        """
         cookie = "s_" + secrets.token_urlsafe(24)
         chat = "c_" + secrets.token_hex(8)
         with self._write() as db:
-            db.execute("INSERT INTO visitors (cookie_hash, chat, created_at) VALUES (?, ?, ?)",
-                       (_hash(cookie), chat, _now()))
+            db.execute("INSERT INTO visitors (cookie_hash, chat, created_at, account, email) VALUES (?, ?, ?, ?, ?)",
+                       (_hash(cookie), chat, _now(), account, email))
         return cookie, chat
 
     def chat_exists(self, chat: str) -> bool:
@@ -210,8 +256,16 @@ class Store:
         return int(row[0]) if row else 0
 
     def visitor_messages_after(self, after: int, limit: int) -> List[Row]:
-        """Visitors' messages from every chat with an id greater than ``after``, oldest first."""
-        return self._rows("WHERE direction = 'in' AND id > ? ORDER BY id LIMIT ?", (after, limit))
+        """Visitors' messages from every chat with an id greater than ``after``, oldest first.
+
+        Each carries the store account and email its chat started with.
+        """
+        query = ("SELECT m.id, m.chat, m.direction, m.name, m.text, m.created_at, m.image_type, m.alt, m.ended, "
+                 "COALESCE(v.account, ''), COALESCE(v.email, '') "
+                 "FROM messages m LEFT JOIN visitors v ON v.chat = m.chat "
+                 "WHERE m.direction = 'in' AND m.id > ? ORDER BY m.id LIMIT ?")
+        return [Row(*row[:8], ended=bool(row[8]), account=row[9], email=row[10])
+                for row in self._db().execute(query, (after, limit))]
 
     def chat_after(self, chat: str, after: int, limit: int) -> List[Row]:
         """One chat's rows, both ways, with an id greater than ``after``, oldest first."""

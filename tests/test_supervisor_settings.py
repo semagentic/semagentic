@@ -5,8 +5,8 @@ A reader takes the field it wants from it; nothing is copied into the
 environment on the way, so no value in this system can arrive from a shell.
 Several tests below hold that down one setting at a time.
 
-There is nothing here to *remember*. Which node runs is the user's graph to say,
-per run, so this file carries settings and only settings.
+The file holds settings and nothing else. Which node runs is the user's graph to
+say, per run.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from semagentic import home as home_mod  # noqa: E402
-from semagentic.supervisor.memory import (  # noqa: E402
+from semagentic.supervisor.settings import (  # noqa: E402
     SystemSettings,
     apply_system_settings,
     config_path,

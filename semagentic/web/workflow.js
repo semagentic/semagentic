@@ -213,6 +213,23 @@ const CODE_TOOL = "CodeTool";
 // The tool a task publishes files with: `PUBLISH_TOOL` in `graph/spec.py`.
 // Granting it under Actions allowed is what makes a task publish.
 const PUBLISH_TOOL = "PublishFiles";
+// The channel memory works on, and the tools a task remembers its users with:
+// `MEMORY_TOOLS` in `graph/spec.py`. They are not in the picker and are never
+// saved in `allowed_tools`. Root gives them to the interactive task while
+// memory is on.
+const MEMORY_CHANNEL = "chat_server";
+const DEFAULT_MEMORY_INSTRUCTIONS =
+  "Remember the user's preferences, goals, and commitments that will help in future chats. " +
+  "Keep their profile up to date. Save dates for time-sensitive details and remove them when they expire. " +
+  "Never store passwords, payment details, or government ID numbers.";
+const MEMORY_TOOLS = {
+  MemorySearch:        { label: "Search memory",       icon: "search",     bg: "#1d4a3c", fg: "#ddf4ea" },
+  MemorySave:          { label: "Save to memory",      icon: "brain",      bg: "#1d4a3c", fg: "#ddf4ea" },
+  MemoryForget:        { label: "Forget from memory",  icon: "trash",      bg: "#1d4a3c", fg: "#ddf4ea" },
+  MemoryUpdateProfile: { label: "Update user profile", icon: "user-check", bg: "#1d4a3c", fg: "#ddf4ea" },
+};
+// The name root arms the compaction schedule under: `COMPACTION_SCHEDULE` in `root/scheduler.py`.
+const COMPACTION_SCHEDULE = ":compaction";
 // The kinds of workflow problem that are about a task's sources:
 // `source_problems` in `supervisor/workspace.py`.
 const SOURCE_PROBLEM_CODES = ["source_missing", "source_index_not_built"];
@@ -282,7 +299,7 @@ const MCP_TOOL = { icon: MCP_ICON, bg: "#1f5e36", fg: "#e1f3e6" };
  * and a tool that gained a colour in one would lose it in the other.
  */
 function toolSwatch(name) {
-  const tool = isMcpTool(name) ? MCP_TOOL : TOOLS[name];
+  const tool = isMcpTool(name) ? MCP_TOOL : TOOLS[name] || MEMORY_TOOLS[name];
   if (!tool) return { icon: "tool", bg: "var(--surface-1)", fg: "var(--text-primary)" };
   return activeTheme() === "light"
     ? { icon: tool.icon, bg: tool.fg, fg: tool.bg }
@@ -366,12 +383,12 @@ const workflow = {
 
 /** What the page is showing: a task, or one of the workflow-level panels. */
 const view = {
-  panel: "task",     // "task" | "jobs" | "run" | "settings" | "allowlist" | "system" | "channels" | "channel" | "mcp" | "mcpServer"
+  panel: "task",     // "task" | "jobs" | "run" | "settings" | "allowlist" | "system" | "channels" | "channel" | "users" | "mcp" | "mcpServer"
   channel: null,     // which channel's settings, when panel is "channel"
   mcpServer: null,   // which MCP server's page, when panel is "mcpServer"
   taskId: null,      // which task, when panel is "task"
   jobId: null,       // which job's chat, when panel is "run"
-  tab: "agent",      // "agent" | "code" | "graph" | "sources" | "schedules" | "test"
+  tab: "agent",      // "agent" | "graph" | "sources" | "code" | "memory" | "schedules" | "test"
   graphZoom: 1,      // how far the graph tab is zoomed in, 1 being life size
   // Whether the run view is showing only the conversation. A view setting, not
   // a workflow one: it changes what is on screen and nothing about the run.
@@ -477,6 +494,7 @@ function addTask() {
       listensTo: [],
       sources: [],
       code: null,
+      memoryInstructions: "",
     },
     deps: [],
     // Whether anything on disk answers to this node's name yet. Until it does,
@@ -902,6 +920,7 @@ function selectTask(node, tab = "agent") {
 
 function selectPanel(panel) {
   view.panel = panel;
+  if (panel === "users") loadMemoryUsers(true);
   render();
   if (panel === "settings" || panel === "channels" || panel === "channel") reloadChannelSettings();
   if (panel === "mcp" || panel === "mcpServer") loadMcpServers();
@@ -980,6 +999,7 @@ function nodeSpec(task) {
     ...(task.agent.sources.length ? { sources: task.agent.sources.map(sourceForFile) } : {}),
     ...(task.agent.code ? { code: task.agent.code } : {}),
     ...(task.agent.voice ? { voice: task.agent.voice } : {}),
+    ...(task.agent.memoryInstructions?.trim() ? { memory_instructions: task.agent.memoryInstructions } : {}),
   };
 }
 
@@ -1020,6 +1040,30 @@ function sourcesFlag(task) {
   if (!mark) return "";
   return '<span class="sb-flag' + (mark.pulse ? " pulsing" : "") + '" data-task-tab="sources" title="' +
     mark.title + '">' + icon(mark.pulse ? "database" : "file-text") + "</span>";
+}
+
+/** The workflow owns the task's role. Only the project's Chat server can grant memory. */
+function interactionMode(task) {
+  if (!task.authored || !task.agent.canInteract) return "no";
+  const memory = workflow.input === MEMORY_CHANNEL && channelInfo(MEMORY_CHANNEL).settings?.memory;
+  return memory?.enabled === true ? "memory" : "yes";
+}
+
+function memoryOn(task) {
+  return interactionMode(task) === "memory";
+}
+
+/** The mark on the Memory tab of an interactive task with no instructions while memory is on, or null. */
+function memoryMark(task) {
+  if (!memoryOn(task) || task.agent.memoryInstructions?.trim()) return null;
+  return { pulse: true, title: "Enter memory instructions" };
+}
+
+/** The mark on a task's sidebar row for its Memory tab, or "". */
+function memoryFlag(task) {
+  const mark = memoryMark(task);
+  if (!mark) return "";
+  return '<span class="sb-flag pulsing" data-task-tab="memory" title="' + mark.title + '">' + icon("brain") + "</span>";
 }
 
 /** Whether `model` is a voice model. A task on one works only during a call. */
@@ -1124,7 +1168,7 @@ function workflowIntoGraph() {
 }
 
 /** One authored node as a task this page can draw and edit. */
-function taskFromNode(node) {
+function taskFromNode(node, defaults = {}) {
   const spec = node.spec || {};
   const config = spec.config || {};
   return {
@@ -1133,11 +1177,11 @@ function taskFromNode(node) {
     ...lookOf(node.name),
     status: "ready",
     agent: {
-      model: config.model || DEFAULT_MODEL,
+      model: config.model || defaults.model || DEFAULT_MODEL,
       // Taken as written rather than filled in from this page's default: a
       // node authored against one port must not be moved to another by being
       // opened in a tab that usually runs a different one.
-      baseUrl: config.base_url || "",
+      baseUrl: (config.base_url ?? defaults.base_url) || "",
       maxTokens: config.max_tokens || DEFAULT_MAX_TOKENS,
       historyChars: config.max_history_chars > 0 ? config.max_history_chars : null,
       responseTimeout: config.stream_chunk_timeout_secs > 0 ? config.stream_chunk_timeout_secs : null,
@@ -1178,6 +1222,7 @@ function taskFromNode(node) {
         name: source.name, indexed: Boolean(source.index), embedding: (source.index && source.index.embedding) || "",
       })),
       code: spec.code || null,
+      memoryInstructions: spec.memory_instructions || "",
     },
     deps: [],
     saved: true,
@@ -1193,7 +1238,7 @@ function taskFromNode(node) {
  * authored elsewhere be saved from here without its wiring being renamed.
  */
 function graphIntoWorkflow(graph) {
-  workflow.tasks = (graph.nodes || []).map(taskFromNode);
+  workflow.tasks = (graph.nodes || []).map((node) => taskFromNode(node, graph.defaults));
   workflow.name = graph.name || "";
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
   workflow.input = graph.input || workflow.input;
@@ -1280,12 +1325,10 @@ function closeDropdown() {
   if (portal) portal.innerHTML = "";
 }
 
-// The least room a menu is drawn in, for one anchored so low that the window
-// leaves it almost none. Below this it scrolls rather than shrinking further:
-// a menu two rows tall is not one the eye can pick from.
+// Open above the button if there is too little room below to browse the menu.
 const MENU_MIN_HEIGHT = 160;
 
-/** A menu under `anchor`, one row per choice.
+/** A menu beside `anchor`, one row per choice.
  *
  * Positioned against the viewport and appended to the portal, so the panel
  * that opened it may scroll or redraw without carrying it along. It closes on
@@ -1314,12 +1357,12 @@ function openDropdown(anchor, choices, chosen, remove, wide, alignEnd = false) {
   menu.className = "dropdown" + (wide ? " wide" : "");
   if (alignEnd) menu.style.right = Math.max(0, window.innerWidth - box.right) + "px";
   else menu.style.left = box.left + "px";
-  menu.style.top = box.bottom + 4 + "px";
-  // As tall as the room under the anchor, and no taller. The menu opens
-  // downward and does not flip, so anything past the bottom of the window is a
-  // row that cannot be reached — and the model menu is long enough to get
-  // there: three sections and the "Local model…" that ends it.
-  menu.style.maxHeight = Math.max(MENU_MIN_HEIGHT, window.innerHeight - box.bottom - 16) + "px";
+  const below = window.innerHeight - box.bottom - 16;
+  const above = box.top - 16;
+  const flip = below < MENU_MIN_HEIGHT && above > below;
+  if (flip) menu.style.bottom = window.innerHeight - box.top + 4 + "px";
+  else menu.style.top = box.bottom + 4 + "px";
+  menu.style.maxHeight = Math.max(0, flip ? above : below) + "px";
   // The heading the rows being added belong to, and how many are still under
   // it. Removable rows are what makes this worth tracking: a heading whose
   // last row has been dropped names a group of nothing.
@@ -1393,6 +1436,27 @@ const WORKFLOW_PANELS = [
   { panel: "mcp", subpanel: "mcpServer", label: "MCP servers", icon: MCP_ICON },
 ];
 
+const SYSTEM_PANELS = [
+  { panel: "system", label: "Settings", icon: "adjustments" },
+  { panel: "users", label: "Visitors", icon: "user-check" },
+  { panel: "jobs", subpanel: "run", label: "History", icon: "history" },
+];
+
+function renderSidebarPanels(id, entries) {
+  const section = document.getElementById(id);
+  section.innerHTML = "";
+  for (const entry of entries) {
+    if (entry.panel === "users" && !memoryPage.hasMemory) continue;
+    const row = document.createElement("div");
+    const active = view.panel === entry.panel || view.panel === entry.subpanel;
+    row.className = "sb-settings" + (active ? " active" : "");
+    row.innerHTML = icon(entry.icon) + esc(entry.label) + (entry.panel === "mcp" ? mcpReviewFlag() : "");
+    row.onclick = () => selectPanel(entry.panel);
+    section.append(row);
+  }
+  return section;
+}
+
 function renderSidebar() {
   const list = document.getElementById("sbList");
   list.innerHTML = "";
@@ -1404,7 +1468,7 @@ function renderSidebar() {
     row.innerHTML =
       taskBadge(task) +
       '<span class="label">' + esc(task.name) + "</span>" +
-      (task.authored ? sourcesFlag(task) : "") +
+      (task.authored ? sourcesFlag(task) + memoryFlag(task) : "") +
       (registrationMark ? '<button class="icon-btn sb-flag" type="button" data-task-tab="code" title="' +
         esc(registrationMark) + '" aria-label="Open tool registration for ' + esc(task.name) + '">' + icon("tool") + "</button>" : "") +
       (task.status === "gate"
@@ -1427,26 +1491,8 @@ function renderSidebar() {
     list.append(empty);
   }
 
-  const panels = document.getElementById("sbWorkflow");
-  panels.innerHTML = "";
-
-  for (const entry of WORKFLOW_PANELS) {
-    const row = document.createElement("div");
-    const active = view.panel === entry.panel || view.panel === entry.subpanel;
-    row.className = "sb-settings" + (active ? " active" : "");
-    row.innerHTML = icon(entry.icon) + esc(entry.label) + (entry.panel === "mcp" ? mcpReviewFlag() : "");
-    row.onclick = () => selectPanel(entry.panel);
-    panels.append(row);
-  }
-
-  // Saved conversations stay visible when the server stops. The conversation
-  // panel offers Begin chat only while the server is active.
-  const jobsRow = document.createElement("div");
-  const jobsActive = view.panel === "jobs" || view.panel === "run";
-  jobsRow.className = "sb-settings" + (jobsActive ? " active" : "");
-  jobsRow.innerHTML = icon("subtask") + "Conversations";
-  jobsRow.onclick = () => selectPanel("jobs");
-  panels.append(jobsRow);
+  const panels = renderSidebarPanels("sbWorkflow", WORKFLOW_PANELS);
+  renderSidebarPanels("sbSystem", SYSTEM_PANELS);
 
   const errorCount = typeof workflowErrors === "function" ? workflowErrors().length : graphProblems.length;
   if (errorCount) {
@@ -1458,14 +1504,6 @@ function renderSidebar() {
     errorsRow.onclick = () => openWorkflowErrors();
     panels.append(errorsRow);
   }
-
-  const systemPanels = document.getElementById("sbSystem");
-  systemPanels.innerHTML = "";
-  const settingsRow = document.createElement("div");
-  settingsRow.className = "sb-settings" + (view.panel === "system" ? " active" : "");
-  settingsRow.innerHTML = icon("adjustments") + "Settings";
-  settingsRow.onclick = () => selectPanel("system");
-  systemPanels.append(settingsRow);
 
   const runBtn = document.getElementById("runBtn");
   if (runBtn) {
@@ -1556,18 +1594,21 @@ function drawDetail() {
   if (view.panel === "system") return renderSystemSettingsPanel(panel);
   if (view.panel === "channels") return renderChannelsPanel(panel);
   if (view.panel === "channel") return renderChannelPanel(panel, view.channel);
+  if (view.panel === "users") return renderUsersPanel(panel);
   if (view.panel === "mcp") return renderMcpPanel(panel);
   if (view.panel === "mcpServer") return renderMcpServerPanel(panel, view.mcpServer);
 
   const task = currentTask();
   if (!task) return renderNoTaskPanel(panel);
 
+  // A save redraws the whole task. Keep the current section in view.
+  const memoryScroll = view.tab === "memory" && panel.querySelector("#memoryInstructions")?.closest(".dt-body").scrollTop;
   const status = STATUS[task.status] || STATUS.ready;
   const codeLocked = Boolean(task.agent.code && (session.serverActive || session.serverTransition));
   panel.innerHTML =
     '<div class="dt-hdr">' +
     taskBadge(task, 28) +
-    '<input class="dt-title" id="taskName" spellcheck="false" value="' + esc(task.name) + '"' +
+    '<input class="dt-title" id="taskName" aria-label="Task name" spellcheck="false" value="' + esc(task.name) + '"' +
     (codeLocked ? ' readonly title="Stop the server to rename a task with code"' : "") + ">" +
     '<span class="dt-node" title="' + esc(task.saved
       ? "The node this task is. Its spec, its prompt and its workspace are found by this name, " +
@@ -1644,6 +1685,11 @@ function drawDetail() {
     tabs.push({ key: "sources", icon: "file-text", label: "Documents" },
       { key: "code", icon: "code", label: "Code" });
   }
+  if (task.authored && workflow.input === MEMORY_CHANNEL) ensureChannelSettings(MEMORY_CHANNEL);
+  // Saved instructions must stay accessible so they can be cleared after an input or role change.
+  if (memoryOn(task) || (task.authored && task.agent.memoryInstructions?.trim())) {
+    tabs.push({ key: "memory", icon: "brain", label: "Memory" });
+  }
   // A schedule is saved under the task it starts, so only a task authored here can
   // have one. A task on a voice model cannot, unless its file was edited by hand, and
   // then the tab stays so the schedule can be deleted.
@@ -1662,7 +1708,8 @@ function drawDetail() {
       if (typeof codeBusy === "function" && codeBusy(task)) button.setAttribute("aria-busy", "true");
       if (typeof codeRegistrationMark === "function") setCodeRegistrationMark(button, codeRegistrationMark(task));
     }
-    const mark = tab.key === "sources" ? sourcesMark(task) : null;
+    if (tab.key === "memory") button.id = "memoryTabBtn";
+    const mark = tab.key === "sources" ? sourcesMark(task) : tab.key === "memory" ? memoryMark(task) : null;
     button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.pulse ? " pulsing" : "") : "") + esc(tab.label);
     if (mark) button.title = mark.title;
     button.onclick = () => {
@@ -1677,14 +1724,16 @@ function drawDetail() {
   else if (view.tab === "graph") renderGraphTab(task);
   else if (view.tab === "sources") renderSourcesTab(task);   // in app.js: it talks to the server
   else if (view.tab === "schedules") renderSchedulesTab(task);
+  else if (view.tab === "memory") {
+    renderMemoryTab(task);
+    if (memoryScroll) panel.querySelector(".dt-body").scrollTop = memoryScroll;
+  }
   else renderTestTab(task);   // in app.js: the one tab with a session behind it
 }
 
 function renderNoTaskPanel(panel) {
   panel.innerHTML =
-    '<div class="dt-hdr"><span class="sb-icon" style="background:var(--bg-accent);color:var(--text-accent);' +
-    'width:28px;height:28px;border-radius:6px;font-size:16px">' + icon("subtask") + "</span>" +
-    '<span class="dt-title">No task selected</span></div>' +
+    panelHeader("subtask", "No task selected") +
     '<div class="dt-body"><p class="panel-note">Build a workflow by connecting tasks. Each task is an agent with ' +
     "its own instructions, model, and workspace. Add a task to get started.</p>" +
     '<div><button class="chat-btn next-step" id="firstTaskBtn" type="button">' + icon("plus") + " Add task</button></div></div>";
@@ -1717,6 +1766,87 @@ function modelGroups() {
     else groups.push({ section: known.provider, ids: [known.model] });
   }
   return groups;
+}
+
+/** The task and Compaction menus offer the same models and the same local name editor. */
+function modelPickerHtml(id, model, baseUrl = null) {
+  const address = baseUrl !== null;
+  const showsUrl = address && (splitModelId(model).engine !== NO_ENGINE || baseUrl);
+  return '<button class="prop-input prop-picker" id="' + id + '" type="button" title="' + esc(model) + '">' +
+    esc(modelLabel(model)) + voiceModelMark(model) + "</button>" +
+    (showsUrl
+      ? '<input class="prop-input mono model-url" id="modelUrl" spellcheck="false" ' +
+        'title="Where this model is served" placeholder="' + esc(URL_ASK_ENGINE) + '" value="' + esc(baseUrl) + '">'
+      : "") +
+    '<div class="model-custom" id="modelCustom" hidden>' +
+    '<div class="model-custom-row">' +
+    '<button class="prop-picker prop-input" id="engineBtn" type="button" ' +
+    'title="The local engine serving it, which becomes the id\'s prefix"></button>' +
+    '<input class="prop-input mono" id="engineModel" spellcheck="false" placeholder="a model name"></div>' +
+    (address ? '<input class="prop-input mono model-custom-url" id="engineUrl" spellcheck="false" ' +
+      'title="Where this model is served, if it is served on this machine">' : "") +
+    "</div>";
+}
+
+/** Read the model list on each open so a new run or a removal updates Recent. */
+function modelChoices() {
+  const choices = [];
+  for (const group of modelGroups()) {
+    if (!group.ids.length) continue;
+    choices.push({ heading: group.section });
+    for (const id of group.ids) {
+      choices.push({ value: id, label: modelLabel(id), after: voiceModelMark(id) + modelCostMark(id),
+        removable: Boolean(group.removable) });
+    }
+  }
+  choices.push({ value: OTHER_MODEL, label: "Local model…", divider: true });
+  return choices;
+}
+
+/** The local name and engine compose one id. The caller decides when to save it. */
+function wireModelPicker(button, current, choose, showAddress) {
+  const custom = document.getElementById("modelCustom");
+  const engineBtn = document.getElementById("engineBtn");
+  const input = document.getElementById("engineModel");
+  let engine = NO_ENGINE;
+  const setEngine = (name, opening) => {
+    engine = name;
+    engineBtn.textContent = engine || NO_ENGINE_LABEL;
+    if (showAddress) showAddress(engine, opening);
+  };
+  button.onclick = (event) => {
+    event.stopPropagation();
+    openDropdown(button, modelChoices(), (id) => {
+      if (id !== OTHER_MODEL) return choose(id);
+      const split = splitModelId(current());
+      setEngine(split.engine, true);
+      input.value = modelLabel(split.name);
+      custom.hidden = false;
+      input.focus();
+      input.select();
+    }, (id) => forgetModel(id));
+  };
+  engineBtn.onclick = (event) => {
+    event.stopPropagation();
+    const engines = workflow.engines.map((name) => ({ value: name, label: name }));
+    engines.push({ value: NO_ENGINE, label: NO_ENGINE_LABEL });
+    openDropdown(engineBtn, engines, (name) => {
+      if (name === engine) return;
+      // A name belongs to the engine serving it. A new engine needs a new name.
+      input.value = "";
+      setEngine(name, false);
+      input.focus();
+    });
+  };
+  return {
+    input,
+    get engine() { return engine; },
+    modelId() {
+      const name = input.value.trim();
+      if (!name) return "";
+      return engine ? engine + "/" + name : modelIdFor(name);
+    },
+  };
 }
 
 /** The curated entry `name` means, by its id or by the label shown for it. An id wins. */
@@ -1973,6 +2103,74 @@ function resizePrompt(input) {
   input.scrollTop = scrollTop;
 }
 
+/** Chat server routes messages to exactly one open input. Its memory permission is shared. */
+function otherInteractiveTask(task) {
+  return workflow.tasks.find((other) => other !== task && other.authored && other.agent.canInteract);
+}
+
+/** Why the whole Interaction menu or a particular choice is unavailable. */
+function interactionLock(task, choice = "") {
+  if (isScheduled(task)) return "A schedule starts this task with nobody there to reply";
+  if (isVoiceModel(task.agent.model)) return "A voice model takes calls from people";
+  if (workflow.input !== MEMORY_CHANNEL) return "";
+  const other = otherInteractiveTask(task);
+  if (other && (!task.agent.canInteract || (choice && choice !== "no"))) {
+    return "Set Interaction to No on " + other.name + " first";
+  }
+  const info = channelInfo(MEMORY_CHANNEL);
+  if (!info.settings?.memory) return info.error || "Loading memory settings";
+  if (memoryPage.savingInteraction) return "Saving memory settings";
+  if ((info.settings.memory.enabled || choice === "memory") && (session.serverActive || session.serverTransition)) {
+    return "Stop the server to turn memory on or off";
+  }
+  return "";
+}
+
+function interactionControl(task) {
+  const mode = interactionMode(task);
+  const lock = interactionLock(task);
+  const chatServer = workflow.input === MEMORY_CHANNEL;
+  const option = (value, label) => {
+    const disabled = !lock && mode !== value && interactionLock(task, value);
+    return '<option value="' + value + '"' + (mode === value ? " selected" : "") +
+      (disabled ? ' disabled title="' + esc(disabled) + '"' : "") + ">" + label + "</option>";
+  };
+  return '<div class="prop-card"><label class="prop-card-label" for="acceptUserSelect">' +
+    icon("message-chatbot") + " Interaction</label>" +
+    '<select class="prop-input" id="acceptUserSelect"' + (lock ? ' disabled title="' + esc(lock) + '"' : "") + ">" +
+    option("no", "No — agent does not chat") +
+    option("yes", "Yes — agent chats with users") +
+    (chatServer ? option("memory", "Yes — agent chats and remembers users") : "") +
+    "</select>" + (chatServer ? memoryErrorHtml() : "") + "</div>";
+}
+
+async function changeInteraction(task, mode) {
+  if (interactionLock(task, mode)) return;
+  const memory = workflow.input === MEMORY_CHANNEL && channelInfo(MEMORY_CHANNEL).settings.memory;
+  const enabled = mode === "memory";
+  const memoryChanged = memory && memory.enabled !== enabled && !otherInteractiveTask(task);
+  if (memoryChanged) {
+    // Commit the new role only after the project accepts the matching memory setting.
+    memoryPage.savingInteraction = true;
+    document.getElementById("acceptUserSelect").disabled = true;
+    const change = { enabled };
+    if (enabled && !memory.compaction.schedule) change.compaction = { ...memory.compaction, schedule: newCompactionSchedule() };
+    const saved = await writeMemorySettings(change);
+    memoryPage.savingInteraction = false;
+    if (!saved) return render();
+    Object.assign(channelInfo(MEMORY_CHANNEL).settings.memory, change);
+  }
+  task.agent.canInteract = mode !== "no";
+  const useDefault = enabled && !task.agent.memoryInstructions.trim();
+  if (useDefault) task.agent.memoryInstructions = DEFAULT_MEMORY_INSTRUCTIONS;
+  if (!enabled && task.agent.memoryInstructions === DEFAULT_MEMORY_INSTRUCTIONS) task.agent.memoryInstructions = "";
+  // The role affects the task's ports, Memory tab and sidebar mark.
+  render();
+  // Both chat modes save the same can_interact value, so autosave may have nothing to check.
+  if (useDefault) await autoSave();
+  else if (memoryChanged) await checkGraphProblems(session.conn);
+}
+
 function renderAgentTab(task) {
   if (!task.authored) return renderExistingNodeTab(task);
 
@@ -1991,6 +2189,7 @@ function renderAgentTab(task) {
     );
   }).join("");
   const mcpTags = servers.map((server) => mcpServerTag(task, server)).join("");
+  const memoryTags = memoryOn(task) ? memoryToolTags() : "";
   // The MCP servers the `+` under MCP tools offers: an approved one opens a
   // menu of its tools, and one that is not approved opens its page.
   const mcpOffered = (mcp.servers || []).filter((server) => server.approved && server.tools.length);
@@ -2041,46 +2240,15 @@ function renderAgentTab(task) {
       : '<span class="empty">' + esc(emptyText) + "</span>";
   };
 
-  // The address is shown under the model whenever the model is served here: an
-  // id under an engine always is, and a bare id is when it was given an address.
-  const showsUrl = splitModelId(task.agent.model).engine !== NO_ENGINE || Boolean(task.agent.baseUrl);
-
   document.getElementById("tabContent").innerHTML =
     '<div class="agent-tab"><div class="agent-layout">' +
     '<div class="prop-grid agent-primary">' +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + " Model</div>" +
-    '<button class="prop-input prop-picker" id="modelBtn" type="button" title="' +
-    esc(task.agent.model) + '">' +
-    esc(modelLabel(task.agent.model)) + voiceModelMark(task.agent.model) + "</button>" +
-    (showsUrl
-      ? '<input class="prop-input mono model-url" id="modelUrl" spellcheck="false" ' +
-        'title="Where this model is served" placeholder="' + esc(URL_ASK_ENGINE) + '" value="' +
-        esc(task.agent.baseUrl) + '">'
-      : "") +
-    '<div class="model-custom" id="modelCustom" hidden>' +
-    '<div class="model-custom-row">' +
-    '<button class="prop-picker prop-input" id="engineBtn" type="button" ' +
-    'title="The local engine serving it, which becomes the id\'s prefix"></button>' +
-    '<input class="prop-input mono" id="engineModel" spellcheck="false" placeholder="a model name">' +
-    "</div>" +
-    '<input class="prop-input mono model-custom-url" id="engineUrl" spellcheck="false" ' +
-    'title="Where this model is served, if it is served on this machine">' +
-    "</div></div>" +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("brain") + " Thinking</div>" +
+    '<div class="prop-card"><label class="prop-card-label" for="modelBtn">' + icon("cpu") + " Model</label>" +
+    modelPickerHtml("modelBtn", task.agent.model, task.agent.baseUrl || "") + "</div>" +
+    '<div class="prop-card"><label class="prop-card-label" for="thinkingSelect">' + icon("brain") + " Thinking</label>" +
     '<div id="thinkingControls">' + thinkingControls(task) + "</div></div>" +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("message-chatbot") + " Interactive</div>" +
-    // A schedule starts this task with nobody on the other end, so it stays
-    // non-interactive for as long as it has one.
-    '<select class="prop-input" id="acceptUserSelect"' +
-    (isScheduled(task) ? ' disabled title="Not while this task has schedules: a schedule starts it, ' +
-      'and nobody is there to reply to"'
-      : isVoiceModel(task.agent.model) ? ' disabled title="A voice model takes calls from people"' : "") + ">" +
-    '<option value="yes"' + (task.agent.canInteract ? " selected" : "") +
-    ">Yes — agent responds to user messages</option>" +
-    '<option value="no"' + (!task.agent.canInteract ? " selected" : "") +
-    ">No — agent responds to internal messages</option>" +
-    "</select></div>" +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("stairs") + " Thinking level</div>" +
+    interactionControl(task) +
+    '<div class="prop-card"><label class="prop-card-label" for="thinkingLevelSelect">' + icon("dashboard") + " Thinking level</label>" +
     '<div id="thinkingLevelControls">' + thinkingLevelControl(task) + "</div></div>" +
     "</div>" +
 
@@ -2089,31 +2257,31 @@ function renderAgentTab(task) {
     'aria-expanded="false" aria-controls="moreSection" aria-label="More options">' +
     '<span aria-hidden="true">▶</span><span class="agent-more-label">More options</span></button>' +
     '<div class="prop-grid agent-more-options" id="moreSection">' +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("align-left") + " Default output tokens</div>" +
+    '<div class="prop-card"><label class="prop-card-label" for="maxTokensInput">' + icon("align-left") + " Default output tokens</label>" +
     '<input class="prop-input" id="maxTokensInput" type="text" inputmode="numeric" ' +
     'value="' + esc(formatCount(task.agent.maxTokens)) + '"></div>' +
     '<div class="prop-card"' + (workflow.localModels[task.agent.model]?.capabilities
       ? ' title="Reported by the model server. A reply may use what the prompt leaves of the context window."'
-      : "") + '><div class="prop-card-label">' + icon("align-left") + " Max output tokens</div>" +
-    '<input class="prop-input' + (modelCapabilityEditable(task.agent.model, "max_output_tokens") ? "" : " readonly") + '" type="text" ' +
+      : "") + '><label class="prop-card-label" for="modelMaxTokens">' + icon("align-left") + " Max output tokens</label>" +
+    '<input id="modelMaxTokens" class="prop-input' + (modelCapabilityEditable(task.agent.model, "max_output_tokens") ? "" : " readonly") + '" type="text" ' +
     (modelCapabilityEditable(task.agent.model, "max_output_tokens") ? "" : "readonly ") + 'value="' +
     esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "max_output_tokens"))) + '"></div>' +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("history") + " Context window (tokens)</div>" +
-    '<input class="prop-input' + (modelCapabilityEditable(task.agent.model, "context_window") ? "" : " readonly") + '" type="text" ' +
+    '<div class="prop-card"><label class="prop-card-label" for="modelWindow">' + icon("history") + " Context window (tokens)</label>" +
+    '<input id="modelWindow" class="prop-input' + (modelCapabilityEditable(task.agent.model, "context_window") ? "" : " readonly") + '" type="text" ' +
     (modelCapabilityEditable(task.agent.model, "context_window") ? "" : "readonly ") + 'value="' +
     esc(formatTokenLimit(modelCapabilityValue(task.agent.model, "context_window"))) + '"></div>' +
-    '<div class="prop-card"><div class="prop-card-label">' + icon("history") + " History budget (characters)</div>" +
+    '<div class="prop-card"><label class="prop-card-label" for="historyCharsInput">' + icon("history") + " History budget (characters)</label>" +
     '<input class="prop-input" id="historyCharsInput" type="text" inputmode="numeric" ' +
     'placeholder="automatic" value="' + esc(formatCount(historyChars(task))) + '"></div>' +
     '<div class="prop-card" title="How long to wait for each part of the model\'s reply, the first included. ' +
     'A model served on this machine can take minutes to read a long prompt before it answers.">' +
-    '<div class="prop-card-label">' + icon("clock") + " Response timeout (seconds)</div>" +
+    '<label class="prop-card-label" for="responseTimeoutInput">' + icon("clock") + " Response timeout (seconds)</label>" +
     '<input class="prop-input" id="responseTimeoutInput" type="text" inputmode="numeric" ' +
     'placeholder="' + formatCount(DEFAULT_RESPONSE_TIMEOUT_SECS) + '" value="' +
     esc(formatCount(task.agent.responseTimeout)) + '"></div>' +
     "</div></aside>" +
 
-    '<div class="agent-prompt"><div class="field-label">' + icon("file-text") + " System prompt</div>" +
+    '<div class="agent-prompt"><label class="field-label" for="promptInput">' + icon("file-text") + " System prompt</label>" +
     '<textarea class="field-textarea auto-textarea" id="promptInput" spellcheck="false" ' +
     'placeholder="Describe what the task is and what role the agent plays. This is the agent\'s system prompt, ' +
     'and a task cannot run without one.">' + esc(task.agent.prompt) + "</textarea></div>" +
@@ -2133,8 +2301,8 @@ function renderAgentTab(task) {
     "</div>" +
 
     '<div class="field"><div class="field-label">' + icon("hand-click") + " Actions allowed</div>" +
-    '<div class="tool-list" id="toolList">' + toolTags +
-    (builtIn.length ? "" : '<span class="empty">' +
+    '<div class="tool-list" id="toolList">' + toolTags + memoryTags +
+    (builtIn.length || memoryTags ? "" : '<span class="empty">' +
       (task.agent.tools.length ? "none" : "none — this task can only answer") + "</span>") +
     (builtIn.length < Object.keys(TOOLS).length
       ? '<button class="add-dep-btn" id="addToolBtn" title="Add an action this task may take">+</button>'
@@ -2146,94 +2314,50 @@ function renderAgentTab(task) {
     listensField(task) + "</div></div></div>";
 
   const modelBtn = document.getElementById("modelBtn");
-  const custom = document.getElementById("modelCustom");
-  const engineBtn = document.getElementById("engineBtn");
-  const engineModel = document.getElementById("engineModel");
   const engineUrl = document.getElementById("engineUrl");
   const modelUrl = document.getElementById("modelUrl");
-  // The prefix the helper will put on whatever is typed beside it. It lives
-  // here rather than on the task because it is half of an id being composed,
-  // and only a whole id is a model.
-  let engine = NO_ENGINE;
-
-  /** Show the engine chosen, and what the address box is asking for under it.
-   *
-   * The box is the same under every engine and always filled in; what changes
-   * is what an empty one would mean, which is what the hint says. Under a
-   * prefix the model is served here and the address is simply wanted. Under
-   * `<none>` the id may be a local `ollama pull` tag or a hosted model this
-   * build does not list, so clearing the box is a real answer: it is how the
-   * second kind says it is reached at its provider's own address.
-   */
-  const showEngine = () => {
-    engineBtn.textContent = engine || NO_ENGINE_LABEL;
-    engineUrl.placeholder = engine === NO_ENGINE ? URL_ASK_NONE : URL_ASK_ENGINE;
+  const choose = (id) => {
+    // Only on a real change. Picking the id already set is not a new
+    // answer to where it is served, and must not take an address away.
+    if (id !== task.agent.model) {
+      const previousDefault = modelCapabilityValue(task.agent.model, "default_output_tokens") || DEFAULT_MAX_TOKENS;
+      // A budget chosen for one model's window is not an answer for
+      // another's, so a new model starts from its own.
+      task.agent.historyChars = null;
+      const previous = task.agent.model;
+      task.agent.model = id;
+      dropVoiceSchedules(task);
+      syncBaseUrl(task, previous);
+      const capabilities = modelCapabilities(id);
+      if (capabilities && task.agent.maxTokens === previousDefault) {
+        task.agent.maxTokens = modelCapabilityValue(id, "default_output_tokens") || DEFAULT_MAX_TOKENS;
+      }
+    }
+    renderDetail();
   };
+  const local = wireModelPicker(modelBtn, () => task.agent.model, choose, (engine, opening) => {
+    // Keep the task's address on opening. Changing engines needs the new engine's own address.
+    engineUrl.placeholder = engine === NO_ENGINE ? URL_ASK_NONE : URL_ASK_ENGINE;
+    engineUrl.value = (opening && task.agent.baseUrl) || localBaseUrl(engine);
+    if (modelUrl) modelUrl.hidden = true;
+  });
 
-  // What this task's address box starts at. The page default under every
-  // engine, `<none>` included: a bare id is a local `ollama pull` tag often
-  // enough that starting it empty makes the common case the one that is typed
-  // out. Clearing the box is how a hosted id says it is reached at its
-  // provider's own address.
-  const seedUrl = () => localBaseUrl(engine);
-
-  /** Write the id the two controls compose, and show it, without redrawing.
-   *
-   * Never redraws, and that is what makes the helper usable in either order.
-   * The two controls make one id between them, so moving from the name box to
-   * the engine button is still mid-edit — a redraw there would replace the
-   * button under the click that asked for it. So the id is composed as it is
-   * typed and shown on the button above, and the row closes only when the user
-   * says it is finished.
-   *
-   * An empty name composes nothing: a prefix on its own is not an id, and the
-   * task keeps the model it had.
-   */
+  // Update the task as the name is typed, without redrawing the controls mid-edit.
   const compose = () => {
-    const typed = engineModel.value.trim();
-    if (!typed) return;
-    task.agent.model = engine ? engine + "/" + typed : modelIdFor(typed);
-    // Written together with the id, because they are one decision: the id says
-    // which model and the address says which of this machine's servers has it.
-    // Taken as given under every engine — one machine may serve several models
-    // on several ports, and which of them this is cannot be inferred from the
-    // name it is served under.
+    const id = local.modelId();
+    if (!id) return;
+    task.agent.model = id;
     task.agent.baseUrl = engineUrl.value.trim();
     modelBtn.innerHTML = esc(modelLabel(task.agent.model)) + voiceModelMark(task.agent.model);
     modelBtn.title = task.agent.model;
     holdVoiceInteractive(task);
-    const interactive = document.getElementById("acceptUserSelect");
-    interactive.value = task.agent.canInteract ? "yes" : "no";
-    interactive.disabled = isScheduled(task) || isVoiceModel(task.agent.model);
+    const interaction = document.getElementById("acceptUserSelect");
+    interaction.value = interactionMode(task);
+    interaction.title = interactionLock(task);
+    interaction.disabled = Boolean(interaction.title);
     refreshThinkingControls(task);
   };
-
-  engineBtn.onclick = function (e) {
-    e.stopPropagation();
-    // `<none>` last, and always offered: it is what a bare Ollama tag and
-    // anything else the runtime routes by name are typed as.
-    const choices = workflow.engines.map((name) => ({ value: name, label: name }));
-    choices.push({ value: NO_ENGINE, label: NO_ENGINE_LABEL });
-    openDropdown(this, choices, (name) => {
-      if (name === engine) return;
-      engine = name;
-      // A model name belongs to the engine serving it, so it does not survive
-      // a move to another one: carrying it over would compose `vllm/gpt-5.6-luna`
-      // out of two halves that were each right once, and nothing about that id
-      // looks wrong until the run fails. Cleared rather than re-prefixed,
-      // because which model the other engine serves is the user's to say.
-      engineModel.value = "";
-      showEngine();
-      // The address goes with the name, and for the same reason: it is where
-      // the engine being left was listening. What replaces it is the address
-      // this page keeps for the new engine — two engines on one machine are two
-      // servers on two ports, so carrying the old port over would leave exactly
-      // the stale value the cleared name would have been.
-      engineUrl.value = seedUrl();
-      engineModel.focus();
-    });
-  };
-  engineModel.oninput = compose;
+  local.input.oninput = compose;
   engineUrl.oninput = compose;
   // An address typed for one task is what the next local model on the same
   // engine is offered. Only a non-empty one: clearing the box answers for this
@@ -2241,14 +2365,14 @@ function renderAgentTab(task) {
   const rememberUrl = (on, url) => {
     if (url) setLocalBaseUrl(on, url);
   };
-  engineUrl.onchange = () => rememberUrl(engine, engineUrl.value.trim());
+  engineUrl.onchange = () => rememberUrl(local.engine, engineUrl.value.trim());
   if (modelUrl) {
     modelUrl.onchange = () => {
       task.agent.baseUrl = modelUrl.value.trim();
       rememberUrl(splitModelId(task.agent.model).engine, task.agent.baseUrl);
     };
   }
-  engineModel.onkeydown = (e) => {
+  local.input.onkeydown = (e) => {
     // Enter is the only thing that closes the helper. Anything else — a click
     // on the engine button, a click away — leaves it open on an id that is
     // already the task's, because `compose` has been writing it all along.
@@ -2258,65 +2382,6 @@ function renderAgentTab(task) {
     // Here and not in `compose`, where a half-typed id could match a voice model.
     dropVoiceSchedules(task);
     renderDetail();
-  };
-
-  modelBtn.onclick = function (e) {
-    e.stopPropagation();
-    const choices = [];
-    for (const group of modelGroups()) {
-      if (!group.ids.length) continue;
-      choices.push({ heading: group.section });
-      for (const id of group.ids) {
-        // Only what the install noticed can be forgotten. See `modelGroups`.
-        choices.push({ value: id, label: modelLabel(id), after: voiceModelMark(id) + modelCostMark(id), removable: Boolean(group.removable) });
-      }
-    }
-    // Last, and under no heading of its own: it is not a model but the way to
-    // name one no list here has. Ruled off for that reason — sitting flush
-    // under the last provider's ids reads as one of them.
-    choices.push({ value: OTHER_MODEL, label: "Local model…", divider: true });
-    openDropdown(
-      this,
-      choices,
-      (id) => {
-        if (id === OTHER_MODEL) {
-          // Opened on the id that is already set, split back into the two
-          // controls, so editing one of them is editing and not retyping.
-          const split = splitModelId(task.agent.model);
-          engine = split.engine;
-          engineModel.value = modelLabel(split.name);
-          showEngine();
-          // This task's own address, which for a local id it already has. The
-          // page default is only for one that has never been given one.
-          engineUrl.value = task.agent.baseUrl || seedUrl();
-          // The helper has its own address box, so the one under the model
-          // steps aside rather than showing the same value twice.
-          if (modelUrl) modelUrl.hidden = true;
-          custom.hidden = false;
-          engineModel.focus();
-          engineModel.select();
-          return;
-        }
-        // Only on a real change. Picking the id already set is not a new
-        // answer to where it is served, and must not take an address away.
-        if (id !== task.agent.model) {
-          const previousDefault = modelCapabilityValue(task.agent.model, "default_output_tokens") || DEFAULT_MAX_TOKENS;
-          // A budget chosen for one model's window is not an answer for
-          // another's, so a new model starts from its own.
-          task.agent.historyChars = null;
-          const previous = task.agent.model;
-          task.agent.model = id;
-          dropVoiceSchedules(task);
-          syncBaseUrl(task, previous);
-          const capabilities = modelCapabilities(id);
-          if (capabilities && task.agent.maxTokens === previousDefault) {
-            task.agent.maxTokens = modelCapabilityValue(id, "default_output_tokens") || DEFAULT_MAX_TOKENS;
-          }
-        }
-        renderDetail();
-      },
-      (id) => forgetModel(id)
-    );
   };
 
   const maxTokens = document.getElementById("maxTokensInput");
@@ -2355,12 +2420,7 @@ function renderAgentTab(task) {
     timeoutInput.value = formatCount(task.agent.responseTimeout);
   };
   refreshThinkingControls(task);
-  document.getElementById("acceptUserSelect").onchange = (e) => {
-    task.agent.canInteract = e.target.value === "yes";
-    // Redrawn rather than patched: the flag opens two ports, and the ports this
-    // task has are drawn from the wiring on every render.
-    renderAgentTab(task);
-  };
+  document.getElementById("acceptUserSelect").onchange = (e) => changeInteraction(task, e.target.value);
   const filesList = document.getElementById("filesList");
   if (filesList) {
     filesList.onclick = (e) => {
@@ -2578,6 +2638,60 @@ function renderExistingNodeTab(task) {
     '<span style="font-family:var(--font-mono)">' + esc(task.node) + "</span>, which the " +
     "graph does not hold — so there is nothing here to edit and saving leaves it alone. " +
     "The Test tab runs it as the supervisor describes it.</div></div>";
+}
+
+/* -- Memory tab ---------------------------------------------------------- */
+
+/** The interactive task gets all four tools when it remembers users. */
+function memoryToolTags() {
+  return Object.keys(MEMORY_TOOLS).map((name) => {
+    const tool = toolSwatch(name);
+    return '<span class="tool-tag" data-memory-tool="' + name + '" title="Memory is on" ' +
+      'style="background:' + tool.bg + ";color:" + tool.fg + '">' + icon(tool.icon) + esc(MEMORY_TOOLS[name].label) + "</span>";
+  }).join("");
+}
+
+/** Saved instructions can be edited without opening live settings or visitor data. */
+function renderMemoryTab(task) {
+  const active = memoryOn(task);
+  const off = !task.agent.canInteract ? "Only an interactive task can use memory. Set Interaction to Yes or clear the instructions."
+    : workflow.input !== MEMORY_CHANNEL ? "Memory works with Chat server input."
+    : "Memory is off. On the Agent tab, set Interaction to Yes — agent chats and remembers users.";
+  const instructions = task.agent.memoryInstructions;
+  document.getElementById("tabContent").innerHTML =
+    (active ? "" : '<div class="panel-note">' + icon("alert-triangle") + " " + off + "</div>") +
+    '<div class="memory-tab"><div class="field"><div class="field-label">' + icon("brain") +
+    '<label for="memoryInstructions">Memory instructions</label>' +
+    '<button type="button" id="memoryDefault" class="link-btn"' +
+    (instructions.trim() ? " hidden" : "") + '>Use default</button></div>' +
+    '<textarea class="field-textarea auto-textarea" id="memoryInstructions" spellcheck="false"' +
+    (active ? " required" : "") + ' placeholder="' + esc(DEFAULT_MEMORY_INSTRUCTIONS) + '">' +
+    esc(instructions) + "</textarea></div>" + (active ? memoryErrorHtml() + memorySettingsHtml(task) : "") + "</div>";
+  const prompt = document.getElementById("memoryInstructions");
+  const useDefault = document.getElementById("memoryDefault");
+  resizeFieldTextarea(prompt);
+  prompt.oninput = () => {
+    task.agent.memoryInstructions = prompt.value;
+    useDefault.hidden = Boolean(prompt.value.trim());
+    resizeFieldTextarea(prompt);
+    paintMemoryMarks(task);
+  };
+  useDefault.onclick = () => {
+    prompt.value = DEFAULT_MEMORY_INSTRUCTIONS;
+    prompt.oninput();
+    prompt.focus();
+  };
+  if (active) wireMemorySettings(task);
+}
+
+/** Update the tab and sidebar without redrawing the text being edited. */
+function paintMemoryMarks(task) {
+  renderSidebar();
+  const button = document.getElementById("memoryTabBtn");
+  if (!button) return;
+  const mark = memoryMark(task);
+  button.innerHTML = icon("brain", mark ? "tab-mark pulsing" : "") + "Memory";
+  button.title = mark ? mark.title : "";
 }
 
 /* -- Graph tab ----------------------------------------------------------- */
@@ -3064,12 +3178,10 @@ function renderGraph(current) {
 
 /* -- workflow panels ----------------------------------------------------- */
 
-function panelHeader(iconName, title) {
-  return (
-    '<div class="dt-hdr"><span class="sb-icon" style="background:var(--bg-accent);color:var(--text-accent);' +
-    'width:28px;height:28px;border-radius:6px;font-size:16px">' + icon(iconName) + "</span>" +
-    '<span class="dt-title">' + esc(title) + "</span></div>"
-  );
+function panelHeader(iconName, title, actions = "") {
+  return '<div class="dt-hdr"><span class="sb-icon">' + icon(iconName) + "</span>" +
+    '<span class="dt-title">' + esc(title) + "</span>" +
+    (actions ? '<span class="dt-hdr-end">' + actions + "</span>" : "") + "</div>";
 }
 
 /** Edit the workflow settings and open the selected channel's configuration. */
@@ -3077,7 +3189,7 @@ function renderSettingsPanel(panel) {
   panel.innerHTML =
     panelHeader("adjustments", "Workflow settings") +
     '<div class="dt-body"><div class="panel-card">' +
-    '<div class="settings-row"><span class="settings-key">' + icon("file-text") + " Name</span>" +
+    '<div class="settings-row"><label class="settings-key" for="wfName">' + icon("file-text") + " Name</label>" +
     '<span class="settings-val"><input class="settings-input" id="wfName" spellcheck="false" ' +
     'placeholder="Untitled workflow" value="' +
     esc(workflow.name) + '"></span></div>' +
@@ -3089,7 +3201,7 @@ function renderSettingsPanel(panel) {
     Object.keys(CHANNELS).map(inputChannelOption).join("") +
     '</div></details><button class="btn" type="button" id="wfChannelConfigure" aria-label="Configure channel">' +
     "Configure</button></span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Max conversations</span>" +
+    '<div class="settings-row"><label class="settings-key" for="wfMaxSaved">' + icon("archive") + " Max conversations</label>" +
     '<span class="settings-val"><input class="settings-input" id="wfMaxSaved" type="number" ' +
     'min="1" max="' + MAX_SAVED_CONVERSATIONS_CEILING + '" step="1" style="max-width:60px" value="' +
     esc(workflow.maxSavedConversations) + '"></span></div>' +
@@ -3106,8 +3218,8 @@ function renderSettingsPanel(panel) {
     SUSPENDED_TIMEOUT_MINUTES_RANGE[0] + '" max="' + SUSPENDED_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
     esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
     "</span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("hand-stop") + " Tool's permission</span>" +
-    '<span class="settings-val"><select class="settings-input" id="wfPermissions" style="max-width:250px">' +
+    '<div class="settings-row"><label class="settings-key" for="wfPermissions">' + icon("hand-stop") + " Tool's permission</label>" +
+    '<span class="settings-val"><select class="settings-input" id="wfPermissions">' +
     '<option value="ask">Ask — approval required</option>' +
     '<option value="auto">Auto — automatically approve</option>' +
     "</select></span></div>" +
@@ -3465,9 +3577,9 @@ function scheduleCard(schedule, index) {
     'aria-autocomplete="list" aria-expanded="false" aria-controls="schZoneOptions' + index + '" ' +
     'aria-describedby="schZoneOffset' + index + '" ' +
     'autocomplete="off" spellcheck="false" value="' + esc(schedule.timezone) + '">' +
-    '<button class="schedule-zone-toggle" id="schZoneToggle' + index + '" type="button" tabindex="-1" ' +
+    '<button class="combobox-toggle" id="schZoneToggle' + index + '" type="button" tabindex="-1" ' +
     'aria-label="Choose time zone" aria-expanded="false" aria-controls="schZoneOptions' + index + '"></button>' +
-    '<span class="schedule-zone-options" id="schZoneOptions' + index + '" role="listbox" aria-label="Time zones" hidden></span>' +
+    '<span class="combobox-options" id="schZoneOptions' + index + '" role="listbox" aria-label="Time zones" hidden></span>' +
     "</span></span></div></div>" +
     '<details class="schedule-message" id="schMessageSection' + index + '"' + (schedule.message ? " open" : "") + '>' +
     '<summary>Message (optional)</summary>' +
@@ -3628,7 +3740,7 @@ function wireScheduleZone(schedule, index) {
     }
     list.innerHTML = (offsetProblem ? '<span class="schedule-zone-empty secrets-error" role="status">' + esc(offsetProblem) + "</span>" : "") +
       (matches.map((zone, position) =>
-      '<button class="schedule-zone-option" id="schZoneOption' + index + "-" + position + '" ' +
+      '<button class="combobox-option" id="schZoneOption' + index + "-" + position + '" ' +
       'type="button" role="option" tabindex="-1" data-zone="' + esc(zone) + '" ' +
       'title="' + esc(timeZoneOffsets.get(zone)?.problem || "Standard UTC offset") + '" ' +
       'aria-selected="' + (zone === schedule.timezone) + '">' + esc(timeZoneLabel(zone, offsetProblem)) + "</button>"
@@ -3816,25 +3928,25 @@ function paintScheduleStatus() {
  * one that differs between services, and `secrets` the keychain entries it
  * needs. `start`, where present, is said about sending an invite.
  *
- * The rest are where a service differs from a chat bot: `account` is what the
+ * The rest are where a chat server differs from a chat bot: `account` is what the
  * participants talk to and `token` what its credential is called, a bot and
  * its bot token unless said otherwise. `inviteCommand` is what an invite code
  * is sent with, `/start` otherwise; `invite` replaces the step that says how,
  * and `inviteShare` the line beside a new code. `serviceAddress` asks for the
- * address of the service, and `staticOnly` leaves out the rendering choice for
- * a service that shows text and images but no interactive visuals. */
+ * address of the chat server, and `staticOnly` leaves out the rendering choice for
+ * a chat server that shows text and images but no interactive visuals. */
 const CHANNELS = {
   chat_server: {
     label: "Chat server",
-    icon: "world",
+    icon: "message-circle",
     secrets: ["CHAT_SERVER_TOKEN"],
-    account: "chat service",
-    token: "service token",
+    account: "chat server",
+    token: "token",
     inviteCommand: "/invite",
     serviceAddress: true,
     staticOnly: true,
-    create: "Run the Semagentic Chat service on your website, " +
-      "make a service token and enter the service's URL address below.",
+    create: "Run the Semagentic chat server on your website, " +
+      "make a token and enter its URL address below.",
     invite: "Create an invite for each visitor and have them type <code>/invite</code> and the invite code " +
       "into the chat bubble. Any page of your site also takes it as <code>?chat_invite=CODE</code>.",
     inviteShare: "The visitor types it into the chat bubble.",
@@ -3881,7 +3993,7 @@ function channelToken(channel) {
 /** Whether root has said a channel has everything it needs before the server can use it. */
 function channelReady(channel) {
   const settings = channelInfo(channel).settings;
-  return Boolean(settings && settings.token_present && (!CHANNELS[channel].serviceAddress || settings.service_url));
+  return Boolean(settings?.builtin || (settings?.token_present && (!CHANNELS[channel].serviceAddress || settings.service_url)));
 }
 
 /** What root last said about each channel: its settings, or why they did not load. */
@@ -3895,6 +4007,7 @@ function channelInfo(channel) {
 
 function forgetChannelSettings() {
   for (const channel of Object.keys(channelSettings)) delete channelSettings[channel];
+  Object.assign(memoryPage, newMemoryPage());
 }
 
 /** One channel in the workflow's input picker: selectable once its bot token is stored.
@@ -3918,30 +4031,39 @@ function inputChannelOption(channel) {
     'aria-label="Set up ' + about.label + ' in Workflow Channels">' + icon(about.icon) + "</button></div>";
 }
 
+/** Update the live label without replacing fields the operator may be editing.
+ * A get_channel response already in flight can contain an older snapshot. */
+function updateChannelState({ channel, state, detail }) {
+  if (!Object.hasOwn(CHANNELS, channel)) return;
+  channelInfo(channel).liveState = { state, detail };
+  const label = document.getElementById("channelState-" + channel);
+  if (label) label.textContent = channelStatus(channel);
+}
+
 function channelStatus(channel) {
-  const { settings, error } = channelInfo(channel);
+  const { settings, error, liveState } = channelInfo(channel);
   if (!settings) return error || "Loading…";
-  if (!settings.token_present) {
+  if (!settings.builtin && !settings.token_present) {
     if (CHANNELS[channel].secrets.length > 1) return "Tokens missing";
     const token = channelToken(channel);
     return token.charAt(0).toUpperCase() + token.slice(1) + " missing";
   }
-  if (CHANNELS[channel].serviceAddress && !settings.service_url) return "Address missing";
+  if (!settings.builtin && CHANNELS[channel].serviceAddress && !settings.service_url) return "Address missing";
   if (!settings.running) return "Not running";
-  if (settings.state === "failed" || settings.state === "degraded") {
-    return settings.detail || settings.state;
-  }
-  return settings.state === "connected" ? "Running" : "Connecting…";
+  const { state, detail } = liveState || settings;
+  if (state === "failed" || state === "degraded") return detail || state;
+  return state === "connected" ? "Running" : "Connecting…";
 }
 
 function renderChannelsPanel(panel) {
   panel.innerHTML = panelHeader("message-chatbot", "Channels") +
     '<div class="dt-body">' +
     '<p class="panel-note">The server of a running workflow receives messages and sends replies through its channel. ' +
-    "Set up the bot or service credentials to make a service available in Workflow Settings.</p>" +
+    "Choose Chat server for a built-in chat page, or configure a service below.</p>" +
     Object.keys(CHANNELS).map((channel) =>
       '<button class="channel-row" data-open-channel="' + channel + '" type="button">' +
-      icon(CHANNELS[channel].icon) + "<span>" + CHANNELS[channel].label + '</span><span class="channel-state">' +
+      icon(CHANNELS[channel].icon) + "<span>" + CHANNELS[channel].label + "</span>" +
+      '<span class="channel-state" id="channelState-' + channel + '">' +
       esc(channelStatus(channel)) + "</span>" + icon("arrow-bar-right") + "</button>").join("") +
     "</div>";
   panel.querySelectorAll("[data-open-channel]").forEach((row) => {
@@ -3952,11 +4074,25 @@ function renderChannelsPanel(panel) {
 
 function renderChannelPanel(panel, channel) {
   const about = CHANNELS[channel];
-  const settings = channelInfo(channel).settings;
+  const account = document.getElementById("chatAccount")?.value;
   panel.innerHTML = panelHeader(about.icon, about.label) +
     '<div class="dt-body"><button class="link-btn" id="backToChannels" type="button">' +
     icon("arrow-left") + ' Channels</button>' +
-    '<div class="channel-guide"><div class="channel-guide-title">Set up this channel</div>' +
+    channelGuideHtml(channel) +
+    '<div class="panel-hdr">Channel settings</div>' +
+    '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + "</div></div>";
+  document.getElementById("backToChannels").onclick = () => selectPanel("channels");
+  wireChannelSettings(channel);
+  const field = document.getElementById("chatAccount");
+  if (field && account) field.value = account;
+}
+
+/** The setup steps above the channel's settings. */
+function channelGuideHtml(channel) {
+  const about = CHANNELS[channel];
+  const settings = channelInfo(channel).settings;
+  if (settings?.builtin || (about.serviceAddress && !settings)) return "";
+  return '<div class="channel-guide"><div class="channel-guide-title">Set up this channel</div>' +
     "<ol><li>" + about.create + "</li>" +
     '<li>Use <strong>Manage secrets</strong> to store the ' +
       (about.secrets.length > 1 ? "tokens" : channelToken(channel)) + " as " +
@@ -3967,11 +4103,87 @@ function renderChannelPanel(panel, channel) {
         'To limit it to people you invite, change <strong>Who can use this bot</strong> below.</li>'
       : "<li>" + (about.invite || "Create an invite for each participant and have them send the <code>/start</code> " +
         "command with the invite code to your bot." + (about.start ? " " + about.start : "")) + "</li>") + "</ol>" +
-    '<p>Press <strong>Start server</strong> to connect the selected channel. The OS keychain stores the credentials.</p></div>' +
-    '<div class="panel-hdr">Channel settings</div>' +
-    '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + '</div></div>';
-  document.getElementById("backToChannels").onclick = () => selectPanel("channels");
-  wireChannelSettings(channel);
+    '<p>Press <strong>Start server</strong> to connect the selected channel. The OS keychain stores the credentials.</p></div>';
+}
+
+function hostingHtml(settings) {
+  const builtin = settings?.builtin;
+  return '<label class="settings-row"><span class="settings-key">Hosting</span>' +
+    '<span class="settings-val"><select class="settings-input" id="chatHosting"' +
+    (!settings || settings.running ? ' disabled' : '') + '>' +
+    '<option value="builtin"' + (builtin ? ' selected' : '') + '>Built-in</option>' +
+    '<option value="external"' + (!builtin ? ' selected' : '') + '>External</option></select>' +
+    (settings?.running ? '<span class="panel-note">Stop the server to change hosting.</span>' : '') +
+    '</span></label>';
+}
+
+function sharingHtml(settings) {
+  const sharing = settings.running && settings.sharing;
+  const disabled = sharing ? "" : ' disabled title="Start the built-in chat server first"';
+  const url = sharing?.public_url;
+  const control = url
+    ? '<input class="settings-input mono" readonly id="chatPublicUrl" value="' + esc(url) + '">' +
+      '<button type="button" class="btn" id="chatCopyLink">Copy link</button> ' +
+      '<button type="button" class="btn" id="chatStopSharing">Stop sharing</button>' +
+      '<span class="panel-note">' + (sharing.temporary ? 'Temporary Cloudflare tunnel' :
+        'HTTPS proxy to 127.0.0.1:' + esc(String(sharing.port))) + '</span>'
+    : '<select class="settings-input" id="chatShareMode" aria-label="Connection"' + disabled + '>' +
+      '<option value="temporary">Temporary Cloudflare tunnel</option>' +
+      '<option value="proxy">Custom HTTPS domain</option></select>' +
+      '<button type="button" class="btn" id="chatPublish"' + disabled + '>Start sharing</button>' +
+      '<span id="chatProxyFields" hidden><input class="settings-input" type="url" id="chatOrigin" ' +
+      'aria-label="HTTPS origin" placeholder="Full HTTPS address of your chat site">' +
+      '<input class="settings-input" type="number" id="chatPort" aria-label="Proxy port" ' +
+      'min="1024" max="65535" value="8090" style="max-width:100px">' +
+      '<span class="panel-note">Forward the HTTPS site to this loopback port. Preserve Host and set X-Forwarded-For.</span></span>' +
+      '<span class="panel-note" id="chatTemporaryNote">Requires cloudflared. Traffic passes through Cloudflare.</span>' +
+      (settings.admission === "anyone" ? "" :
+        '<span class="panel-note">The page will be public. Visitors need an invitation to use the workflow.</span>');
+  return '<div class="settings-row"><span class="settings-key">Visitor page</span>' +
+    '<span class="settings-val"><button class="btn" id="chatOpen" type="button"' + disabled + '>Open chat</button></span></div>' +
+    '<div class="settings-row"><span class="settings-key">Remote access</span><span class="settings-val chat-sharing">' +
+    control + '</span></div>' + visitorSigninHtml(settings);
+}
+
+function visitorSigninHtml(settings) {
+  const sharing = settings.running && settings.sharing;
+  const disabled = sharing ? "" : ' disabled title="Start the built-in chat server first"';
+  const accounts = (memoryPage.users || []).filter(user => user.account_label);
+  const picker = sharing && accounts.length > 0;
+  return '<div class="settings-row"><label class="settings-key" for="chatAccount">Visitor sign-in</label>' +
+    '<span class="settings-val chat-sharing">' +
+    (picker ? '<span class="account-picker">' : "") +
+    '<input class="settings-input" id="chatAccount" aria-label="Stable account ID" maxlength="120" autocomplete="off" ' +
+    'placeholder="Stable account ID" spellcheck="false"' + disabled +
+    (picker ? ' role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="chatAccounts">' +
+      '<button class="combobox-toggle" id="chatAccountToggle" type="button" tabindex="-1" ' +
+      'aria-label="Choose visitor account" aria-expanded="false" aria-controls="chatAccounts"></button>' +
+      '<span class="combobox-options" id="chatAccounts" role="listbox" aria-label="Visitor accounts" hidden>' +
+      accounts.map((user, i) => '<button type="button" class="combobox-option" id="chatAccountOption' + i +
+        '" role="option" tabindex="-1">' + esc(user.account_label) + "</button>").join("") + "</span></span>" : ">") +
+    '<button type="button" class="btn" id="chatSignin"' + disabled + '>Create sign-in link</button>' +
+    '<button type="button" class="btn" id="chatRevokeSignin"' + disabled + '>Revoke sign-in</button>' +
+    '<span class="panel-note">' + (sharing
+      ? 'The link is reusable for 24 hours. Anyone with it can access this account and its memory. A new link replaces the previous one. ' +
+        (sharing.public_url ? 'Uses the shared address.' : 'Uses the local editor address.')
+      : 'Start the built-in chat server to manage sign-in links.') + '</span>' +
+    '<span id="chatSigninStatus" role="status"></span>' +
+    '<input class="settings-input mono" hidden readonly id="chatSigninLink" aria-label="Private sign-in link">' +
+    '<button type="button" id="chatCopySignin" class="btn" hidden>Copy sign-in link</button>' +
+    '</span></div>';
+}
+
+async function openVisitorChat() {
+  const tab = window.open("about:blank", "_blank");
+  if (tab) tab.opener = null;
+  try {
+    if (!tab) throw new Error("Allow pop-ups to open the chat page.");
+    const result = await session.conn.request("open_chat", { channel: MEMORY_CHANNEL });
+    tab.location.replace(new URL(result.url, window.location.origin).href);
+  } catch (error) {
+    tab?.close();
+    setState("error", errorText(error));
+  }
 }
 
 function renderChannelSettings(channel) {
@@ -3984,11 +4196,13 @@ function renderChannelSettings(channel) {
   const token = channelToken(channel);
   const senders = settings && settings.allow_from.length
     ? settings.allow_from.join(", ") : "No participants yet";
-  return '<div class="settings-row channel-status"><span class="settings-key">' + icon(about.icon) +
-    ' Status</span><span class="settings-val">' + esc(channelStatus(channel)) +
-    ' <button class="icon-btn" id="channelRefresh" type="button" title="Refresh channel and allowed users">' +
+  return (about.serviceAddress ? hostingHtml(settings) : "") +
+    '<div class="settings-row channel-status"><span class="settings-key">' + icon(about.icon) +
+    ' Status</span><span class="settings-val"><span id="channelState-' + channel + '" aria-live="polite">' +
+    esc(channelStatus(channel)) + "</span>" +
+    ' <button class="icon-btn" id="channelRefresh" type="button" aria-label="Refresh channel and allowed users" title="Refresh channel and allowed users">' +
     icon("refresh") + "</button></span></div>" +
-    about.secrets.map((role) =>
+    (settings?.builtin ? sharingHtml(settings) : about.secrets.map((role) =>
       '<label class="settings-row"><span class="settings-key">' +
       (role === "SLACK_APP_TOKEN" ? "App token name" : token.charAt(0).toUpperCase() + token.slice(1) + " name") +
       '</span><span class="settings-val">' +
@@ -3997,30 +4211,29 @@ function renderChannelSettings(channel) {
       (!settings || settings.running ? " disabled" : "") + '></span></label>'
     ).join("") +
     (about.serviceAddress ?
-    '<label class="settings-row"><span class="settings-key">Service address</span><span class="settings-val">' +
+    '<label class="settings-row"><span class="settings-key">Chat server address</span><span class="settings-val">' +
       '<input class="settings-input mono" id="channelServiceUrl" value="' + esc(settings?.service_url || "") +
       '" placeholder="HTTPS address of its API" maxlength="2048" spellcheck="false"' +
       (!settings || settings.running ? " disabled" : "") + "></span></label>" : "") +
     '<div class="settings-row"><span class="settings-key">Shared keychain</span>' +
     '<span class="settings-val"><button class="btn" id="channelSecrets" type="button" ' +
     'title="Set ' + about.secrets.join(" and ") + '. Starting the server checks the connection for the selected channel.">' +
-    'Manage secrets</button></span></div>' +
-    '<div class="settings-row"><span class="settings-key">Who can use this bot</span>' +
-    '<span class="settings-val"><select class="settings-input" id="channelAdmission" style="max-width:250px"' +
+    'Manage secrets</button></span></div>') +
+    '<div class="settings-row"><label class="settings-key" for="channelAdmission">Who can use this bot</label>' +
+    '<span class="settings-val"><select class="settings-input" id="channelAdmission"' +
     (settings ? "" : " disabled") + ">" +
     '<option value="invited"' + (open ? "" : " selected") + ">Invited users only</option>" +
     '<option value="anyone"' + (open ? " selected" : "") + ">Anyone who can message it</option></select>" +
     (open ? '<span class="panel-note">The server accepts messages from anyone who can reach this ' +
       channelAccount(channel) + ".</span>" : "") +
     "</span></div>" +
-    '<label class="settings-row"><span class="settings-key">Open chats at once</span><span class="settings-val">' +
-      '<input class="settings-input" id="channelMaxOpen" type="number" min="0" max="1000" style="max-width:90px" ' +
-      'value="' + esc(String(settings?.max_open_chats ?? 0)) + '"' + (settings ? "" : " disabled") + ">" +
-      '<span class="panel-note">0 is no limit.</span></span></label>' +
+    '<label class="settings-row"><span class="settings-key">Max concurrent chats</span><span class="settings-val">' +
+      '<input class="settings-input" id="channelMaxOpen" type="number" min="1" max="1000" required style="max-width:90px" ' +
+      'value="' + esc(String(settings?.max_open_chats ?? "")) + '"' + (settings ? "" : " disabled") + "></span></label>" +
     (open ? "" :
     '<div class="settings-row"><span class="settings-key">Allowed users</span>' +
     '<span class="settings-val mono">' + esc(senders) + "</span></div>" +
-    '<div class="settings-row channel-participants"><span class="settings-key">Invite a user</span>' +
+    '<div class="settings-row channel-participants"><label class="settings-key" for="channelLabel">Invite a user</label>' +
     '<span class="settings-val"><input class="settings-input" id="channelLabel" ' +
     'placeholder="Name or unit (optional)" maxlength="120" spellcheck="false"> ' +
     '<button class="btn" id="channelCreateInvite" type="button">Create invite</button>' +
@@ -4028,12 +4241,12 @@ function renderChannelSettings(channel) {
     (invite ? '<div class="channel-invite"><code>' + command + " " +
       esc(invite.code) + '</code> <button class="icon-btn" id="channelCopy" type="button" ' +
       'title="Copy invite command">' + icon("clipboard-text") + '</button><span class="panel-note">' +
-      "Share this once. " + (about.inviteShare || "The recipient sends it to your bot in " + about.label + ".") +
+      (settings?.sharing?.public_url ? "Copy includes the chat link. " : "") + "Share this once. " + (about.inviteShare || "The recipient sends it to your bot in " + about.label + ".") +
       "</span></div>" : "") +
     "</span></div>") +
     (about.staticOnly ? "" :
-    '<div class="settings-row"><span class="settings-key">Rendering mode</span>' +
-    '<span class="settings-val"><select class="settings-input" id="channelRendering" style="max-width:250px"' +
+    '<div class="settings-row"><label class="settings-key" for="channelRendering">Rendering mode</label>' +
+    '<span class="settings-val"><select class="settings-input" id="channelRendering"' +
     (settings ? "" : " disabled") + ">" +
     '<option value="static"' + (html ? "" : " selected") + ">Static</option>" +
     '<option value="html"' + (html ? " selected" : "") + ">Interactive</option></select>" +
@@ -4047,21 +4260,27 @@ async function loadChannelSettings(channel) {
   info.loading = true;
   try {
     info.settings = await session.conn.request("get_channel", { channel });
+    if (!info.settings.running) info.liveState = null;
     info.error = "";
+    if (channel === MEMORY_CHANNEL && info.settings.builtin && info.settings.running &&
+        view.panel === "channel" && view.channel === channel) await loadMemoryUsers();
   } catch (error) {
     info.error = errorText(error);
   } finally {
     info.loading = false;
-    if (view.panel === "channel" || view.panel === "channels" || view.panel === "settings") render();
+    // A task's Interaction menu and Memory tab depend on the Chat server's settings.
+    if (["channel", "channels", "settings", "task", "jobs"].includes(view.panel)) render();
   }
 }
 
-/** Ask for each channel root has not answered about, and leave a failed one alone. */
+/** Ask about `channel` if root has not answered about it, and leave a failed one alone. */
+function ensureChannelSettings(channel) {
+  const info = channelInfo(channel);
+  if (!info.settings && !info.error) loadChannelSettings(channel);
+}
+
 function loadMissingChannelSettings() {
-  for (const channel of Object.keys(CHANNELS)) {
-    const info = channelInfo(channel);
-    if (!info.settings && !info.error) loadChannelSettings(channel);
-  }
+  for (const channel of Object.keys(CHANNELS)) ensureChannelSettings(channel);
 }
 
 /** Ask again about each channel root has already answered about. */
@@ -4071,11 +4290,170 @@ function reloadChannelSettings() {
   }
 }
 
+async function copyChatLink(button, field) {
+  try {
+    await navigator.clipboard.writeText(field.value);
+    button.textContent = "Copied";
+  } catch (_) { field.select(); }
+}
+
+/** Let the operator pick a saved account or enter a new ID verbatim. */
+function wireAccountPicker(input, toggle, list, changed) {
+  const options = Array.from(list.children);
+  let matches = [];
+  let active = -1;
+  function highlight(index) {
+    active = index;
+    const selected = matches[index];
+    for (const option of options) option.setAttribute("aria-selected", String(option === selected));
+    if (selected) {
+      input.setAttribute("aria-activedescendant", selected.id);
+      selected.scrollIntoView({ block: "nearest" });
+    } else input.removeAttribute("aria-activedescendant");
+  }
+  function show(query = "") {
+    matches = options.filter(option => {
+      option.hidden = !option.textContent.toLowerCase().includes(query);
+      return !option.hidden;
+    });
+    list.hidden = !matches.length;
+    input.setAttribute("aria-expanded", String(!list.hidden));
+    toggle.setAttribute("aria-expanded", String(!list.hidden));
+    highlight(-1);
+  }
+  function close() {
+    list.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  }
+  function choose(option) {
+    input.value = option.textContent;
+    changed();
+    close();
+  }
+  input.onclick = () => { if (list.hidden) show(); };
+  input.oninput = () => { changed(); show(input.value.trim().toLowerCase()); };
+  input.onblur = close;
+  input.onkeydown = event => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (list.hidden) show();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      highlight(active < 0 ? (step > 0 ? 0 : matches.length - 1) : (active + step + matches.length) % matches.length);
+    } else if (event.key === "Enter" && !list.hidden && active >= 0) {
+      event.preventDefault();
+      choose(matches[active]);
+    } else if (event.key === "Escape" && !list.hidden) {
+      event.preventDefault();
+      close();
+    }
+  };
+  toggle.onpointerdown = event => event.preventDefault();
+  toggle.onclick = () => {
+    input.focus();
+    if (list.hidden) show();
+    else close();
+  };
+  list.onpointerdown = event => event.preventDefault();
+  list.onclick = event => {
+    const option = event.target.closest('[role="option"]');
+    if (option) choose(option);
+  };
+}
+
+function wireVisitorSignin() {
+  const node = (id) => document.getElementById(id);
+  const account = node("chatAccount");
+  if (!account || account.disabled) return;
+  const create = node("chatSignin");
+  const revoke = node("chatRevokeSignin");
+  const field = node("chatSigninLink");
+  const copy = node("chatCopySignin");
+  const status = node("chatSigninStatus");
+  function clear() {
+    field.value = status.textContent = "";
+    field.hidden = copy.hidden = true;
+    copy.textContent = "Copy sign-in link";
+  }
+  async function change(revoking) {
+    const id = account.value.trim();
+    if (!id) return account.focus();
+    if (revoking && !await confirmByTyping({
+      title: "Revoke sign-in",
+      body: "Disable the sign-in link for <b>" + esc(id) + "</b> and sign them out on all devices. Their saved memory stays intact.",
+      word: "revoke", action: "Revoke sign-in",
+    })) return;
+    clear();
+    account.disabled = create.disabled = revoke.disabled = true;
+    try {
+      const result = await session.conn.request(revoking ? "revoke_chat_signin" : "chat_signin",
+        { channel: MEMORY_CHANNEL, account: id }, true);
+      if (revoking) {
+        status.className = "panel-note";
+        status.textContent = "Sign-in revoked for " + id + ".";
+      } else {
+        field.value = new URL(result.url, window.location.origin).href;
+        field.hidden = copy.hidden = false;
+        field.select();
+      }
+    } catch (error) {
+      status.className = "secrets-error";
+      status.textContent = errorText(error);
+    } finally {
+      account.disabled = create.disabled = revoke.disabled = false;
+    }
+  }
+  const options = node("chatAccounts");
+  if (options?.childElementCount) wireAccountPicker(account, node("chatAccountToggle"), options, clear);
+  else account.oninput = clear;
+  create.onclick = () => change(false);
+  revoke.onclick = () => change(true);
+  copy.onclick = () => copyChatLink(copy, field);
+}
+
+function wireHosting(info) {
+  const node = (id) => document.getElementById(id);
+  async function change(button, method, params) {
+    button.disabled = true;
+    try {
+      const result = await session.conn.request(method, { channel: MEMORY_CHANNEL, ...params });
+      info.settings = result;
+      info.error = "";
+      channelInvite = null;
+    } catch (error) {
+      info.error = errorText(error);
+    } finally {
+      button.disabled = false;
+    }
+    render();
+  }
+  node("chatHosting").onchange = (e) => change(e.target, "set_chat_hosting", { builtin: e.target.value === "builtin" });
+  const open = node("chatOpen");
+  if (!open || open.disabled) return;
+  open.onclick = openVisitorChat;
+  wireVisitorSignin();
+  if (info.settings.sharing?.public_url) {
+    node("chatStopSharing").onclick = (e) => change(e.target, "unpublish_chat", {});
+    node("chatCopyLink").onclick = (e) => copyChatLink(e.target, node("chatPublicUrl"));
+  } else {
+    node("chatShareMode").onchange = (e) => {
+      node("chatProxyFields").hidden = e.target.value !== "proxy";
+      node("chatTemporaryNote").hidden = e.target.value === "proxy";
+    };
+    node("chatPublish").onclick = (e) => change(e.target, "publish_chat", {
+      mode: node("chatShareMode").value, origin: node("chatOrigin").value, port: node("chatPort").valueAsNumber,
+    });
+  }
+}
+
 function wireChannelSettings(channel) {
   const info = channelInfo(channel);
-  if (!info.settings && !info.error) loadChannelSettings(channel);
+  ensureChannelSettings(channel);
   document.getElementById("channelRefresh").onclick = () => loadChannelSettings(channel);
-  document.getElementById("channelSecrets").onclick = async () => {
+  if (channel === MEMORY_CHANNEL) wireHosting(info);
+  const secrets = document.getElementById("channelSecrets");
+  if (secrets) secrets.onclick = async () => {
     await manageSecrets();
     await loadChannelSettings(channel);
   };
@@ -4122,10 +4500,10 @@ function wireChannelSettings(channel) {
     render();
   };
   document.getElementById("channelMaxOpen").onchange = async (event) => {
-    const text = event.target.value.trim();
+    if (!event.target.reportValidity()) return;
     try {
       info.settings = await session.conn.request("set_channel_max_open_chats", {
-        channel, max_open_chats: text === "" ? 0 : Number(text),
+        channel, max_open_chats: event.target.valueAsNumber,
       });
       info.error = "";
     } catch (error) {
@@ -4148,11 +4526,538 @@ function wireChannelSettings(channel) {
   const copy = document.getElementById("channelCopy");
   if (copy) copy.onclick = async () => {
     try {
-      await navigator.clipboard.writeText((CHANNELS[channel].inviteCommand || "/start") + " " + channelInvite.code);
+      const url = info.settings?.sharing?.public_url;
+      await navigator.clipboard.writeText(url ? url + "?chat_invite=" + encodeURIComponent(channelInvite.code) :
+        (CHANNELS[channel].inviteCommand || "/start") + " " + channelInvite.code);
     } catch (error) {
       info.error = "Could not copy the invite command. Select the text to copy it.";
       render();
     }
+  };
+}
+
+/* -- per-user memory on the Chat server channel --------------------------- */
+
+// What each outcome root records of a compaction pass is called on screen.
+const COMPACTION_OUTCOMES = {
+  running: "Running now",
+  done: "Last pass finished",
+  failed: "Last pass failed",
+  stopped: "Last pass was stopped",
+  skipped: "Last pass skipped",
+  missed: "Last pass missed",
+};
+
+/** Task settings and the Visitors panel have independent errors. */
+function newMemoryPage() {
+  return { users: null, hasMemory: false, loading: false, ...memorySelection(), error: "",
+    savingInteraction: false, settingsError: "" };
+}
+function memorySelection(open = "") {
+  return { open, detail: null, profile: null, filter: "", factId: "", preview: true };
+}
+const memoryPage = newMemoryPage();
+
+/** The schedule compaction starts with when it has none: every day at 3 AM in the browser's time zone. */
+function newCompactionSchedule() {
+  return { repeat: "day", at: "03:00", timezone: browserTimeZone() };
+}
+
+/** The compaction schedule as root holds it, or the one it starts with. */
+function compactionSchedule() {
+  return channelInfo(MEMORY_CHANNEL).settings.memory.compaction.schedule || newCompactionSchedule();
+}
+
+/** Follow the Agent tab unless the author has selected a separate Compaction model. */
+function compactionModelId(task) {
+  return channelInfo(MEMORY_CHANNEL).settings.memory.compaction.model || task.agent.model || DEFAULT_MODEL;
+}
+
+/** A compaction schedule as the channel's file holds it: only the timing fields its repeat uses. */
+function compactionScheduleForFile(schedule) {
+  const { name: _name, message: _message, enabled: _enabled, ...timing } =
+    scheduleForFile({ every: 1, starting: "", ...schedule, name: "", message: "", enabled: true });
+  return timing;
+}
+
+function memoryErrorHtml() {
+  const error = memoryPage.settingsError || channelInfo(MEMORY_CHANNEL).error;
+  return error ? '<p class="secrets-error" id="memoryError" role="alert">' + esc(error) + "</p>" : "";
+}
+
+/** The live settings below the task's memory instructions. */
+function memorySettingsHtml(task) {
+  const settings = channelInfo(MEMORY_CHANNEL).settings;
+  const memory = settings.memory;
+  const compaction = memory.compaction;
+  const option = (value, selected, label) =>
+    '<option value="' + esc(value) + '"' + (String(value) === String(selected) ? " selected" : "") + ">" + esc(label) + "</option>";
+  return '<div class="prop-grid memory-settings">' +
+    '<div class="prop-card"><label class="prop-card-label" for="memoryEmbedding">' + icon("database") + " Embedding model</label>" +
+    '<select class="prop-input" id="memoryEmbedding">' + option("", memory.embedding || "", "None (keyword search only)") +
+    (settings.embedding_models || []).map((model) =>
+      option(model.id, memory.embedding, model.label + (model.secret_present ? "" : " (needs " + model.secret + ")"))).join("") +
+    "</select></div>" +
+    '<div class="prop-card"><label class="prop-card-label" for="memoryMaxProfile">' + icon("align-left") + " Profile size (characters)</label>" +
+    '<input class="prop-input" id="memoryMaxProfile" type="text" inputmode="numeric" value="' +
+    esc(formatCount(memory.max_profile_chars)) + '"></div>' +
+    '<div class="prop-card"><label class="prop-card-label" for="memoryMaxFacts">' + icon("history") + " Facts per user</label>" +
+    '<input class="prop-input" id="memoryMaxFacts" type="text" inputmode="numeric" value="' +
+    esc(formatCount(memory.max_facts)) + '"></div>' +
+    '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + '<label for="compactionModel">Compaction model</label>' +
+    (compaction.model ? '<button type="button" class="link-btn" id="compactionUseAgent">Use agent model</button>' : "") + "</div>" +
+    modelPickerHtml("compactionModel", compactionModelId(task)) + "</div>" +
+    '<div class="prop-card memory-schedule"><div class="prop-card-label">' + icon("clock") + " Compaction schedule</div>" +
+    '<div class="compaction-timing">' + compactionScheduleHtml(compactionSchedule(), option) +
+    '<button class="btn" id="compactionRun" type="button"' +
+    (session.serverActive ? "" : ' disabled title="Start the server to run memory compaction"') + ">" +
+    icon("player-play") + ' Run now</button></div><div class="panel-note" id="compactionStatus">' + compactionStatusHtml() + "</div></div></div>" +
+    '<div class="field"><label class="field-label" for="compactionInstructions">' + icon("file-text") + " Compaction instructions (optional)</label>" +
+    '<textarea class="field-textarea auto-textarea" id="compactionInstructions" spellcheck="false" ' +
+    'placeholder="Describe which facts to merge, keep or remove.">' + esc(compaction.instructions || "") + "</textarea></div>";
+}
+
+function compactionScheduleHtml(schedule, option) {
+  return '<select class="prop-input" id="compactionRepeat" aria-label="Repeat">' +
+    SCHEDULE_REPEATS.map(([value, one]) => option(value, schedule.repeat, "Every " + one)).join("") + "</select>" +
+    (schedule.repeat === "week"
+      ? ' on <select class="prop-input" id="compactionDay" aria-label="Day of the week">' +
+        SCHEDULE_WEEKDAYS.map((day) => option(day, schedule.on, weekdayLabel(day))).join("") + "</select>"
+      : "") +
+    (schedule.repeat === "month"
+      ? ' on day <select class="prop-input" id="compactionDate" aria-label="Day of the month">' +
+        Array.from({ length: SCHEDULE_LAST_MONTH_DAY }, (_, day) => option(day + 1, schedule.on, String(day + 1))).join("") + "</select>"
+      : "") +
+    (scheduleUsesTime(schedule)
+      ? ' at <input class="prop-input" id="compactionAt" type="time" aria-label="Time" value="' + esc(schedule.at || "") + '">'
+      : "") +
+    '<span class="compaction-zone">in <input class="prop-input" id="compactionZone" list="compactionZones" aria-label="Time zone" spellcheck="false" ' +
+    'value="' + esc(schedule.timezone) + '"></span>' +
+    '<datalist id="compactionZones">' + timeZoneOptions().map((zone) => '<option value="' + esc(zone) + '">').join("") + "</datalist>";
+}
+
+/** What root last recorded of the compaction schedule: when it next comes due, and how the last pass went. */
+function compactionStatusHtml() {
+  const row = scheduleStatus(COMPACTION_SCHEDULE);   // in app.js
+  if (!row) return "";
+  const zone = compactionSchedule().timezone;
+  const parts = [];
+  if (row.disabled) {
+    parts.push('<span style="color:var(--text-warning)">' + icon("alert-triangle") + " " +
+      esc(row.disabled.charAt(0).toUpperCase() + row.disabled.slice(1)) + ".</span> " +
+      '<button class="btn" type="button" id="compactionResume">' + icon("refresh") + " Resume</button>");
+  } else if (row.next) {
+    parts.push("Next pass " + esc(scheduleTime(row.next, zone)) + ".");
+  }
+  if (row.outcome) {
+    parts.push(esc(COMPACTION_OUTCOMES[row.outcome] || row.outcome) +
+      (row.detail ? ": " + esc(row.detail) : "") + (row.at ? " · " + esc(whenText(row.at)) : "") + ".");
+  }
+  return parts.join(" ");
+}
+
+function wireCompactionStatus() {
+  const resume = document.getElementById("compactionResume");
+  if (resume) resume.onclick = () => resumeSchedule(COMPACTION_SCHEDULE);   // in app.js
+}
+
+/** Refresh the compaction status in place when root sends an update. */
+function paintCompactionStatus() {
+  const line = document.getElementById("compactionStatus");
+  if (!line || !line.isConnected) return;
+  line.innerHTML = compactionStatusHtml();
+  wireCompactionStatus();
+}
+
+function renderUsersPanel(panel) {
+  if (memoryPage.users === null && !memoryPage.error) loadMemoryUsers();
+  const scroll = panel.querySelector("#usersBody")?.scrollTop;
+  const treeScroll = panel.querySelector("#memoryFiles")?.scrollTop;
+  const documentScroll = panel.querySelector("#memoryDocumentBody, #memoryProfile")?.scrollTop;
+  const refresh = '<button class="icon-btn" id="memoryUsersRefresh" type="button" title="Refresh visitors" aria-label="Refresh visitors"' +
+    (memoryPage.loading ? " disabled" : "") + ">" + icon("refresh") + "</button>";
+  const count = memoryPage.users ? " (" + memoryPage.users.length + ")" : "";
+  panel.innerHTML = panelHeader("user-check", "Visitors", refresh) +
+    '<div class="dt-body" id="usersBody">' +
+    '<div class="panel-hdr">Visitor memory' + count + "</div>" +
+    (memoryPage.error ? '<p class="secrets-error" role="alert">' + esc(memoryPage.error) + "</p>" : "") +
+    '<div class="panel-card">' + memoryUsersHtml() + "</div></div>";
+  wireMemoryUsers();
+  if (scroll) panel.querySelector("#usersBody").scrollTop = scroll;
+  if (treeScroll && memoryPage.detail) panel.querySelector("#memoryFiles").scrollTop = treeScroll;
+  if (documentScroll && memoryPage.detail) panel.querySelector("#memoryDocumentBody, #memoryProfile").scrollTop = documentScroll;
+}
+
+function memoryUsersHtml() {
+  if (memoryPage.users === null) return memoryPage.error ? "" : '<div class="empty">Loading…</div>';
+  if (!memoryPage.users.length) return '<div class="empty">No saved visitor memory.</div>';
+  return memoryPage.users.map((user) => {
+    const open = memoryPage.open === user.user_id;
+    const forget = open && memoryPage.detail
+      ? '<button class="icon-btn" id="memoryForget" type="button" title="Forget visitor" aria-label="Forget visitor">' +
+        icon("trash") + "</button>"
+      : "";
+    return '<div class="memory-user"><div class="memory-user-header">' +
+      '<button class="memory-user-row" type="button" data-memory-user="' + esc(user.user_id) +
+      '" aria-expanded="' + open + '">' + icon(open ? "minus" : "plus") +
+      '<span class="memory-user-email">' + esc(user.account_label || user.email || user.user_id) + "</span>" +
+      '<span class="panel-note">' + user.facts + (user.facts === 1 ? " fact" : " facts") + "</span></button>" +
+      forget + "</div>" + (open ? memoryUserHtml() : "") + "</div>";
+  }).join("");
+}
+
+/** Keep the profile pinned above the searchable list of facts. */
+function memoryUserHtml() {
+  const detail = memoryPage.detail;
+  if (!detail) return memoryPage.error ? "" : '<div class="memory-user-detail empty">Loading…</div>';
+  const profileHint = "The agent reads this summary at the start of each signed-in chat and can update it during the chat. " +
+    "Memory compaction can rebuild it from saved facts.";
+  return '<div class="memory-user-detail">' +
+    '<div class="code-wrap memory-browser" id="memoryBrowser">' +
+    '<div class="code-tree" id="memoryTree"><div class="memory-filter">' +
+    '<input class="prop-input" type="search" id="memoryFilter" aria-label="Filter facts" placeholder="Filter facts" spellcheck="false" value="' +
+    esc(memoryPage.filter) + '"></div>' +
+    '<button class="code-tree-item" type="button" data-memory-doc="" title="' + profileHint + '">' +
+    icon("user-check") + '<span class="code-tree-name">Profile</span>' +
+    (detail.profile.trim() ? "" : '<span class="memory-profile-empty">Empty</span>') + "</button>" +
+    '<div id="memoryFiles"><details open><summary class="code-tree-item folder">' +
+    icon("folder") + fileTreeName("Facts (" + detail.facts.length + ")") + "</summary>" +
+    '<div class="code-tree-branch" id="memoryFacts">' + memoryFactsHtml() + "</div></details></div></div>" +
+    fileTreeDivider("memory") + '<div class="code-editor" id="memoryDocument"></div></div>' +
+    '<div class="panel-note" id="memoryFileStatus" role="status"></div>' +
+    (detail.unreadable.length
+      ? '<div class="panel-note" role="alert">' + icon("alert-triangle") + " Could not read " + esc(detail.unreadable.join(", ")) + "</div>"
+      : "") + "</div>";
+}
+
+function memoryFactMatches(fact) {
+  const query = memoryPage.filter.trim().toLowerCase();
+  return !query || [fact.text, fact.category, ...fact.tags].join(" ").toLowerCase().includes(query);
+}
+
+function memoryFactsHtml() {
+  const facts = memoryPage.detail.facts;
+  const matches = facts.filter(memoryFactMatches);
+  if (!matches.length) return '<div class="empty">' + (facts.length ? "No matching facts." : "No facts yet.") + "</div>";
+  return matches.map(fact => {
+    const summary = fact.text.replace(/^#+\s+/, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/\s+/g, " ").trim();
+    return '<button class="code-tree-item" type="button" data-memory-doc="' + esc(fact.id) +
+      '" title="' + esc(memoryFactNote(fact)) + '">' +
+      icon("file-text") + '<span class="memory-fact-label">' +
+      (fact.category ? '<span class="code-tree-name">' + esc(fact.category) + "</span>" : "") +
+      '<span class="code-tree-name">' + esc(summary.slice(0, 140)) + "</span></span></button>";
+  }).join("");
+}
+
+function memoryFactNote(fact) {
+  const dates = [fact.occurred_at && "on " + fact.occurred_at, fact.valid_until && "until " + fact.valid_until]
+    .filter(Boolean).join(", ");
+  return [fact.category, fact.tags.join(", "), dates].filter(Boolean).join(" · ");
+}
+
+/** Send `method` to root, and keep what went wrong to show. Null when it failed. */
+async function memoryRequest(method, params, errorField = "error") {
+  try {
+    const result = await session.conn.request(method, params);
+    memoryPage[errorField] = "";
+    return result;
+  } catch (error) {
+    memoryPage[errorField] = errorText(error);
+    return null;
+  }
+}
+
+/** Write the changed fields together with the rest of the project's memory settings. */
+async function writeMemorySettings(change) {
+  const memory = channelInfo(MEMORY_CHANNEL).settings.memory;
+  return Boolean(await memoryRequest("set_channel_memory", { memory: { ...memory, ...change } }, "settingsError"));
+}
+
+async function saveMemorySettings(change) {
+  if (await writeMemorySettings(change)) await loadChannelSettings(MEMORY_CHANNEL);
+  render();
+}
+
+function saveCompactionSettings(change) {
+  return saveMemorySettings({ compaction: { ...channelInfo(MEMORY_CHANNEL).settings.memory.compaction, ...change } });
+}
+
+function saveCompactionSchedule(change) {
+  const schedule = { ...compactionSchedule(), ...change };
+  if (change.repeat) setScheduleRepeat(schedule, change.repeat);
+  return saveCompactionSettings({ schedule: compactionScheduleForFile(schedule) });
+}
+
+/** Check the sidebar without fetching account identities or disturbing the open panel. */
+async function refreshVisitorMemory() {
+  const conn = session.conn;
+  if (!conn) return;
+  try {
+    const { has_memory } = await conn.request("has_visitor_memory", {}, true);
+    if (session.conn !== conn || memoryPage.hasMemory === has_memory) return;
+    memoryPage.hasMemory = has_memory;
+    renderSidebarPanels("sbSystem", SYSTEM_PANELS);
+    if (view.panel === "users") loadMemoryUsers(true);
+  } catch (error) {
+    if (session.conn === conn) console.warn("Could not check visitor memory", errorText(error));
+  }
+}
+
+function setMemoryUsers(users) {
+  memoryPage.users = users;
+  memoryPage.hasMemory = users.some(user => user.facts > 0 || user.profile_chars > 0);
+}
+
+async function loadMemoryUsers(refreshOpen = false) {
+  if (memoryPage.loading || !session.conn) return;
+  const conn = session.conn;
+  memoryPage.loading = true;
+  const listing = await memoryRequest("list_memory_users", {});
+  if (conn !== session.conn) return;
+  if (listing) {
+    setMemoryUsers(listing.users);
+    const userId = memoryPage.open;
+    if (!listing.users.some(user => user.user_id === userId)) {
+      Object.assign(memoryPage, memorySelection());
+    } else if (refreshOpen) {
+      const opened = memoryPage.detail;
+      const detail = await memoryRequest("get_user_memory", { user_id: userId });
+      if (detail && memoryPage.open === userId && memoryPage.detail === opened) {
+        // A draft must still be saved against the revision it was based on.
+        if (opened && memoryPage.profile !== null) {
+          opened.facts = detail.facts;
+          opened.unreadable = detail.unreadable;
+        } else {
+          memoryPage.detail = detail;
+        }
+      }
+    }
+  }
+  memoryPage.loading = false;
+  if (view.panel === "users") render();
+}
+
+async function openMemoryUser(userId) {
+  const closing = memoryPage.open === userId;
+  Object.assign(memoryPage, memorySelection(closing ? "" : userId));
+  render();
+  if (closing) return;
+  const detail = await memoryRequest("get_user_memory", { user_id: userId });
+  if (memoryPage.open === userId) memoryPage.detail = detail;
+  render();
+}
+
+/** Save against the profile that was opened. Keep the draft visible if another writer got there first. */
+async function saveMemoryProfile(userId, profile) {
+  const opened = memoryPage.detail;
+  try {
+    // Keep the profile out of the request log.
+    const detail = await session.conn.request("set_user_memory_profile", {
+      user_id: userId, profile, profile_revision: opened.profile_revision,
+    }, true);
+    if (memoryPage.detail !== opened) return;
+    memoryPage.error = "";
+    memoryPage.detail = detail;
+    if (memoryPage.profile === profile) memoryPage.profile = null;
+  } catch (error) {
+    if (memoryPage.detail !== opened) return;
+    if (error.code === "memory.files.profile_changed") {
+      const current = await memoryRequest("get_user_memory", { user_id: userId });
+      if (!current || memoryPage.detail !== opened) return render();
+      memoryPage.detail = { ...current, profileChanged: true };
+      memoryPage.profile ??= profile;
+    }
+    memoryPage.error = errorText(error);
+    return render();
+  }
+  if (view.panel === "users") render();
+  loadMemoryUsers();
+}
+
+function wireMemorySettings(task) {
+  const byId = (id) => document.getElementById(id);
+  byId("memoryEmbedding").onchange = (event) => saveMemorySettings({ embedding: event.target.value });
+  byId("memoryMaxProfile").onchange = (event) => saveMemorySettings({ max_profile_chars: parseCount(event.target.value) });
+  byId("memoryMaxFacts").onchange = (event) => saveMemorySettings({ max_facts: parseCount(event.target.value) });
+  const instructions = byId("compactionInstructions");
+  resizeFieldTextarea(instructions);
+  instructions.oninput = () => resizeFieldTextarea(instructions);
+  instructions.onchange = () => saveCompactionSettings({ instructions: instructions.value });
+  wireCompactionSchedule(task);
+  byId("compactionRun").onclick = async () => {
+    // The pass reads the saved memory prompt and the Agent model from the workflow.
+    try {
+      await saveWorkflow(session.conn);
+    } catch (error) {
+      memoryPage.settingsError = errorText(error);
+      return render();
+    }
+    const result = await memoryRequest("run_schedule_now", { name: COMPACTION_SCHEDULE }, "settingsError");
+    if (result) setState("idle", result.started ? "Memory compaction started" : "Memory compaction is already running");   // in app.js
+    render();
+  };
+  wireCompactionStatus();
+}
+
+function wireCompactionSchedule(task) {
+  const byId = (id) => document.getElementById(id);
+  byId("compactionRepeat").onchange = (event) => saveCompactionSchedule({ repeat: event.target.value });
+  const day = byId("compactionDay");
+  if (compactionSchedule().repeat === "week") day.onchange = (event) => saveCompactionSchedule({ on: event.target.value });
+  const date = byId("compactionDate");
+  if (compactionSchedule().repeat === "month") date.onchange = (event) => saveCompactionSchedule({ on: Number(event.target.value) });
+  const at = byId("compactionAt");
+  if (scheduleUsesTime(compactionSchedule())) at.onchange = (event) => {
+    if (event.target.value) saveCompactionSchedule({ at: event.target.value });
+  };
+  byId("compactionZone").onchange = (event) => saveCompactionSchedule({ timezone: event.target.value.trim() });
+  const choose = (model) => saveCompactionSettings({ model: model === task.agent.model ? "" : model });
+  const useAgent = byId("compactionUseAgent");
+  if (useAgent) useAgent.onclick = () => choose("");
+  const local = wireModelPicker(byId("compactionModel"), () => compactionModelId(task), choose);
+  local.input.onblur = (event) => {
+    if (event.relatedTarget === byId("engineBtn") || event.relatedTarget === byId("compactionModel")) return;
+    const id = local.modelId();
+    byId("modelCustom").hidden = true;
+    if (id && id !== compactionModelId(task)) return choose(id);
+  };
+  local.input.onkeydown = (event) => {
+    if (event.key !== "Enter" && event.key !== "Escape") return;
+    event.preventDefault();
+    if (event.key === "Escape") local.input.value = "";
+    local.input.blur();
+  };
+}
+
+function markMemorySelection() {
+  document.querySelectorAll("[data-memory-doc]").forEach(button => {
+    const active = button.dataset.memoryDoc === memoryPage.factId;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "true");
+    else button.removeAttribute("aria-current");
+  });
+}
+
+function editMemoryProfile(pane) {
+  const { detail, open } = memoryPage;
+  pane.innerHTML = '<div class="code-filename document-filename"><label for="memoryProfile">profile.md</label>' +
+    '<button class="btn" type="button" id="memoryCancelProfile">Cancel</button>' +
+    '<button class="btn primary" type="button" id="memorySaveProfile">Save profile</button></div>' +
+    (detail.profileChanged ? '<div class="memory-conflict"><div class="field-label">Current saved profile</div>' +
+      esc(detail.profile || "(Empty)") + "</div>" : "") +
+    '<textarea id="memoryProfile" class="field-textarea" spellcheck="false"></textarea>';
+  const field = el("memoryProfile");
+  field.value = memoryPage.profile;
+  field.oninput = () => { memoryPage.profile = field.value; };
+  el("memorySaveProfile").onclick = () => saveMemoryProfile(open, field.value);
+  el("memoryCancelProfile").onclick = () => {
+    memoryPage.profile = null;
+    detail.profileChanged = false;
+    memoryPage.error = "";
+    render();
+    el("memoryEditProfile").focus();
+  };
+}
+
+/** Fetch the original YAML and Markdown only for the selected raw fact. */
+async function paintMemoryFile(fact) {
+  const path = fact ? "facts/" + fact.id + ".md" : "profile.md";
+  const preview = memoryPage.preview;
+  const status = el("memoryFileStatus");
+  status.textContent = "";
+  if (preview || !fact || fact.markdown !== undefined) {
+    const text = !fact ? memoryPage.detail.profile : preview ? fact.text : fact.markdown;
+    paintDocument("memory", path, { text, preview });
+    return;
+  }
+  const body = el("memoryDocumentBody");
+  const toggle = el("memoryMarkdown");
+  paintDocument("memory", path, { text: "" });
+  toggle.disabled = true;
+  status.textContent = "Loading document…";
+  try {
+    const result = await session.conn.request("read_user_memory_fact", { user_id: memoryPage.open, fact_id: fact.id }, true);
+    if (!body.isConnected) return;
+    // A refresh replaces the fact objects, including any cached raw text.
+    fact.markdown = result.text;
+    status.textContent = "";
+    paintDocument("memory", path, { text: result.text });
+  } catch (error) {
+    if (body.isConnected) status.textContent = errorText(error);
+  } finally {
+    toggle.disabled = false;
+  }
+}
+
+function showMemoryDocument() {
+  const pane = el("memoryDocument");
+  const fact = memoryPage.detail.facts.find(item => item.id === memoryPage.factId && memoryFactMatches(item));
+  if (!fact && memoryPage.factId) {
+    memoryPage.factId = "";
+    memoryPage.preview = true;
+  }
+  markMemorySelection();
+  if (!fact && memoryPage.profile !== null) {
+    el("memoryFileStatus").textContent = "";
+    return editMemoryProfile(pane);
+  }
+  const action = fact ? "" :
+    '<button class="icon-btn" type="button" id="memoryEditProfile" title="Edit profile" aria-label="Edit profile">' + icon("file-pencil") + "</button>";
+  pane.innerHTML = documentPane("memory", action);
+  if (!fact) {
+    el("memoryEditProfile").onclick = () => {
+      memoryPage.profile = memoryPage.detail.profile;
+      memoryPage.preview = true;
+      showMemoryDocument();
+      el("memoryProfile").focus();
+    };
+  }
+  el("memoryMarkdown").onclick = () => {
+    memoryPage.preview = !memoryPage.preview;
+    paintMemoryFile(fact);
+  };
+  paintMemoryFile(fact);
+}
+
+function wireMemoryUsers() {
+  const byId = (id) => document.getElementById(id);
+  byId("memoryUsersRefresh").onclick = () => loadMemoryUsers(true);
+  document.querySelectorAll("[data-memory-user]").forEach((row) => {
+    row.onclick = () => openMemoryUser(row.dataset.memoryUser);
+  });
+  if (!memoryPage.detail) return;
+  const userId = memoryPage.open;
+  wireFileTreeDivider("memory");
+  showMemoryDocument();
+  byId("memoryTree").onclick = (event) => {
+    const item = event.target.closest("[data-memory-doc]");
+    if (!item || item.dataset.memoryDoc === memoryPage.factId) return;
+    memoryPage.factId = item.dataset.memoryDoc;
+    memoryPage.preview = true;
+    showMemoryDocument();
+  };
+  const filter = byId("memoryFilter");
+  filter.oninput = () => {
+    memoryPage.filter = filter.value;
+    byId("memoryFacts").innerHTML = memoryFactsHtml();
+    byId("memoryFiles").querySelector("details").open = true;
+    if (memoryPage.factId) showMemoryDocument();
+  };
+  byId("memoryForget").onclick = async () => {
+    const sure = await confirmByTyping({   // in app.js
+      title: "Forget visitor",
+      body: "Ends this visitor's open chats and permanently deletes their profile and facts." +
+        (memoryPage.detail.user?.account_label ? " Use Revoke sign-in in Chat server settings to disable their link." : ""),
+      word: "forget",
+      action: "Forget visitor",
+    });
+    if (!sure) return;
+    const listing = await memoryRequest("forget_user_memory", { user_id: userId });
+    if (listing) {
+      setMemoryUsers(listing.users);
+      Object.assign(memoryPage, memorySelection());
+    }
+    render();
   };
 }
 
@@ -4374,10 +5279,10 @@ function renderMcpPanel(panel) {
           (server.approved ? icon("check", "approved") : icon("arrow-bar-right")) + "</button>").join("")
       : '<div class="empty" style="padding:8px">' + (mcp.servers ? "No servers yet." : "Loading…") + "</div>") +
     '<div class="panel-card">' +
-    '<div class="settings-row"><span class="settings-key">' + icon("plug") + ' Server URL</span><span class="settings-val">' +
+    '<div class="settings-row"><label class="settings-key" for="mcpNewUrl">' + icon("plug") + ' Server URL</label><span class="settings-val">' +
     '<input class="settings-input mono" id="mcpNewUrl" spellcheck="false" ' +
     'placeholder="the server\'s HTTPS address"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("file-text") + ' Name</span><span class="settings-val">' +
+    '<div class="settings-row"><label class="settings-key" for="mcpNewName">' + icon("file-text") + ' Name</label><span class="settings-val">' +
     '<input class="settings-input mono" id="mcpNewName" spellcheck="false" maxlength="24" ' +
     'placeholder="acme" style="max-width:240px">' +
     '<span class="panel-note" style="margin:0 0 0 8px">Letters, digits and -. Saved in lowercase.</span></span></div>' +
@@ -4528,22 +5433,22 @@ function renderMcpServerPanel(panel, name) {
     '<div class="panel-card">' +
     '<div class="settings-row"><span class="settings-key">' + icon("check") + ' Status</span><span class="settings-val">' +
     esc(mcpStatus(server)) + "</span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("plug") + ' Server URL</span>' +
-    '<span class="settings-val" style="display:flex;gap:6px;align-items:center">' +
+    '<div class="settings-row"><label class="settings-key" for="mcpUrl">' + icon("plug") + ' Server URL</label>' +
+    '<span class="settings-val settings-controls">' +
     '<input class="settings-input mono" id="mcpUrl" spellcheck="false" value="' + esc(shown.url) + '">' +
     '<button class="btn" id="mcpAllowedHosts" type="button" style="flex:none;white-space:nowrap" ' +
     'title="Open the workflow\'s allowed hosts">Allowed hosts</button></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("lock") + ' Secret</span><span class="settings-val">' +
+    '<div class="settings-row"><label class="settings-key" for="mcpSecret">' + icon("lock") + ' Secret</label><span class="settings-val">' +
     '<input class="settings-input mono" id="mcpSecret" spellcheck="false" maxlength="48" ' +
     'placeholder="none — the name of a custom secret" style="max-width:320px" value="' + esc(shown.secret) + '"> ' +
     '<button class="btn" id="mcpSecrets" type="button">Manage secrets</button>' +
     (secretState ? '<span class="panel-note" style="display:block;margin:5px 0 0">' + esc(secretState) + "</span>" : "") +
     "</span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("arrow-bar-to-right") + ' Header</span><span class="settings-val">' +
+    '<div class="settings-row"><label class="settings-key" for="mcpHeader">' + icon("arrow-bar-to-right") + ' Header</label><span class="settings-val">' +
     '<input class="settings-input mono" id="mcpHeader" spellcheck="false" maxlength="64" ' +
     'placeholder="Authorization: Bearer — or name another header" style="max-width:420px" value="' +
     esc(shown.header) + '"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("code") + ' Query parameter</span><span class="settings-val">' +
+    '<div class="settings-row"><label class="settings-key" for="mcpQuery">' + icon("code") + ' Query parameter</label><span class="settings-val">' +
     '<input class="settings-input mono" id="mcpQuery" spellcheck="false" maxlength="64" ' +
     'placeholder="none — or a URL query parameter, such as apiKey" style="max-width:420px" value="' +
     esc(shown.query || "") + '">' +
@@ -4648,8 +5553,8 @@ function renderAllowlistCard() {
     return (
       '<div class="settings-row"><span class="settings-key">' + icon(ALLOWLIST_ICON) +
       " Host</span>" +
-      '<span class="settings-val"><span style="display:flex;gap:6px;align-items:center">' +
-      '<input class="settings-input mono" data-allow="' + i + '" spellcheck="false" ' +
+      '<span class="settings-val"><span class="settings-controls">' +
+      '<input class="settings-input mono" aria-label="Allowed host" data-allow="' + i + '" spellcheck="false" ' +
       'placeholder="docs.example.com" value="' + esc(host) + '"' + (note ? ' aria-invalid="true"' : "") + ">" +
       '<button class="icon-btn" data-allow-remove="' + i + '" type="button" ' +
       'title="Remove this host">' + icon("trash") + "</button></span>" +
@@ -4752,20 +5657,20 @@ function renderSystemSettingsPanel(panel) {
     panelHeader("settings", "System settings") +
     '<div class="dt-body">' +
     '<div class="panel-card">' +
-    '<div class="settings-row"><span class="settings-key">' + icon("eye-check") + " Theme</span>" +
-    '<span class="settings-val"><select class="settings-input" id="sysTheme" style="max-width:280px">' +
+    '<div class="settings-row"><label class="settings-key" for="sysTheme">' + icon("eye-check") + " Theme</label>" +
+    '<span class="settings-val"><select class="settings-input" id="sysTheme">' +
     '<option value="system">System — follow this device</option>' +
     '<option value="light">Light</option>' +
     '<option value="dark">Dark</option>' +
     "</select></span></div>" +
     '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Project</span>" +
     '<span class="settings-val mono" id="sysWorkspace">—</span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("history") + " History policy</span>" +
-    '<span class="settings-val"><select class="settings-input" id="sysHistoryPolicy" style="max-width:400px">' +
+    '<div class="settings-row"><label class="settings-key" for="sysHistoryPolicy">' + icon("history") + " History policy</label>" +
+    '<span class="settings-val"><select class="settings-input" id="sysHistoryPolicy">' +
     '<option value="compaction"' + (historyPolicy() === "compaction" ? " selected" : "") + ">Compact — summarize chat history when overflow</option>" +
     '<option value="default"' + (historyPolicy() === "default" ? " selected" : "") + ">None — do nothing when overflow</option>" +
     "</select></span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("plug") + " Proxy server URL</span>" +
+    '<div class="settings-row"><label class="settings-key" for="sysProxyUrl">' + icon("plug") + " Proxy server URL</label>" +
     '<span class="settings-val"><input class="settings-input mono" id="sysProxyUrl" spellcheck="false" ' +
     'placeholder="none — use built-in proxy server" value="' +
     esc(settings.egress_proxy_url || "") + '"></span></div>' +
@@ -4773,25 +5678,25 @@ function renderSystemSettingsPanel(panel) {
 
     '<div class="panel-hdr">' + icon("file-text") + " Logging and saving</div>" +
     '<div class="panel-card">' +
-    '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Log path</span>" +
+    '<div class="settings-row"><label class="settings-key" for="sysLogPath">' + icon("folder") + " Log path</label>" +
     '<span class="settings-val"><input class="settings-input mono" id="sysLogPath" spellcheck="false" ' +
     'placeholder="logs/" value="' + esc(settings.log_path || "") + '"></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("clock") + " Autosave interval</span>" +
+    '<div class="settings-row"><label class="settings-key" for="sysAutoSave">' + icon("clock") + " Autosave interval</label>" +
     '<span class="settings-val"><input class="settings-input" id="sysAutoSave" type="number" min="1" ' +
     'step="1" style="max-width:140px" value="' + esc(settings.auto_save_interval_seconds) +
     '"> <span class="panel-note" style="margin:0">seconds</span></span></div>' +
-    '<div class="settings-row"><span class="settings-key">' + icon("archive") + " Audit mode</span>" +
+    '<div class="settings-row"><label class="settings-key" for="sysRetainRuns">' + icon("archive") + " Audit mode</label>" +
     '<span class="settings-val"><input id="sysRetainRuns" type="checkbox"' +
     (settings.audit_mode ? " checked" : "") + "></span></div>" +
     "</div>" +
 
     // Everything that cannot be undone, in one place and named as such.
-    '<div class="danger-hdr">' + icon("alert-triangle") + " Danger Zone</div>" +
+    '<div class="danger-hdr">' + icon("alert-triangle") + " Danger zone</div>" +
     '<div class="panel-card danger-card">' +
     '<div class="danger-row"><div class="danger-what">' +
     '<div class="danger-title">Manage secrets</div>' +
     '<div class="danger-note">Store secrets such as API keys and tokens in the OS keychain. ' +
-    "Secrets are never stored in the server and a passphrase is required to access and updated them securely." +
+    "Secrets are never stored in the server and a passphrase is required to access and update them securely." +
     "</div></div>" +
     '<button class="danger-btn" id="sysSecretsBtn" type="button">Manage secrets</button>' +
     "</div>" +

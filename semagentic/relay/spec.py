@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from dataclasses import dataclass
-from typing import Tuple
+from dataclasses import dataclass, field
+from typing import Optional, Tuple
 from urllib.parse import urlsplit
 
 from ..graph.rendering import RENDER_STATIC, RENDERINGS
-from ..runtime.errors import EigenError
+from ..graph.workflow_settings import Schedule
+from ..index.embed import embedding_model
+from ..runtime.errors import EigenError, GraphError
 
 
 DEFAULT_PROVIDER_HOSTS = {
@@ -22,8 +24,8 @@ DEFAULT_PROVIDER_HOSTS = {
     "slack": ("slack.com", "*.slack.com"),
 }
 
-# The chat server channel: the relay asks a chat server, a chat service on the
-# owner's own site, for new messages. Its one host is the host of the service's
+# The chat server channel: the relay asks a chat server on the owner's own
+# site for new messages. Its one host is the host of the chat server's
 # address, so it has no entry in ``DEFAULT_PROVIDER_HOSTS``.
 CHAT_SERVER = "chat_server"
 
@@ -64,17 +66,160 @@ DEFAULT_ADMISSION = {
     CHAT_SERVER: ADMIT_ANYONE,
 }
 
-# How many conversations on a channel may be open at once, until the operator
-# chooses; 0 is no limit. A chat server's bubble is on a page anyone can find,
-# and each open conversation runs its own supervisor and spends the owner's
-# model credit.
-DEFAULT_MAX_OPEN_CHATS = {
-    CHAT_SERVER: 10,
-}
+# Each concurrent chat runs its own supervisor and spends the owner's model credit.
+DEFAULT_MAX_OPEN_CHATS = 100
 MAX_OPEN_CHATS_LIMIT = 1000
 
-# The longest chat service address a chat server channel accepts.
+# The longest chat server address a chat server channel accepts.
 MAX_SERVICE_URL_CHARS = 2048
+
+# Per-user memory on the chat server channel (docs/design/memory.md): how long
+# a profile may be, and how many facts one user may have, until the operator
+# chooses.
+DEFAULT_MAX_PROFILE_CHARS = 4000
+MAX_PROFILE_CHARS_RANGE = (500, 20000)
+DEFAULT_MAX_FACTS = 200
+MAX_FACTS_RANGE = (10, 100000)
+# Maximum length of the optional compaction instructions.
+MAX_COMPACTION_INSTRUCTIONS_CHARS = 8000
+# Root supplies the compaction schedule name. Only the timing is saved.
+_COMPACTION_SCHEDULE_KEYS = frozenset({"repeat", "every", "on", "at", "starting", "timezone"})
+
+
+@dataclass(frozen=True)
+class CompactionConfig:
+    """When and how each user's memory is tidied, and its index rebuilt.
+
+    An empty model follows the interactive task. An unset schedule lets the
+    editor choose the user's time zone when they first enable memory.
+    """
+
+    schedule: Optional[Schedule] = None
+    model: str = ""
+    instructions: str = ""
+
+    @staticmethod
+    def from_data(data, where: str) -> "CompactionConfig":
+        if data is None:
+            return CompactionConfig()
+        if not isinstance(data, dict):
+            raise EigenError(f"{where}: 'compaction' must be an object", code="relay.spec.compaction_must_object")
+        unknown = sorted(set(data) - {"enabled", "schedule", "model", "instructions"})
+        if unknown:
+            raise EigenError(f"{where}: 'compaction' has unknown keys: {', '.join(unknown)}",
+                             code="relay.spec.compaction_unknown_keys")
+        # Accept the legacy flag on read. The memory switch governs all compaction passes.
+        if "enabled" in data and not isinstance(data["enabled"], bool):
+            raise EigenError(f"{where}: compaction must be on or off", code="relay.spec.compaction_enabled")
+        model = data.get("model") or ""
+        if not isinstance(model, str):
+            raise EigenError(f"{where}: the compaction model must be a model name", code="relay.spec.compaction_model")
+        instructions = data.get("instructions") or ""
+        if not isinstance(instructions, str) or len(instructions) > MAX_COMPACTION_INSTRUCTIONS_CHARS:
+            raise EigenError(f"{where}: the compaction instructions must be text of at most "
+                             f"{MAX_COMPACTION_INSTRUCTIONS_CHARS} characters", code="relay.spec.compaction_instructions")
+        schedule = _compaction_schedule(data.get("schedule"), where)
+        return CompactionConfig(schedule=schedule, model=model.strip(), instructions=instructions)
+
+    @property
+    def timing(self) -> Schedule:
+        """Projects enabled outside the editor use 03:00 UTC until a time zone is chosen."""
+        return self.schedule or Schedule(name="compaction", repeat="day", at="03:00", timezone="UTC")
+
+    def to_dict(self, *, active: bool = False) -> dict:
+        data: dict = {}
+        if active or self.schedule is not None:
+            timing = self.timing.to_dict()
+            data["schedule"] = {key: value for key, value in timing.items() if key in _COMPACTION_SCHEDULE_KEYS}
+        if self.model:
+            data["model"] = self.model
+        if self.instructions:
+            data["instructions"] = self.instructions
+        return data
+
+
+def _compaction_schedule(raw, where: str) -> Optional[Schedule]:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise EigenError(f"{where}: the compaction schedule must be an object", code="relay.spec.compaction_schedule_object")
+    unknown = sorted(set(raw) - _COMPACTION_SCHEDULE_KEYS)
+    if unknown:
+        raise EigenError(f"{where}: the compaction schedule has unknown keys: {', '.join(unknown)}",
+                         code="relay.spec.compaction_schedule_unknown_keys")
+    try:
+        # Read as a task's schedule is. The name is a stand-in: root gives the
+        # compaction schedule a name of its own when it arms it.
+        return Schedule.from_data({**raw, "name": "compaction"}, f"{where}: memory compaction")
+    except GraphError as e:
+        raise EigenError(str(e), code="relay.spec.compaction_schedule") from e
+
+
+@dataclass(frozen=True)
+class MemoryConfig:
+    """Per-user memory on the chat server channel: whether it is on, and its limits.
+
+    ``embedding`` is the model the memory index's vectors come from, or ``""``
+    for keyword search only.
+    """
+
+    enabled: bool = False
+    embedding: str = ""
+    max_profile_chars: int = DEFAULT_MAX_PROFILE_CHARS
+    max_facts: int = DEFAULT_MAX_FACTS
+    compaction: CompactionConfig = field(default_factory=CompactionConfig)
+
+    @staticmethod
+    def from_data(data, where: str = "memory") -> "MemoryConfig":
+        if data is None:
+            return MemoryConfig()
+        if not isinstance(data, dict):
+            raise EigenError(f"{where} must be an object", code="relay.spec.memory_must_object")
+        # Accept older channel files and project exports. Write a single canonical key.
+        if "dream" in data and "compaction" not in data:
+            data = dict(data)
+            data["compaction"] = data.pop("dream")
+        unknown = sorted(set(data) - {"enabled", "embedding", "max_profile_chars", "max_facts", "compaction"})
+        if unknown:
+            raise EigenError(f"{where} has unknown keys: {', '.join(unknown)}", code="relay.spec.memory_unknown_keys")
+        enabled = data.get("enabled", False)
+        if not isinstance(enabled, bool):
+            raise EigenError(f"{where}: memory must be on or off", code="relay.spec.memory_enabled")
+        embedding = data.get("embedding") or ""
+        if not isinstance(embedding, str):
+            raise EigenError(f"{where}: the embedding model must be a model name", code="relay.spec.memory_embedding")
+        if embedding.strip() and embedding_model(embedding.strip()) is None:
+            raise EigenError(f"{where}: {embedding.strip()!r} is not an embedding model this build can ask",
+                             code="relay.spec.memory_embedding_unknown")
+        max_profile_chars = data.get("max_profile_chars", DEFAULT_MAX_PROFILE_CHARS)
+        if not _whole_within(max_profile_chars, MAX_PROFILE_CHARS_RANGE):
+            raise EigenError(f"{where}: the profile size must be a whole number from "
+                             f"{MAX_PROFILE_CHARS_RANGE[0]} to {MAX_PROFILE_CHARS_RANGE[1]}",
+                             code="relay.spec.memory_max_profile_chars")
+        max_facts = data.get("max_facts", DEFAULT_MAX_FACTS)
+        if not _whole_within(max_facts, MAX_FACTS_RANGE):
+            raise EigenError(f"{where}: the number of facts must be a whole number from "
+                             f"{MAX_FACTS_RANGE[0]} to {MAX_FACTS_RANGE[1]}", code="relay.spec.memory_max_facts")
+        return MemoryConfig(
+            enabled=enabled,
+            embedding=embedding.strip(),
+            max_profile_chars=max_profile_chars,
+            max_facts=max_facts,
+            compaction=CompactionConfig.from_data(data.get("compaction"), where),
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "enabled": self.enabled,
+            **({"embedding": self.embedding} if self.embedding else {}),
+            "max_profile_chars": self.max_profile_chars,
+            "max_facts": self.max_facts,
+            "compaction": self.compaction.to_dict(active=self.enabled),
+        }
+
+
+def _whole_within(value, bounds: Tuple[int, int]) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and bounds[0] <= value <= bounds[1]
 
 
 @dataclass(frozen=True)
@@ -91,12 +236,15 @@ class ChannelSpec:
     # not HTML.
     rendering: str = RENDER_STATIC
     app_secret_key: str = ""
-    # The chat server channel's chat service: the base address its endpoints are under.
+    # The chat server channel's chat server address: the base its endpoints are under.
     # Empty until the operator sets it, and on every other channel.
     service_url: str = ""
-    # The most conversations on this channel that may be open at once; 0 is
-    # no limit.
-    max_open_chats: int = 0
+    max_open_chats: int = DEFAULT_MAX_OPEN_CHATS
+    # Per-user memory. Only the chat server channel has it, and it is off
+    # until the operator turns it on.
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
+    # Only new Chat server configurations opt into managed hosting by default.
+    builtin: bool = False
 
     @property
     def key(self) -> str:
@@ -126,11 +274,14 @@ class ChannelSpec:
         service_url = data.get("service_url") or ""
         if not isinstance(service_url, str):
             raise EigenError(f"channel {channel}: service_url must be text", code="relay.spec.channel_service_url_type")
+        builtin = data.get("builtin", False)
+        if type(builtin) is not bool or (builtin and channel != CHAT_SERVER):
+            raise EigenError("invalid built-in chat hosting setting", code="relay.spec.invalid_hosting")
         if channel == CHAT_SERVER:
             # The host comes from the address and from nowhere else, so the
-            # channel's proxy grant always names exactly the service it talks to.
+            # channel's proxy grant always names exactly the chat server it talks to.
             service_url = check_service_url(service_url) if service_url else ""
-            hosts = service_hosts(service_url)
+            hosts = () if builtin else service_hosts(service_url)
         else:
             if service_url:
                 raise EigenError(f"only the chat server channel takes a service_url, not {channel}", code="relay.spec.channel_service_url")
@@ -144,8 +295,11 @@ class ChannelSpec:
         if rendering not in RENDERINGS:
             raise EigenError(f"channel {channel}: rendering must be one of {', '.join(RENDERINGS)}", code="relay.spec.channel_rendering_must")
         check_channel_rendering(channel, rendering)
-        max_open_chats = check_max_open_chats(data.get("max_open_chats", DEFAULT_MAX_OPEN_CHATS.get(channel, 0)))
+        max_open_chats = stored_max_open_chats(data)
         app_secret_key = data.get("app_secret_key", "")
+        memory = MemoryConfig.from_data(data.get("memory"), f"channel {channel}: memory")
+        if data.get("memory") is not None and channel != CHAT_SERVER:
+            raise EigenError(f"only the chat server channel has memory, not {channel}", code="relay.spec.channel_memory")
         if channel in DEFAULT_SECRET_KEYS:
             check_channel_credential(DEFAULT_SECRET_KEYS[channel], secret_key)
         if not isinstance(app_secret_key, str):
@@ -163,7 +317,9 @@ class ChannelSpec:
             rendering=rendering,
             app_secret_key=app_secret_key,
             service_url=service_url,
+            builtin=builtin,
             max_open_chats=max_open_chats,
+            memory=memory,
         )
 
     def to_dict(self) -> dict:
@@ -175,11 +331,12 @@ class ChannelSpec:
             "admission": self.admission,
             "rendering": self.rendering,
             **({"app_secret_key": self.app_secret_key} if self.app_secret_key else {}),
+            **({"builtin": True} if self.builtin else {}),
             **({"service_url": self.service_url} if self.service_url else {}),
-            # Stored only when the operator chose something other than the
-            # channel's default, so a channel that has no cap stores nothing.
             **({"max_open_chats": self.max_open_chats}
-               if self.max_open_chats != DEFAULT_MAX_OPEN_CHATS.get(self.channel, 0) else {}),
+               if self.max_open_chats != DEFAULT_MAX_OPEN_CHATS else {}),
+            # Stored once the operator has set it, so a channel without memory stores nothing.
+            **({"memory": self.memory.to_dict()} if self.memory != MemoryConfig() else {}),
         }
 
 
@@ -202,9 +359,9 @@ def check_channel_credential(role: str, name: str) -> None:
 
 
 def check_service_url(url: str) -> str:
-    """A chat server channel's chat service address, or an error saying what is wrong with it.
+    """A chat server channel's chat server address, or an error saying what is wrong with it.
 
-    The relay reaches the service through the egress proxy, as every channel
+    The relay reaches the chat server through the egress proxy, as every channel
     reaches its provider. So the address is HTTPS on the default port, the one
     port the managed proxy opens, and not this machine's own: the proxy runs in
     a container, where ``localhost`` is the container. No user name, query or
@@ -212,28 +369,28 @@ def check_service_url(url: str) -> str:
     header. The address comes back without a trailing slash.
     """
     if not isinstance(url, str):
-        raise EigenError("the chat service address must be text", code="relay.spec.service_url_type")
+        raise EigenError("the chat server address must be text", code="relay.spec.service_url_type")
     text = url.strip()
     if not text:
-        raise EigenError("enter the chat service address", code="relay.spec.service_url_empty")
+        raise EigenError("enter the chat server address", code="relay.spec.service_url_empty")
     if len(text) > MAX_SERVICE_URL_CHARS or any(ch.isspace() or ord(ch) < 32 for ch in text):
-        raise EigenError("the chat service address is not a web address", code="relay.spec.service_url_malformed")
+        raise EigenError("the chat server address is not a web address", code="relay.spec.service_url_malformed")
     try:
         parts = urlsplit(text)
         port = parts.port
     except ValueError as e:
-        raise EigenError(f"the chat service address is not a web address: {e}", code="relay.spec.service_url_unparsed") from e
+        raise EigenError(f"the chat server address is not a web address: {e}", code="relay.spec.service_url_unparsed") from e
     if parts.scheme != "https" or not parts.hostname:
-        raise EigenError("the chat service address must start with https://", code="relay.spec.service_url_scheme")
+        raise EigenError("the chat server address must start with https://", code="relay.spec.service_url_scheme")
     if port not in (None, 443):
-        raise EigenError("the chat service must be on port 443", code="relay.spec.service_url_port")
+        raise EigenError("the chat server must be on port 443", code="relay.spec.service_url_port")
     if _names_this_machine(parts.hostname):
-        raise EigenError("the chat service address must not be this machine's own, which the egress proxy cannot reach",
+        raise EigenError("the chat server address must not be this machine's own, which the egress proxy cannot reach",
                          code="relay.spec.service_url_local")
     if parts.username is not None or parts.password is not None:
-        raise EigenError("the chat service address must not hold a user name or password", code="relay.spec.service_url_userinfo")
+        raise EigenError("the chat server address must not hold a user name or password", code="relay.spec.service_url_userinfo")
     if parts.query or parts.fragment or "?" in text or "#" in text:
-        raise EigenError("the chat service address must not have a query or fragment", code="relay.spec.service_url_query")
+        raise EigenError("the chat server address must not have a query or fragment", code="relay.spec.service_url_query")
     return "https://" + parts.hostname.lower() + parts.path.rstrip("/")
 
 
@@ -248,7 +405,7 @@ def _names_this_machine(host: str) -> bool:
 
 
 def service_hosts(url: str) -> Tuple[str, ...]:
-    """The hosts a chat server channel with chat service address ``url`` may reach: that one, or none without one."""
+    """The hosts a chat server channel with chat server address ``url`` may reach: that one, or none without one."""
     return (urlsplit(url).hostname or "",) if url else ()
 
 
@@ -260,11 +417,19 @@ def check_channel_rendering(channel: str, rendering: str) -> None:
 
 
 def check_max_open_chats(value) -> int:
-    """How many conversations may be open at once, as a whole number from 0, which is no limit."""
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_OPEN_CHATS_LIMIT:
-        raise EigenError(f"open chats must be a whole number from 0 to {MAX_OPEN_CHATS_LIMIT}",
+    """Validate a channel's limit on concurrent chats."""
+    if not _whole_within(value, (1, MAX_OPEN_CHATS_LIMIT)):
+        raise EigenError(f"Max concurrent chats must be a whole number from 1 to {MAX_OPEN_CHATS_LIMIT}",
                          code="relay.spec.max_open_chats")
     return value
+
+
+def stored_max_open_chats(settings: dict) -> int:
+    """Use the shared default for an omitted limit or a legacy integer zero."""
+    value = settings.get("max_open_chats", DEFAULT_MAX_OPEN_CHATS)
+    if type(value) is int and value == 0:
+        return DEFAULT_MAX_OPEN_CHATS
+    return check_max_open_chats(value)
 
 
 def default_channel_spec(channel: str) -> ChannelSpec:
@@ -274,8 +439,8 @@ def default_channel_spec(channel: str) -> ChannelSpec:
         raise EigenError(f"unknown channel: {channel}", code="relay.spec.unknown_channel")
     return ChannelSpec(
         channel=name,
+        builtin=name == CHAT_SERVER,
         secret_key=DEFAULT_SECRET_KEYS[name],
         provider_hosts=DEFAULT_PROVIDER_HOSTS.get(name, ()),
         admission=DEFAULT_ADMISSION.get(name, ADMIT_INVITED),
-        max_open_chats=DEFAULT_MAX_OPEN_CHATS.get(name, 0),
     )

@@ -26,6 +26,7 @@ function editor() {
       },
     },
     window: {},
+    URL,
     esc: (text) => String(text),
     icon: (name) => '<svg data-icon="' + name + '"></svg>',
     systemSettings: () => ({}),
@@ -72,7 +73,7 @@ test("the sidebar starts and stops the server", () => {
   assert.match(run("button.innerHTML"), /Start server$/);
 });
 
-test("Channels and MCP servers appear under Workflow immediately above Conversations", () => {
+test("System groups Settings, Visitors and History and keeps History active for open chats", () => {
   const run = editor();
   run(`const workflowRows = document.getElementById("sbWorkflow");
        const systemRows = document.getElementById("sbSystem");
@@ -80,16 +81,35 @@ test("Channels and MCP servers appear under Workflow immediately above Conversat
        view.panel = "mcpServer";
        globalThis.graphProblems = [];
        mcp.servers = [{ approved: false }];
+       setMemoryUsers([{ facts: 1, profile_chars: 0 }]);
        renderSidebar();`);
 
-  assert.equal(run("JSON.stringify(labels(workflowRows).slice(-3))"),
-    JSON.stringify(["Channels", "MCP servers", "Conversations"]));
-  assert.equal(run("JSON.stringify(labels(systemRows))"), JSON.stringify(["Settings"]));
-  assert.match(run("workflowRows.children.at(-2).className"), /\bactive\b/);
-  assert.match(run("workflowRows.children.at(-2).innerHTML"), /1 MCP server needs review/);
+  assert.equal(run("JSON.stringify(labels(workflowRows))"),
+    JSON.stringify(["Settings", "Allowed hosts", "Channels", "MCP servers"]));
+  assert.equal(run("JSON.stringify(labels(systemRows))"), JSON.stringify(["Settings", "Visitors", "History"]));
+  assert.match(run("workflowRows.children.at(-1).className"), /\bactive\b/);
+  assert.match(run("workflowRows.children.at(-1).innerHTML"), /1 MCP server needs review/);
 
   run('view.panel = "channel"; renderSidebar();');
-  assert.match(run("workflowRows.children.at(-3).className"), /\bactive\b/);
+  assert.match(run("workflowRows.children.at(-2).className"), /\bactive\b/);
+  for (const [panel, row] of [["system", 0], ["users", 1], ["jobs", 2], ["run", 2]]) {
+    run(`view.panel = "${panel}"; renderSidebar();`);
+    assert.match(run(`systemRows.children[${row}].className`), /\bactive\b/);
+    assert.equal(run("workflowRows.children.some(row => row.className.includes('active'))"), false);
+  }
+});
+
+test("Visitors stays hidden until a fact or a profile is saved", () => {
+  const run = editor();
+  run(`globalThis.graphProblems = [];
+       const visible = () => {
+         renderSidebar();
+         return document.getElementById("sbSystem").children.some(row => row.innerHTML.endsWith("Visitors"));
+       };`);
+  assert.equal(run("visible()"), false);
+  assert.equal(run("setMemoryUsers([{facts: 0, profile_chars: 0}]); visible()"), false);
+  assert.equal(run("setMemoryUsers([{facts: 0, profile_chars: 6}]); visible()"), true);
+  assert.equal(run("setMemoryUsers([]); visible()"), false);
 });
 
 test("Add MCP server stays disabled while an MCP request is busy", () => {
@@ -181,7 +201,109 @@ test("each channel is shown by its label", () => {
   assert.equal(run('inputLabel("chat_server")'), "Chat server");
 });
 
-test("the chat server channel can be chosen only once both its token and its service address are set", () => {
+test("Chat server uses the chat bubble in Channels and the input picker", () => {
+  const run = editor();
+  run(fs.readFileSync(path.join(__dirname, "../semagentic/web/icons.js"), "utf8"));
+  run('const panel = document.getElementById("panel"); renderChannelsPanel(panel);');
+  assert.match(run("ICON_SYMBOLS"), /id="i-message-circle"/);
+  assert.match(run("panel.innerHTML"), /href="#i-message-circle"\/><\/svg><span>Chat server<\/span>/);
+  assert.match(run('inputChannelOption("chat_server")'), /href="#i-message-circle"/);
+});
+
+test("built-in hosting shows visitor controls without a setup card even before startup", () => {
+  const run = editor();
+  run(`const panel = document.getElementById("panel");
+       channelInfo("chat_server").settings = {builtin: true, running: false, sharing: null, admission: "anyone", allow_from: []};
+       renderChannelPanel(panel, "chat_server");`);
+  assert.equal(run('channelReady("chat_server")'), true);
+  assert.equal(run('channelStatus("chat_server")'), "Not running");
+  const html = run("panel.innerHTML");
+  assert.match(html, /Channels<\/button><div class="panel-hdr">Channel settings<\/div>/);
+  assert.doesNotMatch(html, /channel-guide|Built-in chat|channelServiceUrl|channelSecrets|chatPublicUrl/);
+  assert.match(html, /Visitor page[\s\S]*Remote access[\s\S]*Visitor sign-in/);
+  assert.match(html, /id="chatHosting">/);
+  for (const id of ["chatOpen", "chatShareMode", "chatPublish", "chatAccount", "chatSignin", "chatRevokeSignin"]) {
+    assert.match(html, new RegExp('id="' + id + '"[^>]* disabled'));
+  }
+});
+
+test("built-in visitor actions require a live service and sharing is opt-in", () => {
+  const run = editor();
+  run('channelInfo("chat_server").settings = {builtin: true, running: true, sharing: null, admission: "anyone", allow_from: []};');
+  const html = () => run('renderChannelSettings("chat_server")');
+  assert.match(html(), /id="chatPublish"[^>]* disabled/);
+  run('channelInfo("chat_server").settings.sharing = {public_url: ""}');
+  assert.doesNotMatch(run('channelGuideHtml("chat_server")'), /channel-guide/);
+  for (const id of ["chatOpen", "chatShareMode", "chatPublish", "chatAccount", "chatSignin", "chatRevokeSignin"]) {
+    assert.match(html(), new RegExp('id="' + id + '"'));
+    assert.doesNotMatch(html(), new RegExp('id="' + id + '"[^>]* disabled'));
+  }
+  assert.doesNotMatch(html(), /message limit|use your model credits/i);
+  assert.match(html(), /reusable for 24 hours/);
+  run('channelInfo("chat_server").settings.sharing = {public_url: "https://chat.example/chat/", port: 8090};');
+  assert.match(html(), /chatStopSharing/);
+  assert.doesNotMatch(html(), /messages per day|undefined/);
+  assert.doesNotMatch(html(), /chatPublish/);
+});
+
+test("visitor sign-in hides links on account changes and confirms revocation", async () => {
+  const run = editor();
+  run(`const node = id => document.getElementById(id);
+       window.location = new URL("http://localhost:18123/?token=private");
+       const requests = [];
+       session.conn = {request: async (...args) => {
+         requests.push(args);
+         return {url: "/chat/project/open/key#signin=code"};
+       }};
+       node("chatSigninLink").select = () => {};
+       node("chatAccount").value = " Ana ";
+       wireVisitorSignin();`);
+  await run('node("chatSignin").onclick()');
+  assert.equal(run('node("chatSigninLink").value'), "http://localhost:18123/chat/project/open/key#signin=code");
+  run('node("chatAccount").value = "Ben"; node("chatAccount").oninput();');
+  assert.equal(run('node("chatSigninLink").value'), "");
+  assert.equal(run('node("chatCopySignin").hidden'), true);
+  await run('globalThis.confirmByTyping = async () => false; node("chatRevokeSignin").onclick()');
+  assert.equal(run("requests.length"), 1);
+  await run('confirmByTyping = async () => true; node("chatRevokeSignin").onclick()');
+  assert.deepEqual(JSON.parse(run("JSON.stringify(requests)")), [
+    ["chat_signin", {channel: "chat_server", account: "Ana"}, true],
+    ["revoke_chat_signin", {channel: "chat_server", account: "Ben"}, true],
+  ]);
+  assert.match(run('node("chatSigninStatus").textContent'), /revoked for Ben/);
+});
+
+test("relay status updates an open channel panel without redrawing its fields", () => {
+  const run = editor();
+  run(`const info = channelInfo("chat_server");
+       info.settings = {builtin: true, running: true, state: "connecting", allow_from: []};
+       const label = document.getElementById("channelState-chat_server");`);
+  assert.match(run('renderChannelSettings("chat_server")'), /id="channelState-chat_server"[^>]*>Connecting…/);
+  run('updateChannelState({channel:"chat_server", state:"connected"})');
+  assert.equal(run("label.textContent"), "Running");
+  assert.match(run('renderChannelSettings("chat_server")'), />Running</);
+  run('updateChannelState({channel:"chat_server", state:"degraded", detail:"Retrying"})');
+  assert.equal(run("label.textContent"), "Retrying");
+  run('updateChannelState({channel:"chat_server", state:"connected"})');
+  assert.equal(run("label.textContent"), "Running");
+  run('info.settings.running = false');
+  assert.equal(run('channelStatus("chat_server")'), "Not running");
+});
+
+test("Open chat uses the browser's forwarded editor address without its token", async () => {
+  const run = editor();
+  await run(`
+    window.location = new URL("http://localhost:18123/?token=private");
+    const tab = {location: {replace(url) { this.href = url; }}};
+    window.open = () => tab;
+    session.conn = {request: async () => ({url: "/chat/project/open/key"})};
+    openVisitorChat();
+  `);
+  assert.equal(run("tab.location.href"), "http://localhost:18123/chat/project/open/key");
+  assert.equal(run("tab.opener"), null);
+});
+
+test("the external chat server needs both its token and its chat server address", () => {
   const run = editor();
   const menu = () => {
     run(`renderSettingsPanel(document.getElementById("panel"));`);
@@ -200,22 +322,36 @@ test("the chat server channel's settings ask for its address and leave out the r
   const run = editor();
   run(`channelInfo("chat_server").settings = {token_present: true, running: false, admission: "invited",
          rendering: "static", allow_from: [], credentials: {CHAT_SERVER_TOKEN: "CHAT_SERVER_TOKEN"},
-         service_url: "https://shop.example/chat/api", max_open_chats: 10};
+         service_url: "https://shop.example/chat/api", max_open_chats: 100};
        channelInvite = {channel: "chat_server", code: "K7P2QX9M"};`);
   const html = run('renderChannelSettings("chat_server")');
 
   assert.match(html, /id="channelServiceUrl" value="https:\/\/shop.example\/chat\/api"/);
-  assert.match(html, /id="channelMaxOpen"[^>]*value="10"/);
-  assert.doesNotMatch(html, /id="channelRendering"/);
+  assert.match(html, /id="channelMaxOpen"[^>]*value="100"/);
+  assert.match(run('channelGuideHtml("chat_server")'), /Set up this channel/);
+  assert.doesNotMatch(html, /id="channelRendering"|Remote access|Visitor sign-in|chatOpen/);
   assert.match(html, /<code>\/invite K7P2QX9M<\/code>/);
 
   run(`channelInfo("telegram").settings = {token_present: true, running: false, admission: "invited",
-         rendering: "static", allow_from: [], credentials: {}, service_url: "", max_open_chats: 0};
+         rendering: "static", allow_from: [], credentials: {}, service_url: "", max_open_chats: 5};
        channelInvite = {channel: "telegram", code: "K7P2QX9M"};`);
   const telegram = run('renderChannelSettings("telegram")');
   assert.doesNotMatch(telegram, /id="channelServiceUrl"/);
+  assert.doesNotMatch(telegram, /id="memoryEnabled"/);
+  assert.match(telegram, /id="channelMaxOpen"[^>]*value="5"/);
   assert.match(telegram, /id="channelRendering"/);
   assert.match(telegram, /<code>\/start K7P2QX9M<\/code>/);
+});
+
+test("every channel requires a positive Max concurrent chats limit", () => {
+  const run = editor();
+  for (const channel of run("Object.keys(CHANNELS)")) {
+    run(`channelInfo("${channel}").settings = {allow_from: [], max_open_chats: 100};`);
+    const html = run(`renderChannelSettings("${channel}")`);
+    assert.match(html, /Max concurrent chats/);
+    assert.match(html, /id="channelMaxOpen"[^>]*min="1" max="1000" required[^>]*value="100"/);
+    assert.doesNotMatch(html, /no limit|unlimited/i);
+  }
 });
 
 test("the chat server channel's settings are sent to root by the names root takes", async () => {
@@ -224,17 +360,17 @@ test("the chat server channel's settings are sent to root by the names root take
        globalThis.render = () => {};
        session.conn = { request: async (method, params) => { sent.push([method, params]); return {}; } };
        channelInfo("chat_server").settings = {token_present: true, running: false, admission: "invited",
-         rendering: "static", allow_from: [], credentials: {}, service_url: "", max_open_chats: 10};
+         rendering: "static", allow_from: [], credentials: {}, service_url: "", max_open_chats: 100};
        wireChannelSettings("chat_server");
        document.getElementById("channelServiceUrl").value = "https://shop.example/chat/api";`);
   await run(`document.getElementById("channelServiceUrl").onchange()`);
-  await run(`document.getElementById("channelMaxOpen").onchange({target: {value: " 4 "}})`);
-  await run(`document.getElementById("channelMaxOpen").onchange({target: {value: ""}})`);
+  const change = run(`document.getElementById("channelMaxOpen").onchange`);
+  await change({target: {reportValidity: () => false, valueAsNumber: 0}});
+  await change({target: {reportValidity: () => true, valueAsNumber: 4}});
 
   assert.equal(run("JSON.stringify(sent)"), JSON.stringify([
     ["set_channel_service_url", {channel: "chat_server", service_url: "https://shop.example/chat/api"}],
     ["set_channel_max_open_chats", {channel: "chat_server", max_open_chats: 4}],
-    ["set_channel_max_open_chats", {channel: "chat_server", max_open_chats: 0}],
   ]));
 });
 

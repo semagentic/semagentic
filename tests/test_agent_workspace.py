@@ -37,8 +37,8 @@ import pytest  # noqa: E402
 from semagentic.graph.layout import (  # noqa: E402
     node_file,
     prompt_file,
-    read_memory,
-    write_memory,
+    read_history,
+    write_history,
 )
 from semagentic.runtime.errors import EigenError  # noqa: E402
 from semagentic.runtime.server import SessionStatus  # noqa: E402
@@ -439,19 +439,19 @@ def test_a_run_clears_the_mailboxes_and_keeps_the_working_area():
 
     workspace = node_workspace("researcher")
     (workspace / "inbox" / "input" / "0001-stale.json").write_text("{}", encoding="utf-8")
-    (workspace / "state").mkdir(exist_ok=True)
-    (workspace / "state" / "kept.txt").write_text("remembered", encoding="utf-8")
+    (workspace / "scratch").mkdir(exist_ok=True)
+    (workspace / "scratch" / "kept.txt").write_text("remembered", encoding="utf-8")
     (workspace / "notes.md").write_text("also kept", encoding="utf-8")
 
     _serve(CapturingBackend(), [_start(node="researcher")])
 
     assert not (workspace / "inbox" / "input" / "0001-stale.json").exists()
-    assert (workspace / "state" / "kept.txt").read_text(encoding="utf-8") == "remembered"
+    assert (workspace / "scratch" / "kept.txt").read_text(encoding="utf-8") == "remembered"
     assert (workspace / "notes.md").read_text(encoding="utf-8") == "also kept"
 
 
 def test_a_conversation_survives_a_turn_and_ends_when_it_is_ended():
-    """The memory that makes a task able to do anything across more than one turn.
+    """The history that makes a task able to do anything across more than one turn.
 
     A session's runtime does not outlive it, so a task keeps nothing there. This
     is what carries a conversation from one session to the next, and it lasts
@@ -461,16 +461,16 @@ def test_a_conversation_survives_a_turn_and_ends_when_it_is_ended():
     _serve(CapturingBackend(), [_start(node="researcher")])
     workspace = node_workspace("researcher")
 
-    write_memory(workspace, [{"role": "user", "content": [{"type": "text", "text": "earlier"}]}])
+    write_history(workspace, [{"role": "user", "content": [{"type": "text", "text": "earlier"}]}])
 
     # Preparing a workspace for the next turn empties the mailboxes and leaves
     # the conversation where it is.
     _serve(CapturingBackend(), [_start(node="researcher")])
-    assert [m["content"][0]["text"] for m in read_memory(workspace)] == ["earlier"]
+    assert [m["content"][0]["text"] for m in read_history(workspace)] == ["earlier"]
 
     # Ending the session is what forgets it.
     _serve(CapturingBackend(), [_start(node="researcher"), {"rid": 2, "method": "end_session", "params": {}}])
-    assert read_memory(workspace) == []
+    assert read_history(workspace) == []
 
 
 # -- and what the user is told ---------------------------------------------

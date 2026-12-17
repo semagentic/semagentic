@@ -441,6 +441,11 @@ class Connection {
       return;
     }
 
+    if (msg.type === "channel_state") {
+      if (this.onChannelState) this.onChannelState(msg);
+      return;
+    }
+
     if (msg.type === "schedules") {
       if (this.onSchedules) this.onSchedules(msg);
       return;
@@ -488,7 +493,7 @@ class Connection {
 
 const el = (id) => document.getElementById(id);
 
-/** One entry in Conversations: one conversation, running, frozen or ended.
+/** One entry in History: one conversation, running, frozen or ended.
  *
  * Root keeps the list, whichever channel a job came in on, and this page is a
  * mirror of it: `updateJob` applies each change root sends, and `restoreJobs`
@@ -606,6 +611,11 @@ function updateJob(frame) {
       typeof endCallFor === "function") endCallFor(frame.job_id);
   if (statusChanged) showServerState();
   const ev = frame.event;
+  if (job.channel && (ev?.type === "pass_complete" || (statusChanged && frame.status === "ended")) &&
+      (job.channel === MEMORY_CHANNEL ||
+       (job.channel === SCHEDULE_CHANNEL && job.conversationLabel === COMPACTION_SCHEDULE))) {
+    refreshVisitorMemory();
+  }
   if (ev) {
     // A local job is labelled by the message that started it; later messages
     // are turns within it, not a new subject. A channel job is labelled by its
@@ -874,6 +884,7 @@ async function enterApp() {
   session.schedules = [];
   conn.onJob = updateJob;
   conn.onSchedules = updateSchedules;
+  conn.onChannelState = updateChannelState;
   conn.onCallAudio = playCallAudio;
   forgetChannelSettings();
   forgetMcpServers();
@@ -939,6 +950,7 @@ async function enterApp() {
     session.project = caughtUp.project || "";
     applySystemSettings(caughtUp.system_settings);
     restoreJobs(await conn.request("list_jobs", {}));
+    refreshVisitorMemory();
     refreshSchedules();
     // Not waited for: the sidebar marks a server waiting for review once the
     // list is in, and nothing else here depends on it.
@@ -1745,7 +1757,7 @@ function renderTestSeed(task, content) {
   content.innerHTML =
     '<div class="test-card"><div class="test-card-hdr">' + icon("flask") +
     " Send this task a message</div>" +
-    '<textarea class="test-input" id="testSeed" rows="1" placeholder="Message for ' +
+    '<textarea class="test-input" id="testSeed" aria-label="Test message" rows="1" placeholder="Message for ' +
     esc(task.node) + '…" spellcheck="false"></textarea>' +
     '<button class="chat-btn" id="sendTestSeed">' + icon("arrow-up") +
     " Send this message</button></div>";
@@ -2544,6 +2556,12 @@ function refreshWorkflowErrors() {
  */
 function showGraphProblems(problems, saved) {
   graphProblems = Array.isArray(problems) ? problems.slice() : [];
+  // The new check covers missing memory instructions. Keep startup errors it cannot check, like a missing channel address.
+  const run = editorFailures.get("run");
+  if (run) {
+    run.items = run.items.filter((problem) => problem?.code !== "memory_instructions_missing");
+    if (!run.items.length) editorFailures.delete("run");
+  }
   saveState(saved ? "ok" : "", saved || "");
   refreshWorkflowErrors();
 }
@@ -2552,7 +2570,7 @@ function openWorkflowErrors() {
   selectPanel("problems");
 }
 
-/** Validate the saved workflow after loading it. */
+/** Validate the saved workflow after loading it or changing settings or files outside the graph. */
 async function checkGraphProblems(conn) {
   try {
     const checked = await conn.request("check_graph", {});
@@ -2682,7 +2700,7 @@ function renderChat(task, content) {
       : "") +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
     (chats ? '<div class="chat-input-wrap">' +
-    '<textarea class="chat-input" id="chatInput" rows="1" placeholder="' +
+    '<textarea class="chat-input" id="chatInput" aria-label="Message" rows="1" placeholder="' +
     (needsCall ? "Press Call to talk to this task" : "Message the agent…") + '" ' +
     'spellcheck="false"' + (needsCall ? " disabled" : "") + "></textarea>" +
     '<button class="chat-send" id="chatSend" title="Send"' + (needsCall ? " disabled" : "") + ">" + icon("arrow-up") + "</button>" +
@@ -2942,9 +2960,9 @@ function workflowPromptInputs() {
   return prompt ? { [open[0].endpoint]: prompt } : {};
 }
 
-/** Conversations: every conversation root knows of, and Begin chat.
+/** History: every conversation root knows of, and Begin chat.
  *
- * Start server opens this panel. Running chats come first. Suspended and
+ * Running chats come first. Suspended and
  * ended chats follow, most recently active first. A suspended chat resumes
  * on the next message. An ended chat opens read-only.
  */
@@ -3004,10 +3022,15 @@ function paintJobApproval(job) {
  * goes by its latest sender.
  */
 function jobName(job) {
-  return job.conversationLabel || job.senderLabel || "chat";
+  const name = job.conversationLabel || job.senderLabel || "chat";
+  // Saved scheduled runs can still carry the legacy reserved name.
+  if (job.channel === SCHEDULE_CHANNEL && (name === COMPACTION_SCHEDULE || name === ":dream")) {
+    return "Memory compaction";
+  }
+  return name;
 }
 
-/** What a job's row in Conversations is labelled with.
+/** What a job's row in History is labelled with.
  *
  * A channel job's is its name and its latest message. Who sent the message is
  * said where the conversation is not named after them, which is where more
@@ -3037,12 +3060,13 @@ function jobIcon(job) {
   return jobHadCall(job) ? "microphone" : "message-chatbot";
 }
 
-/** When a saved job was last active, as its row says it; nothing for a running one. */
+/** Show the local date and time of the last activity on every saved History row. */
 function jobWhen(job) {
-  return isSavedJob(job) && lastActive(job) ? " · " + whenText(lastActive(job)) : "";
+  const seconds = lastActive(job);
+  return isSavedJob(job) && seconds ? " · " + new Date(seconds * 1000).toLocaleString() : "";
 }
 
-/** Bring one job's row in Conversations up to date.
+/** Bring one job's row in History up to date.
  *
  * In place, icon, label and status, when the row is already in the group it belongs
  * to — running, or saved. A job new to the list, or one that moved between the
@@ -3060,7 +3084,7 @@ function refreshJobRow(job) {
   paintStatus(row.querySelector(".job-status"), jobStatus(job), jobWhen(job));
 }
 
-/** A saved job's time: the time of day if it was today, the date and time if not. */
+/** Schedule and compaction status lines abbreviate today's timestamps to the time of day. */
 function whenText(seconds) {
   const date = new Date(seconds * 1000);
   return date.toDateString() === new Date().toDateString() ? date.toLocaleTimeString() : date.toLocaleString();
@@ -3071,11 +3095,11 @@ function renderJobQueue(panel) {
   const live = session.jobs.filter((job) => !isSavedJob(job));
   const saved = session.jobs.filter(isSavedJob).sort((a, b) => lastActive(b) - lastActive(a));
   const rows = [...live, ...saved].map((job) => (
-    '<div class="sb-item job-row" data-job-id="' + esc(job.jobId) + '" data-saved="' + isSavedJob(job) + '">' +
+    '<button class="sb-item job-row" type="button" data-job-id="' + esc(job.jobId) + '" data-saved="' + isSavedJob(job) + '">' +
     icon(jobIcon(job)) +
     '<span class="label">' + esc(jobLabel(job)) + "</span>" +
     jobStatusHtml(jobStatus(job), jobWhen(job)) +
-    "</div>"
+    "</button>"
   ));
   const empty = rows.length
     ? ""
@@ -3085,14 +3109,16 @@ function renderJobQueue(panel) {
           takesCalls ? "No calls yet." :
             "No chats yet.") + '</div>';
 
-  panel.innerHTML =
-    '<div class="dt-hdr"><span class="dt-title">Conversations</span>' +
-    '<span class="dt-hdr-end">' +
+  const actions =
+    (workflow.input === MEMORY_CHANNEL && session.serverActive && channelInfo(MEMORY_CHANNEL).settings?.builtin ?
+      '<button class="btn success" id="chatOpen">' + icon("message-circle") + ' Open chat</button>' : "") +
     (workflow.input === LOCAL_INPUT && session.serverActive ?
       (takesCalls
         ? '<button class="btn success" id="beginCall" title="Start a new call">' + icon("phone") + " Call</button>"
         : '<button class="btn success" id="beginChat" title="Start a new conversation">' +
-          icon("plus") + " Begin chat</button>") : "") + '</span></div>' +
+          icon("plus") + " Begin chat</button>") : "");
+  panel.innerHTML =
+    panelHeader("history", "History", actions) +
     '<div class="dt-body">' +
     (session.callFailure ? '<div class="panel-card run-problem">' + esc(session.callFailure) + "</div>" : "") +
     '<div class="sb-list">' + rows.join("") + empty + "</div></div>";
@@ -3103,6 +3129,11 @@ function renderJobQueue(panel) {
       view.jobId = row.dataset.jobId;
       render();
     };
+  }
+  if (workflow.input === MEMORY_CHANNEL && session.serverActive) {
+    ensureChannelSettings(MEMORY_CHANNEL);
+    const open = el("chatOpen");
+    if (open) open.onclick = openVisitorChat;
   }
   const callBtn = el("beginCall");
   if (callBtn) callBtn.onclick = () => beginCall();
@@ -3130,7 +3161,7 @@ function renderWorkflowRun(panel, jobId) {
   const needsCall = showPromptBox && !callOpen && promptReachesVoiceTask();
   const promptInput = showPromptBox
     ? '<div class="chat-input-wrap">' +
-      '<textarea class="chat-input" id="chatInput" rows="1" placeholder="' +
+      '<textarea class="chat-input" id="chatInput" aria-label="Message" rows="1" placeholder="' +
       (needsCall ? "Press Call to talk to this task" : "Type a message…") + '" spellcheck="false"' +
       (needsCall ? " disabled" : "") + '></textarea>' +
       '<button class="chat-send" id="chatSend" title="Send message"' + (needsCall ? " disabled" : "") + '>' +
@@ -3159,12 +3190,12 @@ function renderWorkflowRun(panel, jobId) {
     : '<span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span>';
 
   const header =
-    '<div class="dt-hdr"><button class="icon-btn history-back" id="jobsBack" title="Back to conversations">' +
+    '<div class="dt-hdr"><button class="icon-btn history-back" id="jobsBack" title="Back to History" aria-label="Back to History">' +
     icon("arrow-left") + '</button>' + jobHeading +
     '<span class="dt-hdr-end">' + cleanBtn +
     (run ? '<button class="icon-btn" id="copyRun" type="button" ' +
       'title="Copy text to clipboard">' + icon("clipboard-text") + "</button>" : "") + "</span></div>";
-  // The same status, in the same words, as this job's row in Conversations.
+  // The same status, in the same words, as this job's row in History.
   const footer =
     '<div class="chat-foot">' + jobStatusHtml(jobStatus(job), "", "jobState") +
     // A channel's chat has no end of its own, so this is where one is ended:
@@ -3304,7 +3335,6 @@ async function startServer() {
     session.serverActive = true;
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
     await refreshSchedules();
-    view.panel = "jobs";
     setEditorFailure("run");
     showServerState();
   } catch (e) {
@@ -4334,7 +4364,7 @@ function sourceCard(task, source, number, models) {
     "</div>" +
     // The model and its key, a group of their own, asked for only when vector search is chosen.
     '<div class="source-model" id="srcModel' + number + '"' + (chosen ? "" : " hidden") + ">" +
-    '<span class="source-model-label">Embedding model</span>' +
+    '<label class="source-model-label" for="srcEmbedding' + number + '">' + icon("database") + ' Embedding model</label>' +
     '<button class="prop-input prop-picker" type="button" id="srcEmbedding' + number + '" aria-label="Embedding model for ' +
     esc(source.name) + '" title="' + esc(shown) + '"' + busy + ">" + esc(embeddingLabel(models, shown)) + "</button>" +
     '<button class="btn" type="button" id="srcSecrets' + number + '"' + busy + ">Manage secrets</button>" +
@@ -4402,10 +4432,15 @@ function sourceBrowser(sources) {
         '<summary class="code-tree-item folder">' + icon("folder") + fileTreeName(source.name) + '</summary>' +
         '<div class="code-tree-branch">' + fileTree(source.file_paths || [], selected?.source === source.name ? selected.path : "") +
         '</div></details>'
-    ).join("") + "</div>" + fileTreeDivider("src") + '<div class="code-editor"><div class="code-filename document-filename">' +
-    '<span id="srcDocumentPath"></span>' +
-    '<button class="icon-btn" type="button" id="srcMarkdown" aria-label="Markdown preview" aria-pressed="false" hidden>' +
-    icon("markdown") + '</button></div><div class="document-body" id="srcDocumentBody" tabindex="0" aria-labelledby="srcDocumentPath"></div></div></div>';
+    ).join("") + "</div>" + fileTreeDivider("src") + '<div class="code-editor">' + documentPane("src") + "</div></div>";
+}
+
+/** Documents and visitor memory share the Markdown toggle and the scrollable file view. */
+function documentPane(prefix, actions = "") {
+  return '<div class="code-filename document-filename"><span id="' + prefix + 'DocumentPath"></span>' +
+    '<button class="icon-btn" type="button" id="' + prefix + 'Markdown" aria-label="Markdown preview" aria-pressed="false" hidden>' +
+    icon("markdown") + "</button>" + actions + "</div>" +
+    '<div class="document-body" id="' + prefix + 'DocumentBody" tabindex="0" aria-labelledby="' + prefix + 'DocumentPath"></div>';
 }
 
 function paintSourceDocument() {
@@ -4419,15 +4454,19 @@ function paintSourceDocument() {
     if (active) button.setAttribute("aria-current", "true");
     else button.removeAttribute("aria-current");
   }
-  const body = el("srcDocumentBody");
-  const toggle = el("srcMarkdown");
+  paintDocument("src", selected ? selected.source + "/" + selected.path : "Preview", selected);
+}
+
+function paintDocument(prefix, path, selected) {
+  const body = el(prefix + "DocumentBody");
+  const toggle = el(prefix + "Markdown");
   const ready = Boolean(selected && selected.text !== null && !selected.error);
-  const preview = ready && selected.preview;
-  toggle.hidden = !ready || !/\.(md|markdown)$/i.test(selected.path);
+  const preview = Boolean(ready && selected.preview);
+  toggle.hidden = !ready || !/\.(md|markdown)$/i.test(path);
   toggle.classList.toggle("on", preview);
   toggle.setAttribute("aria-pressed", String(preview));
   toggle.title = preview ? "Show raw text" : "Show Markdown preview";
-  el("srcDocumentPath").textContent = selected ? selected.source + "/" + selected.path : "Preview";
+  el(prefix + "DocumentPath").textContent = path;
   body.className = "document-body" + (preview ? " msg markdown" : ready ? " document-raw" : "");
   if (preview) body.replaceChildren(renderMarkdown(selected.text));
   else body.textContent = selected ? selected.error || (ready ? selected.text : "Loading document…") : "No documents to preview.";
@@ -4609,6 +4648,7 @@ function scheduleStatus(name) {
 function updateSchedules(listing) {
   session.schedules = (listing && listing.schedules) || [];
   paintScheduleStatus();   // in workflow.js
+  paintCompactionStatus();      // in workflow.js
 }
 
 async function refreshSchedules() {
@@ -4665,6 +4705,9 @@ async function resumeSchedule(name) {
 window.addEventListener("resize", () => {
   const prompt = el("promptInput");
   if (prompt) resizePrompt(prompt);
+  document.querySelectorAll(".auto-textarea:not(#promptInput)").forEach((field) => {
+    if (field.getClientRects().length) resizeFieldTextarea(field);
+  });
 });
 
 window.addEventListener("pagehide", () => {

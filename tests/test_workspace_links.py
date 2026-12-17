@@ -29,8 +29,8 @@ from semagentic.graph.layout import (  # noqa: E402
     node_file,
     outbox_dir,
     prepare_workspace,
+    scratch_dir,
     spec_dir,
-    state_dir,
 )
 from semagentic.graph.mailbox import Mailbox  # noqa: E402
 from semagentic.graph.spec import NodeSpec  # noqa: E402
@@ -187,14 +187,14 @@ def test_a_delivery_into_a_linked_port_does_not_land_outside(setup):
 
 
 def test_the_node_keeps_whatever_it_put_at_state(setup):
-    """state/ is the node's, so a link there is the node's business and not touched."""
+    """scratch/ is the node's, so a link there is the node's business and not touched."""
     workspace, _, outside, _ = setup
-    state_dir(workspace).rmdir()
-    _link(state_dir(workspace), outside)
+    scratch_dir(workspace).rmdir()
+    _link(scratch_dir(workspace), outside)
 
     prepare_workspace(workspace, _spec("researcher"))
 
-    assert state_dir(workspace).is_symlink()
+    assert scratch_dir(workspace).is_symlink()
 
 
 # -- the module itself ------------------------------------------------------

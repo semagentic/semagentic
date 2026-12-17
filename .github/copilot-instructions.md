@@ -2,6 +2,8 @@
 
 Before making any changes, read [docs/design/semagentic-architecture.md](docs/design/semagentic-architecture.md) to understand the project structure, design goals, and boundaries.
 
+Before changing the UI, read and follow the [UI style guide](../docs/ui/style-guide.md). Use the existing components for the screen you are editing and update the guide when a shared pattern changes.
+
 Work in small, focused steps and prefer the smallest change that fixes the issue or satisfies the request. Keep edits consistent with the existing style, avoid unrelated refactors, and do not change public behavior unless the user asks for it.
 
 When investigating a problem, focus on identifying and fixing the root cause. Avoid short-term patches or hacks that only mask symptoms.

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from semagentic.graph.layout import read_memory
+from semagentic.graph.layout import read_history
 from semagentic.graph.spec import Edge, GraphSpec, NodeSpec, VoiceSpec
 from semagentic.graph.workflow_settings import WorkflowSettings
 from semagentic.runtime import live as live_mod
@@ -122,7 +122,7 @@ class Rig:
         runtime = SimpleNamespace(
             spec=_spec(**(voice or {})),
             cfg=SimpleNamespace(working_dir=str(tmp_path), published_dirs={}, publish_dir=""),
-            node=SimpleNamespace(agent=self.agent, memory=lambda: [m.to_wire() for m in self.agent.history]),
+            node=SimpleNamespace(agent=self.agent, history=lambda: [m.to_wire() for m in self.agent.history]),
         )
         self.call = LiveCall(1, runtime, self.stdin, self._send, self._open)
         self.outcome = None
@@ -269,7 +269,7 @@ def test_a_turn_is_remembered_and_shown_when_it_completes(tmp_path):
     said = [rig.event("call_said"), rig.event("call_said")]
     assert [(s["role"], s["text"]) for s in said] == [("user", "what time is it"), ("model", "It is noon.")]
     rig.event("call_turn_done")
-    remembered = read_memory(tmp_path)
+    remembered = read_history(tmp_path)
     assert [m["role"] for m in remembered] == ["user", "assistant"]
     rig.end()
 
@@ -699,7 +699,7 @@ def test_what_is_said_last_is_remembered_at_the_hang_up(tmp_path):
     rig.first().say(serverContent={"inputTranscription": {"text": "goodbye"}})
     assert _until(lambda: rig.call._speech == "goodbye")
     rig.end()
-    assert read_memory(tmp_path)[-1]["role"] == "user"
+    assert read_history(tmp_path)[-1]["role"] == "user"
 
 
 def test_gemini_schema_keeps_what_it_accepts():
@@ -733,7 +733,7 @@ class ToyLive(LiveProvider):
     output_rate = 8000
 
     def opening(self, system, tools, history):
-        return [{"hello": [tool.name for tool in tools], "brief": system, "memory": len(history)}]
+        return [{"hello": [tool.name for tool in tools], "brief": system, "history": len(history)}]
 
     def audio(self, data):
         return {"mic": data}
@@ -781,7 +781,7 @@ def test_a_call_works_the_same_on_a_voice_model_with_another_protocol(tmp_path, 
     assert model.next("answer") == "c1"
     rig.end()
     assert rig.error is None
-    assert read_memory(tmp_path)
+    assert read_history(tmp_path)
 
 
 def test_the_verb_refuses_a_node_without_voice():

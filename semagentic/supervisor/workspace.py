@@ -54,10 +54,12 @@ from ..graph.spec import (
 from ..graph.workflow_config import read_workflow, write_workflow
 from ..graph.workflow_settings import WorkflowSettings
 from ..index.store import index_path, index_root
+from ..relay.spec import CHAT_SERVER
 from ..runtime.errors import EigenError, GraphError
 from ..home import INSTANCE_FILE, project_root
-from .memory import semagentic_home
+from .channel_store import read_channel_config
 from .models import seed_known_models
+from .settings import semagentic_home
 
 # The running server's lock in the state folder. Named here rather than in
 # :mod:`semagentic.root.project`, which imports this module.
@@ -330,7 +332,7 @@ def check_graph(graph_path: Optional[str] = None) -> dict:
     """
     graph = read_graph(graph_path)
     described = graph.describe()
-    missing = source_problems(graph)
+    missing = source_problems(graph) + memory_problems(graph)
     described["problems"] = list(described["problems"]) + missing
     described["problem_details"] = problem_details(described["problems"])
     return described
@@ -372,6 +374,25 @@ def source_problems(graph: GraphSpec) -> List[Problem]:
     return found
 
 
+def memory_problems(graph: GraphSpec) -> List[Problem]:
+    """The interactive task needs instructions when the project's Chat server has memory enabled."""
+    if graph.settings.input != CHAT_SERVER:
+        return []
+    spec = read_channel_config(CHAT_SERVER)
+    if spec is None or not spec.memory.enabled:
+        return []
+    return [
+        Problem(
+            "memory_instructions_missing",
+            f"task '{name}': memory is on, so the task needs memory instructions. "
+            "Enter them on the task's Memory tab",
+            task=name,
+        )
+        for name, node in sorted(graph.nodes.items())
+        if node.can_interact and not node.memory_instructions.strip()
+    ]
+
+
 def open_graph(graph_path: Optional[str] = None) -> dict:
     """Read the whole authored graph back, in the shape :func:`save_graph` takes.
 
@@ -410,7 +431,7 @@ def save_graph(params: dict, graph_path: Optional[str] = None, *, code_locked: b
     path = graph_paths(graph_path)
     names = sorted(graph.nodes)
     sources = _make_source_dirs(names)
-    problems = graph.problems() + source_problems(graph)
+    problems = graph.problems() + source_problems(graph) + memory_problems(graph)
     return {
         "path": str(write_workflow(graph, path)),
         "nodes": names,

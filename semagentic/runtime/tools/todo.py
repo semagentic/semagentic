@@ -1,8 +1,8 @@
 """TodoWrite tool.
 
 The agent's private scratchpad. It writes a markdown checklist to
-``state/todos.md`` in the node's workspace — ``state/`` being where a node keeps
-what it wants to survive its next run, which is exactly what a checklist is for.
+``scratch/todos.md`` in the node's workspace. ``scratch/`` is kept from one run to
+the next within a conversation, so the checklist is still there on the next run.
 Items carry a status: ``pending`` / ``in_progress`` / ``completed``.
 
 It writes a path of its own rather than one the model chose, so there is nothing
@@ -11,7 +11,7 @@ inside the workspace by construction."""
 
 from __future__ import annotations
 
-from ...graph.layout import state_dir
+from ...graph.layout import scratch_dir
 from ..errors import ToolError
 from ..workspace_path import WorkspacePath
 from . import Tool
@@ -61,7 +61,7 @@ class TodoWriteTool(Tool):
             lines.append(f"- {mark} {item.get('content', '')}")
         text = "\n".join(lines) + "\n"
 
-        directory = state_dir(WorkspacePath.root)
+        directory = scratch_dir(WorkspacePath.root)
         try:
             directory.mkdir(parents=True, exist_ok=True)
             (directory / "todos.md").write_text(text, encoding="utf-8")

@@ -135,11 +135,11 @@
       "justMyCode": true
     },
     {
-      "name": "Chat: serve with demo page",
+      "name": "Chat server: serve with demo page",
       "type": "debugpy",
       "request": "launch",
       "python": "${command:python.interpreterPath}",
-      "module": "chat",
+      "module": "chat_serv",
       "args": [
         "serve",
         "--database",
@@ -159,11 +159,11 @@
       "justMyCode": true
     },
     {
-      "name": "Chat: make-token (replaces existing token)",
+      "name": "Chat server: make-token (replaces existing token)",
       "type": "debugpy",
       "request": "launch",
       "python": "${command:python.interpreterPath}",
-      "module": "chat",
+      "module": "chat_serv",
       "args": [
         "make-token",
         "--database",

@@ -119,7 +119,7 @@ function callFailureText(error) {
     : errorText(error);
 }
 
-/** Back to Conversations, saying why. A chat that never held anything leaves nothing behind. */
+/** Back to History, saying why. A chat that never held anything leaves nothing behind. */
 function callDidNotStart(job, error) {
   session.callFailure = callFailureText(error);
   if (!job.run && !job.seq) session.jobs = session.jobs.filter((existing) => existing !== job);

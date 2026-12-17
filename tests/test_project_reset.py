@@ -26,13 +26,13 @@ import pytest  # noqa: E402
 
 from semagentic.home import INSTANCE_FILE, project_root, semagentic_home  # noqa: E402
 from semagentic.runtime.errors import GraphError  # noqa: E402
-from semagentic.supervisor.memory import (  # noqa: E402
+from semagentic.supervisor.models import recent_models, remember_model  # noqa: E402
+from semagentic.supervisor.settings import (  # noqa: E402
     SystemSettings,
     apply_system_settings,
     config_path,
     system_settings,
 )
-from semagentic.supervisor.models import recent_models, remember_model  # noqa: E402
 from semagentic.root.server import Root  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     node_source_dir,

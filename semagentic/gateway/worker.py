@@ -34,6 +34,7 @@ import threading
 import urllib.error
 import urllib.request
 from contextvars import ContextVar
+from dataclasses import replace
 from typing import IO, Callable, Dict, List, Optional
 
 from ..logger import force_stream_output, log_fatal, log_message
@@ -63,10 +64,11 @@ from ..secrets import (
 )
 from . import default as gateway_default
 from . import doc_search
+from . import memory as user_memory
 from .bind import resolve_bind_host
 from .egress_opener import egress_as, urlopen as egress_urlopen
 from .live import LIVE_OPEN, serve_live
-from ..graph.spec import DOCUMENT_SEARCH_TOOL
+from ..graph.spec import DOCUMENT_SEARCH_TOOL, COMPACTION_TOOLS
 from ..index.embed import embed_texts
 from ..mcp.tools import SessionGrant
 from .request_preparer import GatewayRequest
@@ -81,7 +83,8 @@ _AGENT = "agent"
 # What the socket will answer to. Everything else — registering a session,
 # ending one, stopping this process — is the supervisor's, and reaches this
 # process only over the pipe it owns.
-_TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream", "mcp_review", "mcp_app", "embed", LIVE_OPEN}
+_TOOL_METHODS = {"describe", "invoke", "proxy_http", "proxy_http_stream", "mcp_review", "mcp_app", "embed",
+                 "memory_context", LIVE_OPEN}
 
 # How long one embedding request may take.
 _EMBED_TIMEOUT_SECONDS = 120.0
@@ -406,6 +409,9 @@ class _Sessions:
         self._tags: Dict[str, Optional[str]] = {}
         # What each session may call.
         self._grants: Dict[str, SessionGrant] = {}
+        # A conversation can register another session from a binding made
+        # before the editor changed the project's memory embedding model.
+        self._memory_embedding: Optional[str] = None
         # The interactive-app results each session's tool calls produced, by
         # app id, until the supervisor takes them over the pipe. The sandbox is
         # given only the id, so the copy root shows is this process's and not
@@ -431,10 +437,23 @@ class _Sessions:
         # no session behind it.
         grant = SessionGrant.from_wire(tools)
         with self._lock:
+            if grant.memory is not None and self._memory_embedding is not None:
+                grant.memory = replace(grant.memory, embedding=self._memory_embedding)
             self._tokens[session_id] = token
             self._grants[session_id] = grant
             self._proxies[session_id] = proxy if isinstance(proxy, str) else ""
             self._tags[session_id] = log_tag if isinstance(log_tag, str) or log_tag is None else ""
+
+    def set_memory_embedding(self, embedding: str) -> None:
+        """Apply root's setting to searches in open chats and subsequent registrations."""
+        if not isinstance(embedding, str):
+            raise GatewaySessionError("the memory embedding model must be a name",
+                                      code="gateway.worker.memory_embedding")
+        with self._lock:
+            self._memory_embedding = embedding
+            for grant in self._grants.values():
+                if grant.memory is not None:
+                    grant.memory = replace(grant.memory, embedding=embedding)
 
     def end(self, session_id) -> None:
         with self._lock:
@@ -622,13 +641,22 @@ def _serve_tool_frame(
         tools = _describe(registry) + grant.describe()
         if searches:
             tools.append(doc_search.describe(grant.indexes))
+        if grant.memory is not None:
+            tools.extend(user_memory.describe(grant.memory))
         _emit({"rid": rid, "ok": True, "tools": tools}, _AGENT, writer)
         return
 
-    if method in ("mcp_review", "mcp_app", "embed"):
+    if method in ("mcp_review", "mcp_app", "embed", "memory_context"):
         try:
             if method == "embed":
                 result = _embed(grant, req.get("texts"))
+            elif method == "memory_context":
+                # The part of the system prompt the memory tools come with,
+                # read once when the session starts.
+                if grant.memory is None:
+                    raise GatewaySessionError("this session has no memory grant",
+                                              code="gateway.worker.no_memory_grant")
+                result = user_memory.session_context(grant)
             elif method == "mcp_review":
                 result = grant.review_tools(_read_custom_secret)
             else:
@@ -686,13 +714,17 @@ def _serve_tool_frame(
 
     tool = registry.get(tool_name)
     search = tool_name == DOCUMENT_SEARCH_TOOL and searches
-    if tool is None and tool_name not in grant.tools and not search:
+    # ``permits`` passed it, so the grant holds memory and this tool.
+    remembers = tool_name in COMPACTION_TOOLS
+    if tool is None and tool_name not in grant.tools and not search and not remembers:
         _emit({"rid": rid, "ok": False, "error": f"unknown tool: {tool_name}", "code": "gateway.worker.unknown_tool"}, _AGENT, writer)
         return
 
     try:
         if search:
             content = doc_search.search(grant.indexes, input_dict, _post_json)
+        elif remembers:
+            content = user_memory.invoke(grant, tool_name, input_dict, _post_json)
         elif tool is not None:
             content = tool.call_multimodal(input_dict)
         else:
@@ -950,6 +982,14 @@ def main() -> int:
                     req.get("tools"),
                 )
                 _emit({"rid": rid, "ok": True, "result": "registered"}, _SUPERVISOR)
+            except EigenError as e:
+                _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _SUPERVISOR)
+            continue
+
+        if method == "set_memory_embedding":
+            try:
+                sessions.set_memory_embedding(req.get("embedding"))
+                _emit({"rid": rid, "ok": True, "result": "updated"}, _SUPERVISOR)
             except EigenError as e:
                 _emit({"rid": rid, "ok": False, "error": str(e), "code": error_code(e)}, _SUPERVISOR)
             continue

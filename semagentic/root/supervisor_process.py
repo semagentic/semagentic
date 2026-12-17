@@ -112,7 +112,7 @@ class SupervisorProcess:
             "params": {"approval_id": approval_id, "approved": approved},
         })
 
-    def close(self, *, forget_memory: bool = True, rid: Optional[int] = None) -> None:
+    def close(self, *, forget_history: bool = True, rid: Optional[int] = None) -> None:
         """Ask the child to stop, and wait for it to finish its teardown.
 
         The child's teardown asks root to end its gateway grant and release its
@@ -122,14 +122,14 @@ class SupervisorProcess:
         has not exited by :data:`_STOP_TIMEOUT` is terminated, and whatever its
         teardown had not reached is left for the proxy's own shutdown.
 
-        ``forget_memory`` false keeps each node's memory in the execution root, for a
+        ``forget_history`` false keeps each node's history in the execution root, for a
         frozen conversation that a later child will carry on. ``rid`` is the
         request that stopped it; a child stopped because it went idle has none.
         """
         proc = self._proc
         if proc is None:
             return
-        self._enqueue({"type": "stop", "rid": rid, "forget": forget_memory})
+        self._enqueue({"type": "stop", "rid": rid, "forget": forget_history})
         try:
             proc.wait(timeout=_STOP_TIMEOUT)
         except subprocess.TimeoutExpired:

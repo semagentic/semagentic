@@ -1,13 +1,13 @@
 "use strict";
 
-// The chat service's chat page: how it shows the workflow's text on a store's site.
+// The chat server's chat page: how it shows the workflow's text on a store's site.
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const SOURCE = path.join(__dirname, "../chat/static/semagentic-chat.js");
+const SOURCE = path.join(__dirname, "../chat_serv/static/semagentic-chat.js");
 const { renderMarkdown, safeLink, later, imagePath } = require(SOURCE);
 
 /** A document that records the elements made with it, and has no way to parse HTML. */
@@ -88,7 +88,7 @@ test("message ids are compared as digits, past what a number holds exactly", () 
   assert.equal(later("1", null), true);
 });
 
-test("an image reply is loaded from the chat service by its message id, and by nothing else", () => {
+test("an image reply is loaded from the chat server by its message id, and by nothing else", () => {
   assert.equal(imagePath("/chat/api", "47"), "/chat/api/visitor/images/47");
   for (const id of ["../47", "47?x=1", "", "https://evil.example/x.png", 47.5]) {
     assert.equal(imagePath("/chat/api", id), null, String(id));

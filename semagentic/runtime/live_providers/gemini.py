@@ -25,7 +25,7 @@ from . import (
     TurnComplete,
 )
 
-# How much of the node's memory a call starts with. The context is 128k tokens, and
+# How much of the node's history a call starts with. The context is 128k tokens, and
 # this leaves most of it for the call.
 _SEED_CHARS = 200_000
 

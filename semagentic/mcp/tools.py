@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
+from ..graph.spec import COMPACTION_TOOLS
+from ..memory.grant import MemoryGrant
 from ..runtime.errors import EigenError, GatewaySessionError, ToolError
 from ..runtime.types import ToolResultContent
 from .client import McpClient, result_content
@@ -98,6 +100,7 @@ class SessionGrant:
         review: Optional[McpServerSpec] = None,
         indexes: Optional[Dict[str, str]] = None,
         embedding: str = "",
+        memory: Optional[MemoryGrant] = None,
     ):
         # ``None`` is no list at all, which is every tool. An empty set is none.
         self.allowed = allowed
@@ -113,6 +116,13 @@ class SessionGrant:
         self.indexes: Dict[str, str] = dict(indexes or {})
         # The embedding model this session exists to ask for a build, when it is that kind.
         self.embedding = embedding
+        # The one user's memory this session reads and writes, when root bound
+        # it to that user. Only root's registration over the control pipe sets it.
+        self.memory = memory
+        # The profile this session last saw in its prompt or through an update.
+        self.profile_revision = ""
+        # The compaction task pages through these ids even when its own edits change the sort order.
+        self.memory_fact_ids: Optional[List[str]] = None
         self._clients: Dict[str, McpClient] = {}
         self._refused: Dict[str, str] = {}
         # One call at a time for the whole grant: a client matches a reply to
@@ -150,6 +160,8 @@ class SessionGrant:
         if not isinstance(embedding, str):
             raise GatewaySessionError("register_session: 'embedding' must be a model name", code="mcp.tools.register_session_embedding")
         grant.embedding = embedding
+        if data.get("memory") is not None:
+            grant.memory = MemoryGrant.from_wire(data["memory"])
         return grant
 
     def _add_server(self, entry: Any) -> None:
@@ -173,7 +185,12 @@ class SessionGrant:
                 )
 
     def permits(self, name: str) -> bool:
-        """Whether the node's tool list lets it call ``name``."""
+        """Whether the node's tool list lets it call ``name``.
+
+        A memory tool is not in any tool list: the memory grant alone decides it.
+        """
+        if name in COMPACTION_TOOLS:
+            return self.memory is not None and name in self.memory.tools()
         if self.allowed is not None and name not in self.allowed:
             return False
         return self.disallowed is None or name not in self.disallowed

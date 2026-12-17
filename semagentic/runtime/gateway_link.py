@@ -40,10 +40,11 @@ from .types import ToolResultContent
 class GatewayLink(ABC):
     """How the runtime reaches the tool gateway.
 
-    Exactly four capabilities, because the runtime needs exactly four things
+    Exactly five capabilities, because the runtime needs exactly five things
     from the gateway: the catalog to show the model, a way to invoke one
-    credentialed tool, and a way to make an outbound HTTP request without
-    holding the key that authorizes it — whole, or as it arrives.
+    credentialed tool, a way to make an outbound HTTP request without
+    holding the key that authorizes it — whole, or as it arrives — and the
+    part of the system prompt the memory tools come with.
 
     The last two are one request in two shapes. A provider streaming a turn
     wants the second: it has something to do with each line, and waiting for the
@@ -69,6 +70,15 @@ class GatewayLink(ABC):
     @abstractmethod
     def invoke(self, rid: int, tool_name: str, input_dict: dict) -> ToolResultContent:
         """Run one credentialed tool, in the gateway's process."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def memory_context(self, rid: int) -> str:
+        """The ``# User memory`` part of the system prompt, for a session the gateway gives memory tools.
+
+        The gateway reads the user's profile for it. The memory folder is
+        never in the sandbox, so this is the one way its profile gets here.
+        """
         raise NotImplementedError
 
     @abstractmethod

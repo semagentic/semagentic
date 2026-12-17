@@ -28,7 +28,7 @@ from semagentic.graph.layout import (  # noqa: E402
     read_node_spec,
     read_prompt,
     read_workflow_settings,
-    state_dir,
+    scratch_dir,
 )
 from semagentic.graph.mailbox import Mailbox  # noqa: E402
 from semagentic.graph.spec import NodeSpec  # noqa: E402
@@ -58,7 +58,7 @@ def test_a_prepared_workspace_holds_what_the_node_is_and_where_its_work_goes(tmp
     assert read_node_spec(workspace).name == "researcher"
     assert inbox_dir(workspace, "brief").is_dir()
     assert outbox_dir(workspace, "draft").is_dir()
-    assert state_dir(workspace).is_dir()
+    assert scratch_dir(workspace).is_dir()
 
 
 def test_a_prepared_workspace_holds_its_workflow_settings(tmp_path):
@@ -88,14 +88,14 @@ def test_preparing_again_clears_the_mailboxes_and_keeps_the_rest(tmp_path):
     workspace, mailbox = _node(tmp_path, "researcher", inputs=["brief"], outputs=["draft"])
     mailbox.deliver(Envelope.new("run", "brief", 1, text="old"), "brief")
     mailbox.emit("draft", "last run's answer")
-    (state_dir(workspace) / "memo.txt").write_text("remembered", encoding="utf-8")
+    (scratch_dir(workspace) / "memo.txt").write_text("remembered", encoding="utf-8")
     (workspace / "scratch.md").write_text("also mine", encoding="utf-8")
 
     prepare_workspace(workspace, _spec("researcher", inputs=["brief"], outputs=["draft"]))
 
     assert mailbox.inbox("brief") == []
     assert mailbox.outbox("draft") == []
-    assert (state_dir(workspace) / "memo.txt").read_text(encoding="utf-8") == "remembered"
+    assert (scratch_dir(workspace) / "memo.txt").read_text(encoding="utf-8") == "remembered"
     assert (workspace / "scratch.md").read_text(encoding="utf-8") == "also mine"
 
 

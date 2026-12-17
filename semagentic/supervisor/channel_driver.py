@@ -9,9 +9,9 @@ from typing import Mapping, Optional
 
 from ..relay.message import InboundMessage, OutboundMessage
 from ..relay.spec import ADMIT_ANYONE, CHAT_SERVER, ChannelSpec, channel_key
-from ..runtime.errors import EigenError, error_code
+from ..runtime.errors import EigenError, MemoryIdentityError, MemoryStoreError, error_code
 from .channel_store import forget_chat, read_channel_config, record_chat, redeem_invite
-from .memory import system_settings
+from .settings import system_settings
 from .workspace import read_graph
 
 _LOG = logging.getLogger(__name__)
@@ -126,7 +126,15 @@ class ChannelDriver:
             record_chat(message.channel, message.conversation, message.conversation_label)
         except EigenError:
             pass
-        self.conversations.submit(message, inputs[0])
+        try:
+            self.conversations.submit(message, inputs[0])
+        except MemoryIdentityError:
+            # The chat server starts a new chat when the page's sign-in
+            # changes, so this is a chat server that did not.
+            self._refuse(message, "This chat started with another sign-in. Reload the page to start a new chat.")
+        except MemoryStoreError as error:
+            _LOG.error("Could not find the user of a chat [%s]: %s", error_code(error), error)
+            self._refuse(message, "The server could not accept this message.")
 
     def _end_chat(self, message: InboundMessage) -> None:
         # A visitor can stop their own chat even if they can no longer send to it.
@@ -150,8 +158,6 @@ class ChannelDriver:
         A message to a conversation already open never is, so nobody is cut
         off mid-conversation.
         """
-        if not spec.max_open_chats:
-            return False
         if self.conversations.chat_open(message.channel, message.conversation):
             return False
         return self.conversations.open_chats(message.channel) >= spec.max_open_chats

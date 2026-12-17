@@ -64,7 +64,7 @@ def default_input() -> Path:
     """
     from semagentic.logger import process_log_path
     from semagentic.root.project import open_project
-    from semagentic.supervisor.memory import load_system_settings
+    from semagentic.supervisor.settings import load_system_settings
 
     open_project(Path.cwd())
     load_system_settings()

@@ -12,6 +12,7 @@ function page({ refuse = false } = {}) {
     window: { addEventListener() {} },
     document: { getElementById: () => null },
     LOCAL_INPUT: "local",
+    MEMORY_CHANNEL: "chat_server",
     console,
     workflow: { tasks: [], recentModels: [], input: "local", permissions: "auto" },
     view: { panel: "run", jobId: "job-1" },
@@ -42,6 +43,7 @@ function page({ refuse = false } = {}) {
 
 function conversations(p, voice) {
   p.run(`
+    globalThis.panelHeader = (icon, title, actions) => title + actions;
     globalThis.CHANNELS = {};
     promptReachesVoiceTask = () => ${voice};
     esc = (text) => text;
@@ -87,13 +89,38 @@ test("a workflow approval card sends the request identifier and the decision for
   assert.equal(p.run("approvalHost.children.length"), 0);
 });
 
-test("Conversations offers Call on a workflow whose way in is a voice task, and Begin chat otherwise", () => {
+test("History offers Call on a workflow whose way in is a voice task, and Begin chat otherwise", () => {
   const onVoice = conversations(page(), true);
   assert.match(onVoice, /id="beginCall"/);
   assert.doesNotMatch(onVoice, /id="beginChat"/);
   const typed = conversations(page(), false);
   assert.match(typed, /id="beginChat"/);
   assert.doesNotMatch(typed, /id="beginCall"/);
+});
+
+test("History shows the local date and time for both today's and earlier saved chats", () => {
+  const p = page();
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  p.run(`
+    restoreJobs({ jobs: [
+      { job_id: "today", status: "ended", last_active: ${today.getTime() / 1000}, events: [], seq: 1 },
+      { job_id: "earlier", status: "frozen", last_active: ${yesterday.getTime() / 1000}, events: [], seq: 1 },
+    ] });
+  `);
+  assert.equal(p.run('jobWhen(jobById("today"))'), " · " + today.toLocaleString());
+  assert.equal(p.run('jobWhen(jobById("earlier"))'), " · " + yesterday.toLocaleString());
+});
+
+test("a built-in visitor chat opens separately from the editor chat and voice controls", () => {
+  const p = page();
+  p.run('workflow.input = "chat_server"; channelInfo = () => ({settings: {builtin: true}}); ensureChannelSettings = () => {};');
+  const html = conversations(p, false);
+  assert.match(html, /id="chatOpen"/);
+  assert.doesNotMatch(html, /id="beginChat"|id="beginCall"/);
+  p.run("channelInfo = () => ({settings: {builtin: false}});");
+  assert.doesNotMatch(conversations(p, false), /id="chatOpen"/);
 });
 
 function focusAfterDrawing(p, { voice = false, status = null, channel = null } = {}) {
@@ -182,7 +209,7 @@ test("a row already on screen changes its icon when a call is asked for", () => 
   assert.equal(p.run("drawn.href"), "#i-microphone");
 });
 
-test("Conversations shows why a call did not start", () => {
+test("History shows why a call did not start", () => {
   const p = page();
   assert.doesNotMatch(conversations(p, true), /run-problem/);
   p.run(`session.callFailure = "no microphone"`);
@@ -266,6 +293,7 @@ for (const enabled of [true, false]) {
       session.serverActive = true;
       session.conn.request = async () => ({started: true});
       globalThis.paintScheduleStatus = () => {};
+      globalThis.paintCompactionStatus = () => {};
     `);
 
     await p.run(`runScheduleNow("daily")`);
@@ -283,6 +311,7 @@ test("starting waits for autosave and flushes the current graph and Code draft",
     globalThis.pendingTaskRenames = new Set();
     const task = {node: "task-1", authored: true, agent: {code: null}};
     workflow.tasks = [task];
+    Object.assign(view, {panel: "task", taskId: task.node, tab: "code"});
     workflow.loaded = true;
     taskByNode = () => task;
     renameTask = async () => {};
@@ -325,6 +354,9 @@ test("starting waits for autosave and flushes the current graph and Code draft",
   assert.equal(p.run("codeChanged(task, draft)"), false);
   assert.equal(p.run("session.serverActive"), true);
   assert.equal(p.run("session.serverTransition"), false);
+  assert.equal(p.run("view.panel"), "task");
+  assert.equal(p.run("view.taskId"), "task-1");
+  assert.equal(p.run("view.tab"), "code");
 
   await p.run(`
     draft.bundle.files["tools.py"] = "def predict(): return 'unwanted'";

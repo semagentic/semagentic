@@ -28,6 +28,12 @@ class FakeConversations:
     def __init__(self):
         self.submitted = []
 
+    def chat_open(self, channel: str, conversation: str) -> bool:
+        return any(msg.channel == channel and msg.conversation == conversation for msg, _ in self.submitted)
+
+    def open_chats(self, channel: str) -> int:
+        return len({msg.conversation for msg, _ in self.submitted if msg.channel == channel})
+
     def submit(self, message: InboundMessage, endpoint: str) -> None:
         self.submitted.append((message, endpoint))
 

@@ -29,7 +29,7 @@ from typing import Callable, Iterator, List, Optional
 
 from ..config import AgentConfig, validate_permissions
 from ..graph.envelope import Envelope
-from ..graph.layout import clear_memory, empty_inbox, empty_outbox, outbox_dir
+from ..graph.layout import delete_history, empty_inbox, empty_outbox, outbox_dir
 from ..graph.mailbox import Mailbox
 from ..graph.spec import COMM_IN, NodeKind, NodeSpec
 from ..graph.workflow_settings import WorkflowSettings
@@ -183,7 +183,7 @@ class Session:
         self._workflow_defaults = graph.defaults if graph else {}
         self._testing = test
         if test:
-            clear_memory(node_workspace(spec.name))
+            delete_history(node_workspace(spec.name))
         self._start_session(spec, rid, approver, settings)
 
     def forget(self) -> None:
@@ -202,7 +202,7 @@ class Session:
         if self.node_name and self.node_name not in names:
             names.append(self.node_name)
         for name in names:
-            clear_memory(node_workspace(name))
+            delete_history(node_workspace(name))
 
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]:
         """One turn of the node this session is on, given what the user typed.

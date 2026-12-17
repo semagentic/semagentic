@@ -8,8 +8,8 @@ here would pull the supervisor into the sandbox image behind it.
 Two operations are added here, both of them the supervisor's: loading the file
 at the entry point, and applying what a client saved without a restart.
 
-There is nothing here to *remember*. Which node runs is the user's graph to say,
-per run, so the file holds settings and only settings.
+The file holds settings and nothing else. Which node runs is the user's graph to
+say, per run.
 """
 
 from __future__ import annotations

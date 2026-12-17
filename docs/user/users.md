@@ -8,6 +8,7 @@ design and planned features, see
 - [Requirements](#requirements)
 - [Install](#install)
 - [Running](#running)
+  - [Docker containers](#docker-containers)
   - [The server, and the address it prints](#the-server-and-the-address-it-prints)
   - [Running with nobody at the editor](#running-with-nobody-at-the-editor)
 - [The workflow editor](#the-workflow-editor)
@@ -16,7 +17,7 @@ design and planned features, see
   - [The graph](#the-graph)
   - [Actions allowed](#actions-allowed)
   - [Choosing a model](#choosing-a-model)
-  - [Conversations](#conversations)
+  - [History](#history)
   - [The project file](#the-project-file)
 - [Models and providers](#models-and-providers)
   - [Thinking](#thinking)
@@ -38,12 +39,25 @@ design and planned features, see
   - [What is sent to the voice model's provider](#what-is-sent-to-the-voice-models-provider)
 - [Channels](#channels)
   - [Admission and invites](#admission-and-invites)
-  - [Chat server](#chat-server)
-    - [Putting the chat on your website](#putting-the-chat-on-your-website)
   - [Telegram](#telegram)
   - [Discord](#discord)
   - [Slack](#slack)
   - [Relay destinations](#relay-destinations)
+- [Chat server](#chat-server)
+  - [Built-in hosting](#built-in-hosting)
+  - [Sharing a visitor page](#sharing-a-visitor-page)
+  - [Visitor sign-in](#visitor-sign-in)
+  - [External hosting](#external-hosting)
+  - [Putting the chat on your website](#putting-the-chat-on-your-website)
+- [Memory](#memory)
+  - [Turning memory on](#turning-memory-on)
+  - [The Memory tab](#the-memory-tab)
+  - [Memory tools](#memory-tools)
+  - [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in)
+  - [Memory settings and users](#memory-settings-and-users)
+  - [Managing visitors](#managing-visitors)
+  - [Compaction](#compaction)
+  - [Where memory is kept](#where-memory-is-kept)
 - [Secrets](#secrets)
   - [API keys](#api-keys)
   - [Where secrets are stored](#where-secrets-are-stored)
@@ -81,7 +95,7 @@ design and planned features, see
 | Requirement | Supported setup |
 | --- | --- |
 | Python | 3.10 or newer. The install steps below get one for you. |
-| Container runtime | A Docker-compatible runtime for the agent and managed egress proxy containers. On Windows, make Docker available inside WSL 2. See [Windows](#windows). |
+| Container runtime | A Docker-compatible runtime for agent tasks, the managed egress proxy and the built-in chat server. On Windows, make Docker available inside WSL 2. See [Windows](#windows). |
 | Operating system | macOS on Apple silicon, Linux on arm64 or x86-64, or Windows through WSL 2. |
 | Model | An Anthropic, OpenAI, Gemini, Fireworks or Mistral API key, [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM that supports the Responses API. |
 
@@ -165,7 +179,7 @@ browser. If the server is on another machine, forward the port first; see
 **7. Add an API key.** For a hosted model, paste the provider's key in
 **Manage secrets**, press **OK**, and choose a passphrase. The dialog opens
 on the project's first visit if your shared credential store is empty.
-You can also open it from **System > Settings > Danger Zone**. The browser
+You can also open it from **System > Settings > Danger zone**. The browser
 asks for the passphrase again after you restart `semagentic serve`. See
 [The keychain passphrase](#the-keychain-passphrase-linux).
 
@@ -286,7 +300,7 @@ browser.
 **7. Add an API key.** For a hosted model, paste the provider's key in
 **Manage secrets** and press **OK**. The dialog opens on the project's first
 visit if your shared credential store is empty. You can also open it from
-**System > Settings > Danger Zone**. Semagentic uses your macOS Keychain.
+**System > Settings > Danger zone**. Semagentic uses your macOS Keychain.
 If macOS asks for permission to use it, enter your Mac login password and
 choose **Always Allow**.
 
@@ -391,6 +405,36 @@ between connections.
 There is no terminal chat client, REPL, `/model` command, or `!` shell escape.
 Use the browser editor and its task tests.
 
+### Docker containers
+
+Semagentic uses two Docker images for three container roles. The number of
+running containers depends on your channel and which tasks have run.
+
+| Container | Image | When it runs |
+| --- | --- | --- |
+| Managed egress proxy | Proxy | One per project by default, from the start of `semagentic serve` until it exits. |
+| Built-in chat server | Runtime | One per project while a workflow runs on **Chat server** with **Built-in** hosting. All visitors share it. |
+| Agent runtime | Runtime | One per task in each active conversation, starting on that task's first turn. It stays up while waiting for a reply and stops when the conversation ends or is suspended. |
+
+For a single-task workflow with the managed proxy and [built-in hosting](#built-in-hosting),
+you'll see **two** containers before the first message, **three** with one
+active conversation and **twelve** with ten. This assumes each conversation
+has used the task and no other runs are active. Task tests, scheduled runs
+and memory processing can also start agent containers.
+
+**Stop server** stops the built-in chat server and suspends the workflow's
+conversations. The managed proxy stays up while `semagentic serve` is running.
+Closing a browser tab leaves the server running. Sharing the visitor page adds
+no container. The editor's **Chat** channel and **External** chat hosting
+both skip the built-in chat server.
+
+To list running Semagentic containers across projects, use `docker ps` with
+the project label.
+
+```bash
+docker ps --filter label=semagentic.instance
+```
+
 ### The server, and the address it prints
 
 `serve` prints the address to open in your browser:
@@ -471,7 +515,8 @@ and signs users in, can forward the editor to it. The page it serves has that
 front end's origin, so name it with `--allow-origin https://app.example.com`.
 The origin is matched on scheme, host and port. The token is still required.
 The front end must forward requests at the root path `/`, and pass WebSocket
-upgrades through.
+upgrades through. For the [built-in chat preview](#built-in-hosting), preserve
+the browser's `Host` and `Origin` headers on `/chat/` requests.
 
 **The status file.** `--status-file` writes a JSON file at startup and rewrites
 it every 5 seconds. It is removed when `serve` exits. It holds no secret,
@@ -507,6 +552,7 @@ workflow starts its task numbering at **Task 1**.
 | **Graph** | View the workflow's tasks and how messages travel between them. See [The graph](#the-graph). |
 | **Documents** | Upload and preview Markdown and plain-text documents under **Files**. Build [search indexes](#searching-documents) under **Index**. |
 | **Code** | Upload and edit Python for [task-specific tools](#tasks-with-functional-code). |
+| **Memory** | Instructions and limits for what the task remembers, plus the [compaction schedule](#compaction). Manage individual profiles under **System > Visitors**. |
 | **Schedule** | A task's background schedule and status. |
 | **Test** | Run this task alone. |
 
@@ -522,7 +568,7 @@ tools and connections it needs.
 | **Model** | Choose the model that runs this task. For a locally served model, enter its name and server address under **Local model…**. See [Choosing a model](#choosing-a-model). |
 | **Thinking** | Turn thinking off where supported. A new task uses the model's default. See [Thinking](#thinking). |
 | **Thinking level** | Choose a level for models that offer named levels. The menu is grayed out while thinking is off or when the model has no levels. |
-| **Interactive** | Choose **Yes** for the task that receives user messages and replies on the channel. |
+| **Interaction** | Choose **No — agent does not chat** for a background task or **Yes — agent chats with users** for the task that replies on the channel. With **Chat server**, choose **Yes — agent chats and remembers users** to enable [memory](#memory) for signed-in visitors. |
 | **System prompt** | Give the task its instructions, including what to do with incoming messages and what to send back. |
 | **Depends on** | Choose which tasks send messages to this one. See [The graph](#the-graph). |
 | **Actions allowed** and **MCP tools** | Grant the built-in actions and external tools this task needs. See [Actions allowed](#actions-allowed) and [MCP servers](#mcp-servers). |
@@ -549,7 +595,8 @@ its starting height. Use the scrollbar to read or edit longer prompts.
 
 A **channel** is how people send messages to the workflow and receive its
 replies. Choose one under **Workflow > Settings > Channel**. Use **Chat** to
-talk to the workflow in the browser editor. For Telegram, Discord, or Slack
+talk to the workflow in the browser editor or **Chat server** for a separate
+[visitor page](#chat-server). For Telegram, Discord, or Slack
 setup, see [Channels](#channels).
 
 Before starting, review who can use the workflow and what its tasks can
@@ -557,8 +604,9 @@ access. See [Permissions and the workspace](#permissions-and-the-workspace).
 
 Press **Start server** to start the channel server that runs the workflow.
 The server handles conversations on the selected channel and runs scheduled
-tasks when they are due. With **Chat** selected, open **Conversations** and
-click **Begin chat**, or click **Call** for a voice workflow. For Telegram,
+tasks when they are due. With **Chat** selected, open **System > History** and
+click **Begin chat**, or click **Call** for a voice workflow. With built-in
+**Chat server** hosting, click **Open chat**. For Telegram,
 Discord, or Slack, send a message to the configured bot or app.
 
 ### The graph
@@ -629,7 +677,8 @@ The editor also grants `Emit` for sending outputs, `DocumentSearch` for a task
 with an [index](#searching-documents), and `CodeTool` when a task has
 [registered Python tools](#tasks-with-functional-code).
 `Emit` and `CodeTool__<tool>` run in the sandbox. `DocumentSearch` runs in the
-gateway.
+gateway. When memory is enabled, the interactive task also shows the
+[memory tools](#memory-tools). The editor leaves them out of the saved list.
 
 The editor saves these grants in `config.allowed_tools`. In hand-authored YAML,
 an unset list offers all available tools except `PublishFiles`, and `[]` starts
@@ -713,21 +762,25 @@ The sidebar's **Errors** row lists workflow validation failures and follows
 your edits. **Start server** reports workflow problems that block startup.
 A save may retain a draft that cannot run.
 
-### Conversations
+### History
 
-**Conversations** is the editor's list of browser chats, chats from external
-channels, and scheduled runs. You can open it from **Workflow > Conversations**
-as soon as the editor is open. A successful **Start server** takes you there
-automatically. Saved transcripts are available while the server is stopped.
+**System > History** lists browser chats, chats from external channels,
+and scheduled runs. **Start server** keeps your current page and task tab
+open. You can open History at any time, including while the server is
+stopped, to read saved transcripts.
 
 When the server is running and **Chat** is the selected channel, click **Begin
 chat** and type a prompt. Press Enter to send or Shift+Enter to add a line break.
 If the workflow opens with a voice task, use **Call**. See [Voice calls](#voice-calls).
+For the built-in **Chat server**, click **Open chat** to start or continue a
+visitor conversation in a separate tab. The editor shows the transcript.
 On an external channel, start or continue the chat in that service and open its
 read-only transcript in the editor.
 
 Running conversations appear first. Suspended and ended chats follow in order
-of most recent activity. A browser chat is labeled with its first prompt. An
+of most recent activity. Each saved row shows the date and time of that
+activity in your browser's time zone, including for chats from today.
+A browser chat is labeled with its first prompt. An
 external chat shows the person or channel name and the latest message. A
 scheduled run shows its schedule name. Click any row to open its transcript.
 Use **Show only the conversation** to read the messages, or **Show the full
@@ -857,13 +910,17 @@ mcp_servers:
 
 The export contains the workflow, the currently selected external channel's
 `admission` and `rendering`, and configured MCP servers' URLs and optional
-`secret`, `header`, or `query`. For **Chat server** it also holds `service_url`,
-the chat service's address. A channel's `max_open_chats` is written only when
-it is not the channel's default. The **Chat** channel exports no channel
+`secret`, `header`, or `query`. For **Chat server** it records `builtin: true`
+for built-in hosting or `service_url` for external hosting. It includes
+`memory`, the [memory settings](#memory-settings-and-users),
+when they differ from the defaults. A channel's `max_open_chats` is written only
+when it differs from 100. An older file with a value of `0` loads with the
+default of 100. The **Chat** channel exports no channel
 settings. Omitted channel rendering defaults to `static`.
 
 Allowed senders, invites, system settings, model lists, MCP approvals,
-search indexes, and conversation state stay in the original project.
+search indexes, conversation state, and every visitor's memory stay in the
+original project.
 Credentials stay in the shared OS user's store. If you import under a
 different OS account or on another machine, use **Manage secrets** to provide
 the required credentials. Review the MCP servers in the imported project.
@@ -1397,11 +1454,11 @@ on the next save. **Tool registration** returns when you upload Python code agai
 ## Voice calls
 
 A task on a [voice model](#voice-models) is a voice task: a person talks to it out
-loud through the editor's **Chat** channel. It keeps its prompt, memory and
-connections to other tasks. The other tasks in the workflow work as they always do and do not know
+loud through the editor's **Chat** channel. It keeps its prompt, conversation
+history and connections to other tasks. The other tasks in the workflow work as they always do and do not know
 a call is happening.
 
-![Agent tab with a microphone beside gpt-live-1 and Interactive set to Yes](images/voice_models.jpg)
+![Agent tab with a microphone beside gpt-live-1 and Interaction set to Yes](images/voice_models.jpg)
 
 To set one up:
 
@@ -1409,14 +1466,15 @@ To set one up:
    model's key under **Manage secrets**.
 2. On the task's **Agent** tab, choose a voice model under **Model** and write
    a **System prompt**. Voice models have a microphone beside their name.
-   **Interactive** turns to **Yes** and stays grayed out until you choose
+   **Interaction** changes to **Yes** and stays grayed out until you choose
    another model.
-3. Press **Start server**, then **Call**, which takes the place of **Begin chat**.
+3. Press **Start server**, open **System > History**, then press **Call**.
+   For voice workflows, **Call** takes the place of **Begin chat**.
    Allow the browser to use your microphone. The chat page opens and shows what
    each of you says.
 
 Press **Hang up** to end the call and the conversation. The page goes back to
-Conversations, where the ended chat keeps its transcript. Press **Call** there to start a
+**History**, where the ended chat keeps its transcript. Press **Call** there to start a
 new one. In `workflow.yaml`, choose a voice model in the task's `config.model`.
 Use the optional `voice` block to choose its voice and add speaking instructions.
 
@@ -1519,14 +1577,14 @@ turn. So:
 
 - The chat's message box is disabled until you press **Call**.
 - If a call ended without you hanging up, a message that reaches the task before you call
-  again waits and goes into that call. Calls in one chat share one memory. What the model
-  remembers of a call is the transcript, not the audio.
+  again waits and goes into that call. Calls in one chat share one conversation history.
+  What the model keeps of a call is the transcript, not the audio.
 - The workflow's channel has to be **Chat**, and the task cannot have a schedule.
 
 ### What is sent to the voice model's provider
 
-During a call, your audio, the task's prompt, its memory and the results of its
-tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
+During a call, your audio, the task's prompt, its conversation history and the
+results of its tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
 tools' descriptions and their results also go to the `gpt-6-luna` model at OpenAI.
 
 Check your provider's data-use terms before putting private information in
@@ -1539,7 +1597,8 @@ Audio is not written to the logs or to the conversation's record.
 
 Set up a chat service under **Workflow > Channels** and store its credentials
 with **Manage secrets**. Select the service under **Workflow > Settings > Channel**,
-then press **Start server**. A channel option is unavailable until its required
+then press **Start server**. The built-in [chat server](#chat-server) needs no credentials.
+Other channels are unavailable until their required
 tokens are stored. **Configure** next to the channel selector opens the selected
 service's settings. When **Chat** is selected, it opens the Channels list.
 **Chat** works through the editor.
@@ -1561,10 +1620,12 @@ workflow. Changes affect subsequent messages without a restart.
 
 An admitted message can start containers and make requests using your model
 and tool credentials. The **Max conversations** setting limits saved chats.
-**Open chats at once** limits how many of the channel's conversations run at
-the same time. Someone who would open one more is told to try again later;
-nobody already chatting is cut off. A conversation stops counting once it goes
-idle. `0` is no limit. Chat server starts at 10, the other channels at 0.
+**Max concurrent chats** limits how many conversations can run at the same
+time on a channel. Each channel defaults to **100**. Enter a whole number
+from 1 to 1,000 to change it. When the channel reaches its limit, anyone
+opening another chat is asked to try again later. Existing chats continue
+and stop counting once they go idle.
+
 Choose **Anyone who can message it** when the service's membership and access
 controls match who you want using the workflow.
 For Discord, turning **Public Bot** off restricts who may add the bot to a
@@ -1580,232 +1641,6 @@ Invites can be created before starting the server.
 
 On Discord, redeem by direct message. On Slack, put a space before
 `/start CODE`, since Slack intercepts leading `/` as a slash command.
-
-### Chat server
-
-The **Chat server** channel puts the workflow on your own website, as a chat
-bubble your visitors type into. Your website runs a chat server, and the
-relay asks it for new messages. Nothing connects to the install, so it can run
-anywhere.
-
-![Chat server channel settings](images/chat_server.jpg)
-
-1. Set up the chat server on your website, as
-   [Putting the chat on your website](#putting-the-chat-on-your-website)
-   describes. It prints the service token and the service address.
-2. Store the token as `CHAT_SERVER_TOKEN` with **Manage secrets**.
-3. Under **Workflow > Channels > Chat server**, enter the **Service address**:
-   the chat server's API address, such as
-   `https://shop.example/chat/api`. The chat server prints it, and shows
-   it on its demo page, when it is started with `--public-url`. It must be
-   HTTPS on port 443, with no user name, query or fragment. It cannot be this
-   machine's own address, such as `localhost`: the relay reaches the chat
-   server through the egress proxy, as it reaches Discord or Slack. To test
-   with a chat server on this machine, give it a public HTTPS address with a
-   tunnel.
-4. Select **Chat server** as the workflow's channel and start the server.
-
-- Each visitor gets a chat of their own. **×** hides the panel; **End chat**
-  clears it and ends the conversation on Semagentic. The next message starts
-  a fresh conversation without needing another invite. On larger screens,
-  drag the corner grip or focus it and use the arrow keys to resize the panel.
-- Any visitor can chat until you choose **Invited users only**. Then a
-  visitor types `/invite CODE` into the bubble, or opens any page of your
-  site with `?chat_invite=CODE` added to its address.
-- Replies are sent as text and images. The bubble shows simple Markdown
-  formatting, and each image under the text. A map tool's image is sent like
-  any other; interactive maps are not shown, so the channel's rendering is
-  always static.
-- An image is PNG, JPEG, WebP or GIF, up to 10 MiB. The website's web server
-  must let requests of about 14 MiB through to the chat server; the chat
-  server's README says how.
-- Messages and end requests sent while the server is stopped wait in the chat
-  server. They arrive when the server starts. The first start begins from the
-  chat server's latest message, so earlier chats are not handed to the
-  workflow.
-- The service address and the token name cannot change while the server
-  runs. A new address or token name starts afresh from the chat server's
-  latest message.
-- Long replies split at 16,000 characters.
-
-#### Putting the chat on your website
-
-To let multiple users such as your customers to individually chat with the workflow, 
-a chat server is set up and maintained, perhaps on a customer's business app or website. 
-
-The examples use `shop.example` as the website's address. Use your own
-address in its place.
-
-**How it fits together**
-
-```
-visitor's browser ──► https://shop.example          your pages, with the chat button
-                      https://shop.example/chat/ ──► chat server, on the same server
-                                                         ▲
-                                  Semagentic install ────┘ collects messages, sends replies
-```
-
-The chat server is a small program that comes with Semagentic. It runs on
-the same server as the website and keeps the chats. The website hands it
-every address that starts with `https://shop.example/chat/`. The Semagentic
-install connects to that same address to collect visitors' messages and to
-send the workflow's replies.
-
-**Before you start**
-
-- You need a server you can install programs on, with Python 3.10 or later.
-- The website must already be served over HTTPS, here by nginx. Another web
-  server works the same way; the chat server's
-  [README](../../chat/README.md) has the details.
-- A site on a site builder such as Shopify or Wix cannot run programs, so this
-  does not work there.
-
-**1. Copy the chat server code to your server**
-
-Copy the `chat` folder from the Semagentic repository to `/srv/chat` on the
-server.
-
-**2. Start it once, and save the token and the address**
-
-```
-cd /srv
-python3 -m chat serve --database /srv/chats.sqlite3 --port 8080 \
-    --public-url https://shop.example --trust-forwarded-for
-```
-
-| Part | What it is |
-| --- | --- |
-| `--database /srv/chats.sqlite3` | The file the chats are kept in. It is made on the first start. |
-| `--port 8080` | Where the chat server listens. Only the server itself can reach it there; visitors reach it through the website. |
-| `--public-url https://shop.example` | The website's address, so it can tell you its own full address. |
-| `--trust-forwarded-for` | Count visitors by their own address, which nginx passes along in step 4. Its limit of 30 new chats an hour from one address needs it. |
-
-The first start prints two lines to save:
-
-```
-service token: k3J9fQ…
-Enter https://shop.example/chat/api as the service address in Workflow > Channels > Chat server.
-```
-
-The token is shown only this once. Copy it somewhere safe. Then press
-**Ctrl+C** to stop the chat server.
-
-To make a new token later, such as when the old one is lost, run
-`make-token` in `/srv`:
-
-```
-python3 -m chat make-token --database /srv/chats.sqlite3
-```
-
-It prints the new token once. The old token stops working at once, and the
-chat server does not need a restart. Send the new token to the Semagentic
-owner, who stores it as `CHAT_SERVER_TOKEN`.
-
-**3. Keep it running**
-
-So that it keeps running after you log out and after the server restarts,
-make it a system service. Save this as
-`/etc/systemd/system/semagentic-chat.service`:
-
-```
-[Unit]
-Description=Semagentic chat server
-After=network.target
-
-[Service]
-WorkingDirectory=/srv
-ExecStart=/usr/bin/python3 -m chat serve --database /srv/chats.sqlite3 --port 8080 --public-url https://shop.example --trust-forwarded-for
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Then start it:
-
-```
-sudo systemctl enable --now semagentic-chat
-```
-
-**4. Send the website's `/chat/` addresses to the chat server**
-
-nginx answers every address of the website. Tell it to hand the ones that
-start with `/chat/` to the chat server. In nginx's configuration for the
-website, inside its `server { … }` block, add:
-
-```
-location /chat/ {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_set_header X-Forwarded-For $remote_addr;
-    proxy_read_timeout 40s;
-    proxy_buffering off;
-    client_max_body_size 16m;
-}
-```
-
-| Line | Why it is there |
-| --- | --- |
-| `proxy_pass http://127.0.0.1:8080;` | Hands the request to the chat server from step 2. |
-| `proxy_set_header X-Forwarded-For $remote_addr;` | Tells the chat server which visitor it is. |
-| `proxy_read_timeout 40s;` | Waits up to 40 seconds for the chat server to answer. The chat server may wait up to 25 seconds for a new message before it answers, so this must be longer. |
-| `proxy_buffering off;` | Sends each answer on as soon as it is ready. |
-| `client_max_body_size 16m;` | Lets the workflow's images through. nginx refuses anything over 1 MB until told otherwise. |
-
-Reload nginx:
-
-```
-sudo nginx -s reload
-```
-
-To check, open `https://shop.example/chat/semagentic-chat.js` in a browser. It
-should show a page of JavaScript. An error page means nginx is not handing
-`/chat/` to the chat server.
-
-**5. Add the chat button to your pages**
-
-Add this line to the website's page template, just before `</body>`:
-
-```html
-<script src="/chat/semagentic-chat.js" data-api="/chat/api" defer></script>
-```
-
-Open any page of the website. A round chat button is in the bottom-right
-corner. To change it, add any of these to the line:
-
-| Attribute | What it changes | Example |
-| --- | --- | --- |
-| `data-title` | The title at the top of the chat | `data-title="Ask us"` |
-| `data-greeting` | A first line shown in the chat | `data-greeting="Hi! How can we help?"` |
-| `data-color` | The button's colour | `data-color="#1a7f37"` |
-| `data-side` | `left` puts the button on the left | `data-side="left"` |
-
-**6. Send the token and the address to the Semagentic owner**
-
-Send the two lines you saved in step 2 to whoever runs the Semagentic
-install. They enter them as in the steps at the top of
-[Chat server](#chat-server). Once their server is running, a message typed
-into the chat button gets an answer.
-
-**Trying it on your own computer first**
-
-The chat server can run on your own computer, with a demo page, before it
-goes on the website. The install can only reach it at a public HTTPS address,
-so the demo gets a temporary one from Cloudflare, which needs no account. The
-README's "Try it on your own machine" has the steps.
-
-**Looking after it**
-
-- Keep the chat server running. When Semagentic publishes a newer `chat`
-  folder, copy it over the old one and restart the service. It keeps working
-  with any install of the same major version, such as any two 0.x versions.
-- The chats are your customers' messages, in `/srv/chats.sqlite3`. Decide
-  who may read the file. Messages are deleted 30 days after they are sent;
-  add `--retention-days` to the command to change that.
-- Keep the token secret. If it leaks, make a new one: in `/srv`, run
-  `python3 -m chat make-token --database /srv/chats.sqlite3`. The old one
-  stops working, and the Semagentic owner needs the new one.
-- Where the law asks for it, tell visitors they are talking to an automated
-  assistant. `data-greeting` is one place to say so.
 
 ### Telegram
 
@@ -1892,7 +1727,614 @@ these hosts to agent shell commands.
 | Telegram | `api.telegram.org` |
 | Discord | `discord.com`, `gateway.discord.gg`, `*.discord.gg` |
 | Slack | `slack.com`, `*.slack.com` |
-| Chat server | the host of its chat service address |
+| [Chat server](#chat-server) | The website host for external hosting. Built-in hosting uses a private socket. |
+
+## Chat server
+
+Use **Chat server** to give visitors a browser page for text and image
+replies. **Chat** remains the editor channel for voice calls, tool approval
+cards and interactive maps. A visitor never has editor privileges.
+
+Choose [built-in hosting](#built-in-hosting) to run the chat server with
+Semagentic, or [external hosting](#external-hosting) to run it on your
+website. Both use the same [admission and invite settings](#admission-and-invites).
+
+### Built-in hosting
+
+1. Choose **Chat server** in **Workflow > Settings > Channel**. New chat
+   servers use **Built-in** hosting. To change hosting, stop the server and
+   open **Workflow > Channels > Chat server**. Existing website connections
+   keep **External** hosting.
+2. Review **Who can use this bot** and **Max concurrent chats**. Press
+   **Start server**. Semagentic starts one [chat server container](#docker-containers)
+   for the project. You don't need a website, a token or a public address.
+3. Click **Open chat** in **System > History** or in the channel settings.
+   The visitor page opens in a separate tab. If you reach the editor through
+   SSH or VS Code Remote, the page uses the same forwarded port. You can
+   test the chat without enabling public sharing.
+
+![Running built-in Chat server with Open chat, Start sharing, and visitor sign-in controls](images/chat_server_builtin.jpg)
+
+The visitor page centers the conversation and limits its width to 1,200
+pixels. Press **Enter** to send a message or **Shift+Enter**
+to start a new line. Use the clipboard button in the header to copy the
+conversation. **End this chat** below the message box clears the chat.
+The next message starts a new conversation.
+
+To give other people access, [share the visitor page](#sharing-a-visitor-page).
+Keep the editor URL and its token private.
+
+**Stop server** closes the page's connection and stops sharing. Open a
+fresh link after a restart. The same browser can continue its chat while
+the chat cookie and saved records are still available. Each project keeps
+its own database under `.semagentic/channels/chat_server/builtin/data/`.
+The server retains messages for 30 days and limits the main database to
+1 GiB. Protect this folder. It contains private messages and account IDs.
+Deleting agent memory leaves chat history intact.
+
+### Sharing a visitor page
+
+With **Built-in** hosting, **Visitor page**, **Remote access** and
+**Visitor sign-in** stay visible in **Workflow > Channels > Chat server**.
+Their controls become available when the chat server starts. Sharing is off
+on every start. Choose a connection under **Remote access**.
+
+- **Temporary Cloudflare tunnel** is for testing. Install `cloudflared`
+  on your PATH or at `~/cloudflared` as described in the
+  [chat server guide](../../chat_serv/README.md#try-it-on-your-own-machine).
+  The link changes each time. Traffic passes through Cloudflare.
+- **Custom HTTPS domain** gives visitors a stable address. Enter an origin
+  such as `https://chat.example.com` and an available loopback port, for
+  example `8090`. Configure a reverse proxy or named tunnel to forward
+  the visitor path on that host to `http://127.0.0.1:8090`. Preserve the
+  host, replace `X-Forwarded-For` with the client address, and allow
+  requests to wait at least 40 seconds. Use a dedicated host for chat.
+  You manage the DNS, certificate and proxy.
+
+Click **Start sharing**. **Copy link**
+copies the visitor address. Anyone who finds it can reach the page.
+With **Invited users only**, create an invite for each visitor. Copying
+the invite while sharing includes the chat link. Use **Stop sharing**
+to close remote access while keeping local access.
+
+Each chat allows 10 messages per minute, and each address can open 30
+chats per hour. The model cost of each message depends on the workflow.
+
+### Visitor sign-in
+
+Start the built-in chat server, then open **Workflow > Channels > Chat server**.
+Under **Visitor sign-in**, enter a stable, unique account ID or pick a known
+built-in account. You can create a link before the visitor has any saved
+memory. Verify the recipient, click **Create sign-in link** and
+send the link privately. Anyone with it can sign in as that visitor and
+access their [memory](#memory) through the workflow.
+
+**Keep the original link.** The visitor can reuse it for 24 hours from
+creation, including on another device or after signing out. The page removes
+the sign-in code from the address bar. **End this chat** keeps the visitor
+signed in. A session lasts 24 hours unless the visitor signs out or you
+revoke it. An anonymous chat has no personal memory. If invitations are
+required, sign in first and then redeem the invite.
+
+The address also needs to stay available. Start sharing before creating a
+link for a remote visitor. A temporary Cloudflare address changes with each
+tunnel, and a local preview link works only for the current server run.
+Use a [custom HTTPS domain](#sharing-a-visitor-page) for a stable address.
+
+Creating another link for the same ID replaces the old link. To disable
+the link **and** sign the visitor out on every device, enter that ID and
+click **Revoke sign-in**. This keeps their saved memory. You can issue a
+new link for the same ID later.
+
+### External hosting
+
+Choose **External** to run the chat bubble on your website with your site's
+login. The relay connects out to the website, so the install can run behind
+a router. Each host keeps its own message queue. Built-in accounts have
+separate memories from website accounts, even when their IDs match.
+
+![Chat server settings with External hosting selected, the token name, and the chat server address](images/chat_server.jpg)
+
+1. Set up the chat server on your website, as
+   [Putting the chat on your website](#putting-the-chat-on-your-website)
+   describes. It prints the chat server token and the chat server address.
+2. Store the token as `CHAT_SERVER_TOKEN` with **Manage secrets**.
+3. Under **Workflow > Channels > Chat server**, enter the **Chat server address**:
+   the chat server's API address, such as
+   `https://shop.example/chat/api`. The chat server prints it, and shows
+   it on its demo page, when it is started with `--public-url`. It must be
+   HTTPS on port 443, with no user name, query or fragment. It cannot be this
+   machine's own address, such as `localhost`: the relay reaches the chat
+   server through the egress proxy, as it reaches Discord or Slack. To test
+   with a chat server on this machine, give it a public HTTPS address with a
+   tunnel.
+4. Select **Chat server** as the workflow's channel and start the server.
+
+- Each visitor gets a chat of their own. **×** hides the panel; **End chat**
+  clears it and ends the conversation on Semagentic. The next message starts
+  a fresh conversation without needing another invite. On larger screens,
+  drag the corner grip or focus it and use the arrow keys to resize the panel.
+- Any visitor can chat until you choose **Invited users only**. Then a
+  visitor types `/invite CODE` into the bubble, or opens any page of your
+  site with `?chat_invite=CODE` added to its address.
+- Replies are sent as text and images. The bubble shows simple Markdown
+  formatting, and each image under the text. A map tool's image is sent like
+  any other; interactive maps are not shown, so the channel's rendering is
+  always static.
+- An image is PNG, JPEG, WebP or GIF, up to 10 MiB. The website's web server
+  must let requests of about 14 MiB through to the chat server; the chat
+  server's README says how.
+- Messages and end requests sent while the server is stopped wait in the chat
+  server. They arrive when the server starts. The first start begins from the
+  chat server's latest message, so earlier chats are not handed to the
+  workflow.
+- The chat server address and the token name cannot change while the server
+  runs. A new address or token name starts afresh from the chat server's
+  latest message.
+- Long replies split at 16,000 characters.
+- To remember signed-in visitors across chats, turn on [Memory](#memory).
+
+### Putting the chat on your website
+
+Run the chat server on your website to give each customer a private
+conversation with the workflow.
+
+The examples use `shop.example` as the website's address. Use your own
+address in its place.
+
+**How it fits together**
+
+```
+visitor's browser ──► https://shop.example          your pages, with the chat button
+                      https://shop.example/chat/ ──► chat server, on the same server
+                                                         ▲
+                                  Semagentic install ────┘ collects messages, sends replies
+```
+
+The chat server is a small program that comes with Semagentic. It runs on
+the same server as the website and keeps the chats. The website hands it
+every address that starts with `https://shop.example/chat/`. The Semagentic
+install connects to that same address to collect visitors' messages and to
+send the workflow's replies.
+
+**Before you start**
+
+- You need a server you can install programs on, with Python 3.10 or later.
+- The website must already be served over HTTPS, here by nginx. Another web
+  server works the same way; the chat server's
+  [README](../../chat_serv/README.md) has the details.
+- A site on a site builder such as Shopify or Wix cannot run programs, so this
+  does not work there.
+
+**1. Copy the chat server code to your server**
+
+Copy the `chat_serv` folder from the Semagentic repository to `/srv/chat_serv` on the
+server.
+
+**2. Start it once, and save the token and the address**
+
+```
+cd /srv
+python3 -m chat_serv serve --database /srv/chats.sqlite3 --port 8080 \
+    --public-url https://shop.example --trust-forwarded-for
+```
+
+| Part | What it is |
+| --- | --- |
+| `--database /srv/chats.sqlite3` | The file the chats are kept in. It is made on the first start. |
+| `--port 8080` | Where the chat server listens. Only the server itself can reach it there; visitors reach it through the website. |
+| `--public-url https://shop.example` | The website's address, so it can tell you its own full address. |
+| `--trust-forwarded-for` | Count visitors by their own address, which nginx passes along in step 4. Its limit of 30 new chats an hour from one address needs it. |
+
+The first start prints two lines to save:
+
+```
+chat server token: k3J9fQ…
+Enter https://shop.example/chat/api as the chat server address in Workflow > Channels > Chat server.
+```
+
+The token is shown only this once. Copy it somewhere safe. Then press
+**Ctrl+C** to stop the chat server.
+
+To make a new token later, such as when the old one is lost, run
+`make-token` in `/srv`:
+
+```
+python3 -m chat_serv make-token --database /srv/chats.sqlite3
+```
+
+It prints the new token once. The old token stops working at once, and the
+chat server does not need a restart. Send the new token to the Semagentic
+owner, who stores it as `CHAT_SERVER_TOKEN`.
+
+**3. Keep it running**
+
+So that it keeps running after you log out and after the server restarts,
+make it a system service. Save this as
+`/etc/systemd/system/semagentic-chat.service`:
+
+```
+[Unit]
+Description=Semagentic chat server
+After=network.target
+
+[Service]
+WorkingDirectory=/srv
+ExecStart=/usr/bin/python3 -m chat_serv serve --database /srv/chats.sqlite3 --port 8080 --public-url https://shop.example --trust-forwarded-for
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then start it:
+
+```
+sudo systemctl enable --now semagentic-chat
+```
+
+**4. Send the website's `/chat/` addresses to the chat server**
+
+nginx answers every address of the website. Tell it to hand the ones that
+start with `/chat/` to the chat server. In nginx's configuration for the
+website, inside its `server { … }` block, add:
+
+```
+location /chat/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_read_timeout 40s;
+    proxy_buffering off;
+    client_max_body_size 16m;
+}
+```
+
+| Line | Why it is there |
+| --- | --- |
+| `proxy_pass http://127.0.0.1:8080;` | Hands the request to the chat server from step 2. |
+| `proxy_set_header X-Forwarded-For $remote_addr;` | Tells the chat server which visitor it is. |
+| `proxy_read_timeout 40s;` | Waits up to 40 seconds for the chat server to answer. The chat server may wait up to 25 seconds for a new message before it answers, so this must be longer. |
+| `proxy_buffering off;` | Sends each answer on as soon as it is ready. |
+| `client_max_body_size 16m;` | Lets the workflow's images through. nginx refuses anything over 1 MB until told otherwise. |
+
+Reload nginx:
+
+```
+sudo nginx -s reload
+```
+
+To check, open `https://shop.example/chat/semagentic-chat.js` in a browser. It
+should show a page of JavaScript. An error page means nginx is not handing
+`/chat/` to the chat server.
+
+**5. Add the chat button to your pages**
+
+Add this line to the website's page template, just before `</body>`:
+
+```html
+<script src="/chat/semagentic-chat.js" data-api="/chat/api" defer></script>
+```
+
+Open any page of the website. A round chat button is in the bottom-right
+corner. To change it, add any of these to the line:
+
+| Attribute | What it changes | Example |
+| --- | --- | --- |
+| `data-title` | The title at the top of the chat | `data-title="Ask us"` |
+| `data-greeting` | A first line shown in the chat | `data-greeting="Hi! How can we help?"` |
+| `data-color` | Custom chat color. Defaults follow the device theme. | `data-color="#1a7f37"` |
+| `data-side` | `left` puts the button on the left | `data-side="left"` |
+| `data-identity` | Who is signed in, for [memory](#memory). Your server writes it for each page. | See [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in) |
+
+**6. Send the token and the address to the Semagentic owner**
+
+Send the two lines you saved in step 2 to whoever runs the Semagentic
+install. They enter them under [External hosting](#external-hosting). Once their server is running, a message typed
+into the chat button gets an answer.
+
+**Trying it on your own computer first**
+
+The chat server can run on your own computer, with a demo page, before it
+goes on the website. The install can only reach it at a public HTTPS address,
+so the demo gets a temporary one from Cloudflare, which needs no account. The
+README's "Try it on your own machine" has the steps.
+
+**Looking after it**
+
+- Keep the chat server running. When Semagentic publishes a newer `chat_serv`
+  folder, copy it over the old one and restart the chat server. It keeps working
+  with any install of the same major version, such as any two 0.x versions.
+- The chats are your customers' messages, in `/srv/chats.sqlite3`. Decide
+  who may read the file. Messages are deleted 30 days after they are sent;
+  add `--retention-days` to the command to change that.
+- Keep the token secret. If it leaks, make a new one: in `/srv`, run
+  `python3 -m chat_serv make-token --database /srv/chats.sqlite3`. The old one
+  stops working, and the Semagentic owner needs the new one.
+- Where the law asks for it, tell visitors they are talking to an automated
+  assistant. `data-greeting` is one place to say so.
+
+## Memory
+
+Memory lets the workflow remember each signed-in visitor
+across chats. It works on the **Chat server** channel only. Each visitor who
+is signed in has a profile and a set of dated facts. The
+interactive task reads and updates them while it chats. A visitor who is not
+signed in chats as before, with no memory.
+
+Memory is kept in the project folder. Each fact is a Markdown file, so you can
+read and audit it with ordinary tools. See
+[Where memory is kept](#where-memory-is-kept).
+
+### Turning memory on
+
+1. Press **Stop server**. Memory cannot be turned on or off while the server
+   runs.
+2. In **Workflow > Settings**, choose **Chat server** as the input channel.
+3. Open the task that talks to visitors. On its **Agent** tab, set
+   **Interaction** to **Yes — agent chats and remembers users**. To keep chatting
+   without memory, select **Yes — agent chats with users**. To move
+   interaction to a different task, set **Interaction** to **No** on the
+   current task first.
+4. Review the default **Memory instructions** on that task's **Memory** tab.
+   Check the [Compaction schedule](#compaction) and model before starting the server.
+5. Press **Start server**. For built-in hosting, use
+   [Visitor sign-in](#visitor-sign-in). For external hosting, follow
+   [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in).
+
+### The Memory tab
+
+When you choose **Yes — agent chats and remembers users**, open **Memory**
+after **Code**. The editor fills in **Memory instructions** with a starting
+prompt you can use as written or edit.
+
+> Remember the user's preferences, goals, and commitments that will help in
+> future chats. Keep their profile up to date. Save dates for time-sensitive
+> details and remove them when they expire. Never store passwords, payment
+> details, or government ID numbers.
+
+Describe what belongs in a visitor's profile, which details to save as dated
+facts, and what to leave out. For a scheduling assistant, you might add
+“Keep the visitor's time zone and availability current. Save only confirmed
+meetings and remove them after their end time.”
+
+Live chat and memory compaction both use these instructions. Keep the
+agent's role and tone in **System prompt**. If you clear **Memory instructions**,
+select **Use default** or write a new prompt. A pulsing brain on the tab and
+beside the task marks a missing prompt. The server requires instructions
+when memory is enabled.
+
+The workflow saves the text as `memory_instructions`. When you open a workflow
+that uses `memory_schema`, the editor combines its headings, categories,
+capture rules and exclusions into one prompt. The next save writes that text.
+Custom instructions remain editable when you switch off memory or change
+channels. Only the interactive task can use them. Clear them before making
+that task noninteractive. The [memory settings](#memory-settings-and-users)
+appear only when the task uses memory. [Visitors](#managing-visitors) appears
+under **System** once the project has a saved fact or a nonempty profile.
+
+### Memory tools
+
+On the **Agent** tab, choosing **Yes — agent chats and remembers users** adds four
+tools to **Actions allowed**. Changing to either of the other options hides all four.
+The tools are managed together and never saved in `allowed_tools`.
+
+| Tool in the editor | Internal tool name | What it does |
+| --- | --- | --- |
+| Search memory | `MemorySearch` | Finds the saved facts that best match a question. |
+| Save to memory | `MemorySave` | Saves one fact, or rewrites a saved one. |
+| Forget from memory | `MemoryForget` | Deletes one fact and discards the visitor's search index. |
+| Update user profile | `MemoryUpdateProfile` | Replaces the visitor's whole profile. |
+
+The tools run in the gateway. They never ask for approval, whatever **Tool's
+permission** says, because they only reach the signed-in visitor's own
+memory. When a visitor asks the assistant to forget something, the assistant
+is instructed to remove it from the profile and delete matching facts.
+Deleting saved memory cannot retract text already in an open chat, message
+history, an audit log or a request sent to a model.
+
+At the start of each signed-in chat, the task receives the memory instructions
+and the visitor's profile. If the profile is empty, the task also receives
+up to five recent facts that have no expiration date and fit within the
+profile size limit. This lets it use a saved preference, such as what to
+call the visitor, before the first profile update. It can search the other
+facts as needed.
+
+The agent is instructed to keep stable details such as a preferred name
+in the profile when your memory instructions permit it. You can check what
+the agent saved under **System > Visitors**. The task treats saved details as
+data from earlier conversations. The sign-in account ID and email stay
+outside the task.
+
+### Telling the chat who is signed in
+
+This part is for your website's developer. The chat server cannot read your
+website's login cookie, so your website's server tells it who is signed in,
+with a short note it signs.
+
+1. In `/srv`, make the secret the notes are signed with:
+
+   ```
+   python3 -m chat_serv make-identity-secret --database /srv/chats.sqlite3
+   ```
+
+   It prints the secret. Store it on your website's server as you would a
+   password. Never put it in a page. Running the command again makes a new
+   secret, and notes signed with the old one are refused. The chat server
+   does not need a restart.
+2. When your server renders a page for a signed-in visitor, it makes a note
+   and adds it to the chat button's script tag as `data-identity`:
+
+   ```html
+   <script src="/chat/semagentic-chat.js" data-api="/chat/api" data-identity="NOTE" defer></script>
+   ```
+
+   A page for a visitor who is not signed in has no `data-identity`.
+
+A note is `<payload>.<signature>`, both base64url. The payload is JSON:
+
+| Field | What it holds |
+| --- | --- |
+| `sub` | The account's id on your website, at most 256 characters. Use an id that stays the same when the email address changes. |
+| `email` | The account's email address, at most 254 characters. It may be empty. |
+| `exp` | When the note expires, in Unix seconds. Choose a time longer than a visitor keeps a page open, such as a few hours. |
+
+The signature is HMAC-SHA256 of the payload's base64url text, keyed with the
+secret. Any server language can make one. In Python:
+
+```python
+import base64, hashlib, hmac, json, time
+
+def chat_identity(secret: str, account_id: str, email: str) -> str:
+    def b64(data: bytes) -> str:
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+    payload = b64(json.dumps({"sub": account_id, "email": email,
+                              "exp": int(time.time()) + 4 * 3600}).encode("utf-8"))
+    signature = hmac.new(secret.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).digest()
+    return payload + "." + b64(signature)
+```
+
+The bubble sends the note with every request, and the chat server checks it
+each time:
+
+- A note with a wrong signature or a passed `exp` is refused. So is any note
+  while the chat server has no secret. The bubble then says
+  **Please reload the page to keep chatting.** A refused note is never
+  treated as no note.
+- A chat keeps the identity it started with. When another account signs in,
+  the visitor signs out, or a visitor who was not signed in signs in, the
+  chat ends. The next message starts a new chat.
+
+### Memory settings and users
+
+The **Memory** tab shows the following settings below the prompt.
+The editor saves these settings and the choice to remember visitors
+immediately in the project's Chat server configuration. Opening a workflow file alone cannot turn on memory.
+
+![Memory tab showing instructions, profile and fact limits, and the daily compaction schedule](images/memory.jpg)
+
+| Setting | Default | What it changes |
+| --- | --- | --- |
+| **Embedding model** | **None (keyword search only)** | The model the memory index's vectors come from. Its API key must be stored under **Manage secrets**. |
+| **Profile size** | 4,000 characters | The longest profile a visitor may have, from 500 to 20,000 characters. |
+| **Facts per user** | 200 | The most facts a visitor may have, from 10 to 100,000. A new fact past it is refused until one is deleted or rewritten. |
+| **Compaction model** | The Agent tab's model | Pick a separate model from the [model menu](#choosing-a-model). **Use agent model** restores the link, including the agent's local model address. |
+| **Compaction schedule** | Every day at 3 AM in your browser's time zone | Choose when [memory compaction](#compaction) runs. The schedule is active whenever memory is on and the Chat server workflow is running. |
+| **Compaction instructions (optional)** | Blank | Tell the model which details to merge, keep or remove during compaction. |
+
+Projects with memory enabled and no saved schedule use 3 AM UTC. Memory
+compaction runs on schedule even if an older project had it switched off.
+The schedule shows the next run and the outcome of the last one. Press
+**Run now** to start a pass while the server is running. After three failed
+passes in a row, compaction pauses until you press **Resume**.
+
+### Managing visitors
+
+**System > Visitors** appears when the project has at least one saved fact
+or a nonempty visitor profile. You can review memory even with the server
+stopped. To create or revoke a link, use [Visitor sign-in](#visitor-sign-in)
+in **Workflow > Channels > Chat server**.
+
+The list shows their built-in account ID or external email and fact count.
+Click a visitor to open their memory files. **Profile** opens first.
+The profile summarizes details the agent should know at the start of each
+signed-in chat, such as a preferred name or time zone. The agent can update
+it during a chat, [memory compaction](#compaction) can rewrite it from saved
+facts, and you can edit it here.
+
+Saving a fact doesn't automatically update the profile. When **Empty** appears
+beside **Profile** in the file list, the document pane stays blank. The agent
+can still start a chat with up to five recent facts without expiration dates
+that fit the profile size limit. It can search **Facts** for other details.
+
+![Visitors page with Profile selected above a list of facts and a preview of the visitor's profile.md file](images/users.jpg)
+
+- Select a fact to read it. Hover over its entry in the list to see its
+  category, tags and dates. **Filter facts** searches the text, category
+  and tags. Drag the divider to resize the list. In a narrow window the
+  list appears above the document.
+- Toggle **Markdown preview** to see the [file on disk](#where-memory-is-kept)
+  as raw text, including a fact's YAML metadata. Use **Refresh visitors** to
+  reload the saved files after a chat or compaction.
+- Select **Profile**, click **Edit profile**, then press **Save profile**
+  after editing. You can open a fact and return to **Profile** without
+  losing your draft. If a chat or compaction changed
+  the profile while you were editing, the page shows the latest saved profile
+  above your draft when you try to save. Merge the changes and save again.
+- Facts are read-only in the editor. A signed-in visitor can ask the agent
+  to correct or forget a detail in chat.
+- To forget a visitor, click the **Forget visitor** trash icon beside their
+  fact count and type `forget` to confirm. This ends the visitor's open chats
+  and stops any compaction in progress for that visitor. It then deletes
+  their memory folder and their entry in the visitor list. A returning visitor
+  starts with empty memory. To disable their sign-in link too, use
+  [Revoke sign-in](#visitor-sign-in).
+
+Deleting or rewriting a fact discards that visitor's search index immediately.
+Keyword search continues over the remaining facts. Vector search resumes
+after a successful rebuild.
+
+### Compaction
+
+Memory compaction keeps each visitor's saved facts and profile up to date
+across chats. For example, if a visitor reschedules a meeting, compaction
+can remove the old date and update their profile with the new one. It also
+merges duplicates, removes expired facts, groups related facts under
+consistent categories and rebuilds the visitor's search index.
+
+- Each scheduled pass checks for changed facts, a missing index or a change
+  to the embedding model. If the facts are already up to date, Semagentic
+  can retry a failed build or switch embedding models without running the
+  compaction model again.
+- An open chat takes priority. Semagentic skips that visitor or stops
+  compaction if the chat opens mid-run. The next pass checks again.
+- Semagentic processes one visitor at a time. Each compaction task runs for
+  up to 30 minutes in its own sandbox with access only to that visitor's
+  memory tools. These tools run without approval. The task has no web,
+  shell, MCP or publishing tools.
+- If compaction fails for any visitor, the pass counts as failed.
+- Look for **Memory compaction** in **History** alongside other
+  scheduled runs. Each call to the compaction model uses tokens, so costs
+  can rise with the number of active visitors.
+
+Search works before the first compaction pass. Semagentic searches new and
+changed facts by keyword. With no index, it searches all facts by keyword.
+Choosing **None** stops new searches from using embeddings, including in
+open chats. If you switch embedding models, searches use keywords until
+compaction rebuilds the visitor's index with the new model.
+
+### Where memory is kept
+
+```text
+<project>/.semagentic/memory/
+  users.json                  each account id, its user id, email, and chats
+  <user id>/
+    profile.md                the visitor's profile
+    facts/<fact id>.md        one fact per file
+    facts.rev                 a revision that changes on each fact edit
+    consolidated.sha256       a fingerprint of the last tidied facts
+    index.sqlite              the search index built during compaction
+```
+
+A fact file has YAML front matter, then the fact:
+
+```markdown
+---
+category: Meeting
+tags: [dana, work]
+occurred_at: '2026-12-14T09:00:00+01:00'
+valid_until: '2027-03-31'
+created_at: '2026-12-10T14:02:11Z'
+updated_at: '2026-12-10T14:02:11Z'
+source_conv: c_9f2k4m
+---
+Weekly sync with Dana, every Monday at 09:00.
+```
+
+- Memory is never mounted in a task's sandbox. The gateway reads and writes
+  it for the one task it is granted to.
+- [Project reset](#project-reset) deletes every visitor's memory.
+- An [export](#the-project-file) carries the memory settings and the Memory
+  tab, but no visitor's memory.
 
 ## Secrets
 
@@ -1901,7 +2343,7 @@ these hosts to agent shell commands.
 Semagentic reads credentials from the OS user's shared Semagentic keychain
 store.
 
-Open **System > Settings > Danger Zone > Manage secrets**. Built-in fields are
+Open **System > Settings > Danger zone > Manage secrets**. Built-in fields are
 grouped under **Models**, **Tools**, and **Channels**; keys you name yourself
 are under **Custom**.
 
@@ -1923,7 +2365,7 @@ are under **Custom**.
 
 On a project's first browser attachment, an empty shared store opens **Manage
 secrets** automatically. Dismissing it does not prevent running a local model,
-and it is not offered again for that project; the Danger Zone button remains
+and it is not offered again for that project; the Danger zone button remains
 available.
 
 | Field name | Used for |
@@ -1940,7 +2382,7 @@ available.
 | `DISCORD_BOT_TOKEN` | Discord relay |
 | `SLACK_BOT_TOKEN` | Slack bot token (`xoxb-...`) |
 | `SLACK_APP_TOKEN` | Slack app-level token (`xapp-...`) |
-| `CHAT_SERVER_TOKEN` | Chat server channel's service token, made by the chat service |
+| `CHAT_SERVER_TOKEN` | The chat server channel's token, made by the chat server |
 
 Custom secrets supply [MCP servers](#mcp-servers) and can hold separate bot
 tokens. For example, save `TELEGRAM_BOT_TOKEN_WORK` in **Manage secrets**, then
@@ -1992,7 +2434,7 @@ the two parts with an edge.
    of conversation permissions; nobody is there to approve calls.
 3. Open its **Schedule** tab and press **Add schedule**. Choose the repeat,
    time, and time zone; optionally expand **Message** for run instructions.
-   Adding a schedule turns Interactive off and disables it while scheduled. A task on
+   Adding a schedule locks **Interaction** at **No**. A task on
    a [voice model](#voice-models) has no **Schedule** tab, and choosing a voice model
    for a task deletes its schedule.
 4. Add **Publish files** under **Actions allowed** on tasks producing shared
@@ -2004,7 +2446,7 @@ the two parts with an edge.
 
 **Enabled / Paused** controls automatic runs without deleting the schedule.
 Each card shows its next run, last outcome, and any error. Runs appear in
-Conversations with a clock and schedule name, and take no chat replies.
+**History** with a clock and schedule name, and take no chat replies.
 
 ![Schedule tab showing an enabled daily run at 7 AM in the America/Los_Angeles time zone and the optional message field](images/cron.jpg)
 
@@ -2197,7 +2639,7 @@ and approved tool definitions, including supported UI metadata.
 - Before a session's first call, the live tool list must match the approved
   one. If it changed, calls are refused until you review again and start a
   new session.
-- Models see the definitions you approved, not a later replacement.
+- Models see only the [tool definitions you approved](images/mcpservers.jpg).
 - Exports carry server configuration, never approval. Approve again in an
   imported project.
 
@@ -2402,7 +2844,7 @@ proxy. Restart `semagentic serve` after changing the proxy setting.
 ### Checking the running workflow
 
 Use **Test** to exercise tasks with typical inputs and inspect their tool
-calls. For a workflow already serving chats, check **Conversations** and the
+calls. For a workflow already serving chats, check **History** and the
 proxy access log. If a grant is too broad, use **Stop server**, narrow it,
 and test again before restarting.
 See [Testing a task](#testing-a-task) and [Audit mode and logs](#audit-mode-and-logs).
@@ -2421,7 +2863,7 @@ The editor saves these choices in `workflow.yaml`. See [workflow.yaml](#workflow
 | **Name** | **Untitled workflow** | Name shown for the workflow. |
 | **Channel** | **Chat** | Where people send messages and receive replies. Use **Configure** beside the channel to open its options. See [Channels](#channels). |
 | **Max conversations** | 64 | Keep 1–256 suspended and ended conversations. Above the limit, the least recently active conversation drops off the list first. |
-| **Timeouts** | Suspend after 5 minutes, end after 90 minutes | Set how long a quiet chat can sit before suspension (1–60 minutes), and how long it can stay suspended before ending (60–300 minutes). See [Conversations](#conversations). |
+| **Timeouts** | Suspend after 5 minutes, end after 90 minutes | Set how long a quiet chat can sit before suspension (1–60 minutes), and how long it can stay suspended before ending (60–300 minutes). See [History](#history). |
 | **Tool's permission** | **Auto** | Choose **Ask** or **Auto** for conversations and task tests. See [Tool permissions](#tool-permissions). |
 
 To control which hosts the workflow can reach, use **Workflow > Allowed
@@ -2435,7 +2877,7 @@ project options to `<project>/system/settings.yaml`, independently of
 save, including during autosave, the editor copies **History policy** into
 each task's configuration in `workflow.yaml`.
 
-![Example System settings panel showing theme, history policy, proxy, logging, autosave, and Danger Zone controls](images/system_settings.jpg)
+![Example System settings panel showing theme, history policy, proxy, logging, autosave, and Danger zone controls](images/system_settings.jpg)
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -2446,7 +2888,7 @@ each task's configuration in `workflow.yaml`.
 | **Autosave interval** | 5 seconds | Set how often the editor checks for workflow changes to save. Enter a positive whole number of seconds. |
 | **Audit mode** | Off | Turn on to write an audit log for each conversation and keep its files and logs after it leaves the saved list. See [Audit mode](#audit-mode). |
 
-**Project** shows the folder the editor is connected to. Under **Danger Zone**,
+**Project** shows the folder the editor is connected to. Under **Danger zone**,
 use **Manage secrets** to store API keys and channel tokens. See [Secrets](#secrets).
 
 #### Project reset
@@ -2456,12 +2898,12 @@ folder. A top-level `.git/`, `README.md`, or other file outside those paths
 survives the reset.
 
 Press **Stop server** and end any task tests. Open **System > Settings >
-Danger Zone > Project reset** and type `yes` to confirm. The reset is permanent.
+Danger zone > Project reset** and type `yes` to confirm. The reset is permanent.
 
 The reset deletes `workflow.yaml`, the `docs/` and `system/` directories,
 prepared task folders under `code/`, and runtime data under `.semagentic/`.
 That runtime data includes conversations, generated files, channel state,
-approvals, and logs within `.semagentic/`. Audit logs stored outside the
+every visitor's [memory](#memory), approvals, and logs within `.semagentic/`. Audit logs stored outside the
 paths being reset stay on disk.
 
 Semagentic then creates an empty workflow and documents folder and restores
@@ -2492,6 +2934,7 @@ runtime files live under `.semagentic/`.
   .semagentic/                 runtime state; git-ignored
     instance.json             project identity and remembered port
     channels/<channel>/       channel config, admission, invites, state
+    memory/                   each signed-in visitor's memory; see Where memory is kept
     mcp/                      configured servers and approved tools
     mount/<name>/             single-task test workspaces
     conv/<id>/
@@ -2576,6 +3019,7 @@ apply across the execution.
 | `uses_files_from` | Publishing tasks, those granted `PublishFiles`, whose files this task may read; defaults to none. |
 | `sources` | The [document folders](#searching-documents) this task needs, each listed by `name`. Add `index` to make the folder searchable. Defaults to none. |
 | `code` | Optional [Python bundle and tool registrations](#tasks-with-functional-code) for an agent task. |
+| `memory_instructions` | The prompt for what to remember about each visitor. Required when memory is enabled. See [The Memory tab](#the-memory-tab). |
 | `listens_to` | Event references such as `researcher:finish_turn`; defaults to none. |
 
 Task, edge, and schedule names use lowercase letters, digits, `-` and `_`,
@@ -2593,7 +3037,7 @@ mount/<name>/
   spec/          task settings and prompt copied in by the supervisor
   inbox/<port>/  messages delivered for this turn
   outbox/<port>/ messages produced by this turn
-  state/         task's persistent working state
+  scratch/       task's private notes, such as its todo list
   ...            other working files
 ```
 
@@ -2619,7 +3063,7 @@ a conversation starts, when a suspended conversation resumes, or when a
 scheduled run begins. Audit logs record activity such as model requests
 and tool calls.
 
-**Conversations** keeps transcripts for saved chats in either mode. When
+**History** keeps transcripts for saved chats in either mode. When
 **Max conversations** removes a chat from the list, the current **Audit mode**
 setting determines whether to keep its workspace, transcript, and any audit
 log on disk. See [Workflow settings](#workflow-settings).
@@ -2664,7 +3108,7 @@ See [Gateway and egress](#gateway-and-egress).
 | `cannot run shell commands on a voice call`, or another action | Nobody can approve a tool during a call. Change **Tool's permission** to **Auto** under **Workflow > Settings**, or turn the action off under **Actions allowed**. |
 | `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
 | Call button does not appear | Calls require the **Chat** channel and a voice task in the workflow. |
-| `the microphone was not allowed` | The call did not start, and you are back at Conversations. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
+| `the microphone was not allowed` | The call did not start, and you are back in **History**. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
 | A call ends by itself | The page stopped sending audio for 30 seconds, or the connection to the voice model ended and could not be resumed. The chat says which. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |
 | `--passphrase-file ...: other users may read or change this file` (also `--token-file`) | Run `chmod 600` on the file. |
@@ -2687,6 +3131,10 @@ See [Gateway and egress](#gateway-and-egress).
 | Schedule did not run | Unlock and **Start server** after a restart. Check Enabled/Paused and the card's missed/skipped/failure status; **Resume** follows three consecutive failures. |
 | Published files look old | Every task in the pass must succeed. Check `/publish`, the `WriteFiles` grant, and whether the schedule says **Last run published nothing new**. |
 | An event reached no chat | Select the event under **Listens to** on a conversation task, and start the server on the selected channel. External chats must first send an admitted message. A failed pass raises no event, and neither does a pass an event started. |
+| `Memory is on, so ... needs memory instructions` | Write instructions or select **Use default** on the interactive task's [Memory tab](#the-memory-tab), or turn memory off. |
+| `... has memory instructions, but only the interactive task remembers users` | Set the task's **Interaction** to **Yes**, or clear its **Memory** tab. |
+| `stop the server before turning memory on or off` | Press **Stop server**, change **Interaction** on the **Agent** tab, and start the server again. |
+| The chat bubble says `Please reload the page to keep chatting.` | The page's sign-in note was refused or has expired, or the chat server has no identity secret. See [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in). |
 | Host is refused | Add it to **Workflow > Allowed hosts** and inspect proxy access logs. For an external proxy, check that proxy's policy instead. |
 | All gateway traffic fails with a proxy error | Gateway restarts normally re-point the managed proxy. If stale, stop this project's server, remove only `semagentic-proxy-<instance-id>` with `docker rm -f`, and restart the server. |
 

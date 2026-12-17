@@ -33,6 +33,7 @@ from semagentic.supervisor.channel_store import (  # noqa: E402
     read_channel_state,
     set_channel_max_open_chats,
     set_channel_service_url,
+    set_chat_hosting,
     write_channel_config,
     write_channel_state,
 )
@@ -82,12 +83,14 @@ def test_only_the_web_chat_takes_an_address():
     assert read_channel_config("chat_server") is None
 
 
-def test_the_cap_is_stored_for_any_channel():
-    assert set_channel_max_open_chats("chat_server", 0).max_open_chats == 0
-    assert set_channel_max_open_chats("telegram", 5).max_open_chats == 5
-    assert read_channel_config("telegram").max_open_chats == 5
-    with pytest.raises(EigenError):
-        set_channel_max_open_chats("telegram", -1)
+@pytest.mark.parametrize("channel", ["chat_server", "telegram", "discord", "slack"])
+def test_the_cap_is_stored_for_any_channel(channel):
+    assert set_channel_max_open_chats(channel, 5).max_open_chats == 5
+    for invalid in (-1, 0, 1001):
+        with pytest.raises(EigenError) as raised:
+            set_channel_max_open_chats(channel, invalid)
+        assert raised.value.code == "relay.spec.max_open_chats"
+    assert read_channel_config(channel).max_open_chats == 5
 
 
 # -- root's requests ----------------------------------------------------------
@@ -96,7 +99,7 @@ def test_the_editor_reads_and_sets_the_address_and_the_cap():
     root, responses = _root()
 
     root._handle_channel({"rid": 1, "method": "get_channel", "params": {"channel": "chat_server"}})
-    assert (responses[-1]["service_url"], responses[-1]["max_open_chats"]) == ("", 10)
+    assert (responses[-1]["service_url"], responses[-1]["max_open_chats"]) == ("", 100)
     assert responses[-1]["credentials"] == {"CHAT_SERVER_TOKEN": "CHAT_SERVER_TOKEN"}
 
     root._handle_channel({"rid": 2, "method": "set_channel_service_url",
@@ -135,7 +138,9 @@ def test_the_address_cannot_change_while_the_server_runs():
 
 # -- starting -----------------------------------------------------------------
 
-def test_a_web_chat_with_no_address_keeps_the_workflow_from_starting():
+def test_only_an_external_chat_server_needs_an_address():
+    assert channel_problems("chat_server") == []
+    set_chat_hosting(False)
     assert channel_problems("chat_server")
     assert channel_problems("telegram") == []
     assert channel_problems("local") == []
@@ -241,15 +246,23 @@ def test_a_chat_already_open_is_never_cut_off_by_the_cap():
     assert relay.sent == []
 
 
-def test_open_chats_on_other_channels_do_not_count_and_no_cap_admits_any_number():
+def test_open_chats_on_other_channels_do_not_count():
     conversations = OpenChats({("telegram", "1"), ("telegram", "2"), ("chat_server", "c_ana")})
 
     _driver(conversations, Sent(), cap=2).on_event(_visitor("c_cy"))
     assert conversations.submitted == ["c_cy"]
 
-    conversations = OpenChats({("chat_server", f"c_{n}") for n in range(50)})
-    _driver(conversations, Sent(), cap=0).on_event(_visitor("c_new"))
-    assert conversations.submitted == ["c_new"]
+
+def test_the_default_limit_admits_the_hundredth_chat_and_refuses_the_next():
+    conversations = OpenChats({("chat_server", f"c_{n}") for n in range(99)})
+    relay = Sent()
+    driver = _driver(conversations, relay, cap=default_channel_spec("chat_server").max_open_chats)
+    driver.on_event(_visitor("c_99"))
+    conversations.open.add(("chat_server", "c_99"))
+    driver.on_event(_visitor("c_100"))
+    driver.on_event(_visitor("c_0"))
+    assert conversations.submitted == ["c_99", "c_0"]
+    assert [message.conversation for message in relay.sent] == ["c_100"]
 
 
 def test_root_counts_a_channels_open_conversations_by_their_running_children():
@@ -277,10 +290,20 @@ def test_a_project_file_carries_the_address_and_a_cap_that_is_not_the_default(tm
 
     assert load_project_file(path).channels == {"chat_server": settings}
 
-    default = ChannelSettings(admission="anyone", rendering="static", service_url=SERVICE, max_open_chats=10)
+    default = ChannelSettings(admission="anyone", rendering="static", service_url=SERVICE)
+    assert default.max_open_chats == 100
     path.write_text(dump_project_file(_project(chat_server=default)), encoding="utf-8")
     assert "max_open_chats" not in path.read_text(encoding="utf-8")
     assert load_project_file(path).channels == {"chat_server": default}
+
+
+def test_a_project_file_with_a_legacy_zero_limit_uses_the_shared_default(tmp_path):
+    path = tmp_path / "shop.yaml"
+    section = "channels:\n  chat_server:\n    admission: anyone\n    max_open_chats: 0\n"
+    path.write_text(dump_project_file(_project()).replace("channels: {}\n", section), encoding="utf-8")
+    project = load_project_file(path)
+    assert project.channels["chat_server"].max_open_chats == 100
+    assert "max_open_chats" not in dump_project_file(project)
 
 
 @pytest.mark.parametrize("section", [
@@ -297,6 +320,22 @@ def test_a_project_file_with_web_chat_settings_the_channel_cannot_use_is_refused
         load_project_file(path)
 
 
+def test_builtin_export_keeps_hosting_without_copying_an_old_website_or_chat_state(tmp_path):
+    declare_graph({"operator": {"can_interact": True}}, input="chat_server")
+    set_channel_service_url("chat_server", SERVICE)
+    set_chat_hosting(True)
+    write_channel_state("chat_server", {"cursor": "42"})
+    source = tmp_path / "builtin.yaml"
+    document = dump_project_file(read_project())
+    assert "builtin: true" in document and SERVICE not in document
+    source.write_text(document, encoding="utf-8")
+    root = project.init_project(tmp_path / "copy", source)
+    folder = root / ".semagentic" / "channels" / "chat_server"
+    stored = ChannelSpec.from_dict(json.loads((folder / "config.json").read_text(encoding="utf-8")))
+    assert stored.builtin and not stored.service_url and not stored.provider_hosts
+    assert not (folder / "builtin").exists()
+
+
 def test_an_export_holds_the_address_and_init_stores_the_host_it_names(tmp_path):
     declare_graph({"operator": {"can_interact": True}}, input="chat_server")
     set_channel_service_url("chat_server", SERVICE)
@@ -309,6 +348,7 @@ def test_an_export_holds_the_address_and_init_stores_the_host_it_names(tmp_path)
 
     stored = ChannelSpec.from_dict(json.loads(
         (root / ".semagentic" / "channels" / "chat_server" / "config.json").read_text(encoding="utf-8")))
+    assert not stored.builtin
     assert stored.service_url == SERVICE
     assert stored.provider_hosts == ("shop.example",)
     assert stored.allow_from == ()

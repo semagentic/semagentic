@@ -292,6 +292,15 @@ class SocketGatewayLink(GatewayLink):
             raise GatewayClientError("gateway describe returned no tool list", code="runtime.socket_gateway_link.gateway_describe_returned_no")
         return tools
 
+    def memory_context(self, rid: int) -> str:
+        resp = self._call({"rid": rid, "method": "memory_context"})
+        self._raise_for_status(resp, "gateway could not read the user's memory")
+        text = resp.get("result")
+        if not isinstance(text, str):
+            raise GatewayClientError("gateway memory_context returned no text",
+                                     code="runtime.socket_gateway_link.memory_context_no_text")
+        return text
+
     def invoke(self, rid: int, tool_name: str, input_dict: dict) -> ToolResultContent:
         resp = self._call({"rid": rid, "method": "invoke", "tool": tool_name, "input": input_dict})
         self._raise_for_status(resp, "gateway invocation failed")

@@ -42,7 +42,7 @@ from ..constants import HOME_DIR_NAME
 from ..graph import confined
 from ..graph.workflow_config import write_workflow
 from ..home import INSTANCE_FILE, project_root, semagentic_home, set_project
-from ..relay.spec import ChannelSpec, default_channel_spec
+from ..relay.spec import ChannelSpec, MemoryConfig, default_channel_spec
 from ..runtime.errors import EigenError
 from ..supervisor.channel_store import write_channel_config
 from ..supervisor.models import seed_known_models
@@ -146,7 +146,9 @@ def init_project_from_import(
                 "admission": settings.admission,
                 "rendering": settings.rendering,
                 "service_url": settings.service_url,
+                "builtin": settings.builtin,
                 "max_open_chats": settings.max_open_chats,
+                **({"memory": settings.memory.to_dict()} if settings.memory != MemoryConfig() else {}),
             })
             write_channel_config(spec, home=state)
         for server in project_file.mcp_servers:

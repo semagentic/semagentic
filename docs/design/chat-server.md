@@ -1,16 +1,15 @@
-# Chat server: a chat bubble on a store's own site
+# Chat server hosting and protocol
 
-How a business puts its Semagentic workflow on its own website, as a chat
-bubble its customers can type into.
-
-**Built, and not yet run against a live HTTPS site.** The channel is in
-`semagentic/`, and the ready-made chat service and its chat page are in
-`chat/` ([its README](../../chat/README.md)).
+The Chat server channel serves visitors through a separate browser page or
+a bubble on a shop's website. The same relay plugin and message protocol
+serve both. The install includes the Python server and browser assets in
+`chat_serv/` ([external setup](../../chat_serv/README.md)).
 [designs.md](designs.md) describes the mechanisms as built.
 [relay.md](relay.md) describes the relay this channel runs in. Section numbers
 written §n.n are [semagentic-architecture.md](semagentic-architecture.md)'s.
 
-- [What this is](#what-this-is)
+- [Built-in hosting](#built-in-hosting)
+- [External hosting](#external-hosting)
 - [Words used here](#words-used-here)
 - [The shape](#the-shape)
 - [One message, start to finish](#one-message-start-to-finish)
@@ -25,7 +24,78 @@ written §n.n are [semagentic-architecture.md](semagentic-architecture.md)'s.
 - [Decisions still open](#decisions-still-open)
 - [Status](#status)
 
-## What this is
+## Built-in hosting
+
+New Chat server configurations use **Built-in**. Saved website
+configurations keep **External**. The separate **Chat** workflow input
+continues to serve the operator in the editor, including voice calls,
+tool approvals and interactive maps. Keep that input until the visitor
+channel supports voice and there is a migration for operator workflows.
+
+```
+Preview tab ────► /chat/ on the editor port ─► visitor.sock ─┐
+Shared page ────► HTTPS proxy or tunnel ─────► public.sock ──┤ chat_serv
+Project relay ──► private HTTP connection ───► relay.sock ───┘   ↕
+            ↕                                                 SQLite
+      Root and workflow
+```
+
+**Local operation.** Starting a workflow on this channel starts one
+`chat_serv.builtin` container per served project. It shares the runtime
+image with the agent containers. Root mounts the installed `chat_serv`
+package read-only in the chat container. All visitors share that container
+until the workflow stops. The [managed proxy](../user/users.md#docker-containers)
+runs for the lifetime of the project.
+
+The chat server has private data and socket directories, a read-only root filesystem, no
+external network, no added capabilities and no Docker or keychain access.
+Limits are one CPU, 384 MiB of memory and 160 processes or threads. The
+main database is capped at 1 GiB, with separate journal and temporary files.
+The parent closes the control pipe to shut down the server.
+
+**Editor preview.** The editor receives an unlogged launch path. The
+browser resolves it against the editor's origin, including any local port
+assigned by SSH or VS Code. The listener exchanges the launch secret for
+a project-scoped, HTTP-only cookie and redirects to a clean URL. The
+visitor's chat cookie has its own lifetime. Local sign-in links use this
+same route. Shared sign-in links use the public HTTPS address.
+
+The listener checks the host and requires a matching origin on writes.
+It serves the installed page and script directly. Only visitor API requests
+go to `visitor.sock`, with the visitor cookies and protocol version. The
+preview accepts bounded JSON and image responses and scopes returned
+cookies to this project. The editor token stays out of the visitor page
+and the container.
+
+**Private relay.** Only the private Unix socket accepts relay requests.
+The container generates the protocol token and supplies it on that socket.
+Root passes the socket path only to the relay process. A workflow or
+project import cannot name a socket. On native Linux the host pins the
+socket inode before connecting. On Docker Desktop, where the VM boundary
+prevents sharing sockets, the host forwards each connection over Docker
+stdio. The container handles relay HTTP requests on both paths. The relay reads from
+zero on first use because this queue belongs to the project from creation.
+
+**Remote sharing.** An operator starts sharing explicitly for the current
+run. Only the public visitor socket gets a second loopback listener. A
+temporary Cloudflare tunnel or the operator's HTTPS reverse proxy forwards
+the visitor page and API. A dedicated HTTPS domain and fixed proxy port
+give a stable path across starts. Stopping sharing leaves local chat and
+the relay running. Stopping the workflow disables preview and closes the
+sharing port and any managed tunnel. The editor stays available. Exports
+carry the hosting choice and exclude live sharing grants, sessions, login
+links, the chat database and relay credentials.
+
+**Identity.** The operator verifies a visitor and issues
+a one-time link for a stable account ID. [Memory §3](memory.md#3-identity)
+covers session and account boundaries. Invites still govern admission.
+
+The rest of this document describes external deployment and the common
+visitor and relay protocol. The HTTPS provider rules apply to external
+hosting. The standalone page, session routes and private socket paths
+belong to the managed version.
+
+## External hosting
 
 A business builds a Semagentic workflow to talk with its customers. It wants
 that workflow on its own website, as a bubble in the corner of each page. A
@@ -39,20 +109,20 @@ One business serves many of its own customers:
 ```
 one business
   ├── one Semagentic install, running the workflow
-  └── one chat service on the business's own site, with one table
+  └── one chat server on the business's own site, with one table
           ├── visitor Ana  ──►  her own chat  ──►  her own conversation in the install
           ├── visitor Ben  ──►  his own chat  ──►  his own conversation in the install
           └── every other visitor, each with a chat of their own
 ```
 
 - **The business runs one Semagentic install.** It serves the workflow.
-- **The business runs one chat service, on its own site.** That one service
+- **The business runs one chat server, on its own site.** That one chat server
   serves every visitor to the site. All their messages go in one table.
-- **Each visitor gets a chat of their own.** The chat service gives each chat
+- **Each visitor gets a chat of their own.** The chat server gives each chat
   a name of its own, its chat id, and tells visitors apart by it. The install
   gives each chat its own conversation, all with the same workflow.
 - **Nothing is shared between businesses.** A second business runs its own
-  install and its own chat service. Nobody runs one chat service for many
+  install and its own chat server. Nobody runs one chat server for many
   businesses ([What this does not do](#what-this-does-not-do)).
 
 ### The three parts
@@ -60,15 +130,15 @@ one business
 The design has three parts:
 
 - a **chat server channel** in Semagentic, beside Telegram, Discord and Slack;
-- a **chat service**: five web endpoints and a database table, on the store's
+- a **chat server**: five web endpoints and a database table, on the store's
   own site;
 - a **chat page**: one script file that draws the bubble.
 
 Semagentic writes all three. The install runs the channel. The store runs the
-chat service and the chat page on its own site, and looks after them.
+chat server and the chat page on its own site, and looks after them.
 
-The install still never serves a page to strangers, and it still listens for
-no connections (§1.7). The relay asks the store's site for new messages, the
+With external hosting the install serves no visitor page and accepts no
+inbound channel connections (§1.7). The relay asks the store's site for new messages, the
 same way it asks Telegram. So the workflow can run anywhere: a hosted machine,
 an office server, or a laptop behind a home router.
 
@@ -83,12 +153,12 @@ an office server, or a laptop behind a home router.
 | developer | whoever builds and looks after the store's site, often someone the business hires |
 | visitor | one of the business's customers, typing into the bubble |
 | chat | one visitor's conversation with the workflow |
-| chat id | the name the chat service gives a chat; every message carries one, so everyone can tell whose it is |
-| message id | the number the chat service gives each message and reply, from one counter shared by every chat |
-| chat service | the API endpoints and the table, running on the store's site |
-| row | one message or one reply, as the chat service keeps it in its table |
-| chat page | the script file that draws the bubble and talks to the chat service |
-| service token | the secret the relay shows the chat service to prove it is the owner's install |
+| chat id | the name the chat server gives a chat; every message carries one, so everyone can tell whose it is |
+| message id | the number the chat server gives each message and reply, from one counter shared by every chat |
+| chat server | the API endpoints and the table, running on the store's site |
+| row | one message or one reply, as the chat server keeps it in its table |
+| chat page | the script file that draws the bubble and talks to the chat server |
+| chat server token | the secret the relay shows the chat server to prove it is the owner's install |
 
 The owner and the store are the same business. The doc gives them two names
 because the two roles run different software: the owner runs the install, and
@@ -99,30 +169,30 @@ the store runs the website.
 ```
  visitor's browser               store's site                        install (anywhere)
 ┌────────────────┐            ┌─────────────────────┐             ┌───────┐    ┌──────┐
-│  chat page     │  sends ──► │  chat service       │ ◄── asks ── │ relay │ ─► │ root │ ─► workflow
+│  chat page     │  sends ──► │  chat server        │ ◄── asks ── │ relay │ ─► │ root │ ─► workflow
 │  (the bubble)  │ ◄── asks   │  5 endpoints        │  replies ─► │       │ ◄─ │      │
 └────────────────┘            │  1 table            │             └───────┘    └──────┘
                               └─────────────────────┘
 ```
 
 Every arrow is an ordinary web request. Nothing stays connected. Both the chat
-page and the relay ask the chat service for what is new, every few seconds.
+page and the relay ask the chat server for what is new, every few seconds.
 
 | Part | Who writes it | Who runs it |
 |---|---|---|
 | Chat server channel: settings, relay plugin, editor panel | Semagentic | the owner, in the install |
 | Cap on open chats, limit on message length | Semagentic | the owner, in the install |
 | Chat page | Semagentic | the store, as a file on its site |
-| Chat service | Semagentic writes a ready-made one; a developer may write their own from [The protocol](#the-protocol) | the store, on its site |
+| Chat server | Semagentic writes a ready-made one; a developer may write their own from [The protocol](#the-protocol) | the store, on its site |
 
-**Why the store runs the chat service.** The store already runs a website. The
-chat service is five more endpoints on it. Nobody else has to keep a public
+**Why the store runs the chat server.** The store already runs a website. The
+chat server is five more endpoints on it. Nobody else has to keep a public
 service running for the store.
 
 **Which stores can run it.** A site that runs its own server code can: a custom
 site, or one on hosting that runs PHP or Python. A site builder that runs no
 code of its owner's cannot. Such a store needs someone else to run the chat
-service for it. That is outside this design
+server for it. That is outside this design
 ([What this does not do](#what-this-does-not-do)).
 
 **Why ordinary requests, and not a connection held open.** A held connection
@@ -137,8 +207,8 @@ This is one visitor's message, at a glance.
 the same steps when several visitors write at once.
 
 1. A visitor types a question into the bubble. The chat page sends it to the
-   chat service (**Send a message**). The service saves it as message 42.
-2. The relay asks the chat service for messages after 41 (**Get new messages**)
+   chat server (**Send a message**). The chat server saves it as message 42.
+2. The relay asks the chat server for messages after 41 (**Get new messages**)
    and gets message 42.
 3. The relay hands the message to root. Root checks that this visitor may talk
    to the workflow (admission, §1.7). It starts or continues the visitor's
@@ -146,7 +216,7 @@ the same steps when several visitors write at once.
 4. Root records 42 as the last message read, so a restart does not ask for it
    again.
 5. The workflow's answer goes back through the relay, which sends it to the
-   chat service (**Post a reply**). The service saves it as message 43.
+   chat server (**Post a reply**). The chat server saves it as message 43.
 6. The visitor's chat page asks for anything new in its chat
    (**Get the chat**). It gets message 43 and shows it.
 
@@ -156,16 +226,16 @@ the table until the visitor's chat page next asks.
 
 **Root's short notices travel the same way.** Root tells a chat when a message
 is queued, when work starts, and when a request ends without a reply. These
-reach the chat service as ordinary replies, and the chat page shows them like
+reach the chat server as ordinary replies, and the chat page shows them like
 any other.
 
 ## The protocol
 
-This section is for a developer building a chat service. It says what to
-build, and why each rule is there. A service that follows it works with any
+This section is for a developer building a chat server. It says what to
+build, and why each rule is there. A chat server that follows it works with any
 Semagentic install.
 
-A chat service does three jobs:
+A chat server does three jobs:
 
 1. It takes messages from visitors' browsers and keeps them.
 2. It hands those messages to the relay, and keeps the relay's replies.
@@ -175,7 +245,7 @@ A chat service does three jobs:
 one **row** in that table. So is each reply the workflow sends back. A row
 holds the text, which chat it belongs to, and whether it is a visitor's
 message (`in`) or a reply (`out`).
-[What the service stores](#what-the-service-stores) lists every column.
+[What the chat server stores](#what-the-chat-server-stores) lists every column.
 
 Two values in each row make all three jobs work: the **chat id**, which says
 whose the row is, and the **message id**, which says what is new. The next
@@ -184,11 +254,11 @@ three parts explain them, with an example. The endpoints come after.
 ### Chat ids: telling visitors apart
 
 Every visitor gets a chat id the first time their browser talks to the
-service. Every row the service stores carries the chat id of the chat it
-belongs to. That is how the service and the relay know which message is
+chat server. Every row the chat server stores carries the chat id of the chat it
+belongs to. That is how the chat server and the relay know which message is
 whose.
 
-- **The service makes the chat id.** It is a random value, such as
+- **The chat server makes the chat id.** It is a random value, such as
   `c_9f3a71d2e0b84c55`.
 - **The relay only passes it along.** It never makes one up and never changes
   one. When the workflow answers, the relay sends the reply with the same chat
@@ -197,31 +267,29 @@ whose.
   conversation when the visitor writes, and continues it until it ends.
   The next message then starts a new conversation under the same chat id.
 
-**How the service knows which browser is which.** The browser holds a cookie.
-The service keeps a mapping from the cookie to the chat id:
+**How the chat server knows which browser is which.** The browser holds a cookie.
+The chat server keeps a mapping from the cookie to the chat id:
 
 ```
-cookie in the browser   ──  the service's mapping  ──►   chat id     ──►   that chat's rows
+cookie in the browser   ──  the chat server's mapping  ──►   chat id     ──►   that chat's rows
 s_Xq7Lw0… (secret)                                       c_9f3a71d2…
 ```
 
 The cookie and the chat id are two different random values, on purpose:
 
 - **The cookie is a secret.** Whoever holds it can read the chat. Only the
-  browser and the service ever have it.
+  browser and the chat server ever have it.
 - **The chat id is not a secret.** The relay, the install and the owner all
   see it. It appears in the install's records and in the editor. Because it is
   not the cookie, seeing it gives no way to read the chat.
 
 The cookie holds at least 128 random bits. It is set `HttpOnly`, `Secure` and
-`SameSite=Lax`, on the visitor's first message. The service stores a hash of
+`SameSite=Lax`, on the visitor's first message. The chat server stores a hash of
 it, not the cookie itself.
 
-**A signed-in shopper** can use their account as the chat id instead, such as
-`account:1234`, with their name as the row's `name`. The service then finds
-the chat from the site's login rather than from a cookie. The shopper gets the
-same chat on every device, and the workflow knows which customer it is talking
-to.
+**A signed-in shopper** is told apart by cookie too. The site's server also
+names their account in a signed note, and the chat keeps that identity
+([Signed-in shoppers](#signed-in-shoppers-the-identity-note)).
 
 **A visitor who clears their cookies** gets a new chat id, and so a new chat.
 Their old chat stays in the table until it is deleted.
@@ -229,7 +297,42 @@ Their old chat stays in the table until it is deleted.
 **What a chat id may contain:** 1 to 128 characters, each a letter, a digit,
 `_`, `:` or `-`. The relay drops a message whose chat id breaks this rule.
 
-### Message ids: one counter for the whole service
+### Signed-in shoppers: the identity note
+
+The chat server runs on the store's site, so it receives the store's login cookie.
+It cannot read it: only the store's own code knows what it means. So the
+store's server tells the chat server who is signed in, in a short note it signs.
+The install uses it to remember each shopper across chats
+([memory.md](memory.md)).
+
+- **The secret.** `python -m chat_serv make-identity-secret` makes a secret and
+  keeps it in the chat server's database, in a table of its own. The store's
+  server is given the same secret. A new secret replaces the old one, and
+  notes signed with the old one fail.
+- **The note.** `<payload>.<signature>`, both base64url; padding is accepted.
+  The payload is JSON: `{"sub": "<account id>", "email": "<address>", "exp":
+  <unix seconds>}`. `sub` is 1 to 256 characters and `email` at most 254,
+  neither with control characters. The signature is HMAC-SHA256 of the
+  payload's base64url text, keyed with the secret as UTF-8. A note is at most
+  2,048 characters.
+- **Where it travels.** The store's server writes it on the bubble's script
+  tag as `data-identity`. The page sends it with every visitor request in a
+  `Semagentic-Identity` header.
+- **The check.** Every visitor request but **Get an image** that carries a note
+  has it checked. A wrong signature or malformed payload is refused with 403
+  and code `identity_refused`, a passed `exp` with 403 and `identity_expired`,
+  and any note while the chat server has no secret with 403 and
+  `no_identity_secret`. A refused note is never treated as no note: the page
+  stops and asks the visitor to reload.
+- **One identity per chat.** The chat server records the account and email a chat
+  started with, on the chat's cookie mapping. A request whose identity has
+  another account (another account signed in, the shopper signed out, or a
+  visitor who was not signed in signed in) ends that chat, clears the cookie
+  with `Max-Age=0`, and is answered as a request with no chat. A message then
+  starts a new chat with a new cookie. The same account with a new email
+  keeps its chat.
+
+### Message ids: one counter for the whole chat server
 
 Every row gets a message id when it is written. It is a whole number, taken
 from **one counter shared by every chat**. Visitors' messages and the
@@ -270,14 +373,14 @@ once, after the last id it handled.
 2. Root now has two conversations, one for `c_ana` and one for `c_ben`. They
    run side by side.
 3. Ana's answer is ready first. The relay posts it with `chat: c_ana`. The
-   service writes it as row 43.
+   chat server writes it as row 43.
 4. Ana writes again, and that is row 44. The relay asks for messages after 42
    and gets only 44. Row 43 is a reply, and the relay is never sent replies.
 5. Ben's answer is posted with `chat: c_ben` and becomes row 45. Ana's second
    answer is posted with `chat: c_ana` and becomes row 46.
 
 **What each chat page sees.** A chat page asks only for its own chat. The
-service finds the chat from the page's cookie, and returns that chat's rows
+chat server finds the chat from the page's cookie, and returns that chat's rows
 and no others.
 
 | Whose page asks | It gets rows |
@@ -313,7 +416,7 @@ messages after its cursor and carries on. Messages visitors sent while the
 install was off have been waiting in the table, and arrive then.
 
 **The very first time**, the relay has no cursor. It asks without `after`. The
-service answers with no messages, and with `latest`: the highest id it has
+chat server answers with no messages, and with `latest`: the highest id it has
 given out. The relay takes that as its cursor. So a new install starts from
 now, and is not handed the store's old chats.
 
@@ -321,14 +424,14 @@ now, and is not handed the store's old chats.
 
 - HTTPS only, on port 443. The install's egress proxy opens no other port.
 - An address other than the install's own machine. The egress proxy runs in a
-  container, where `localhost` is the container. A chat service on the same
+  container, where `localhost` is the container. A chat server on the same
   machine is tested through a public HTTPS address, such as a tunnel's.
 - Request and answer bodies are JSON, in UTF-8. The one exception is an
   image's bytes, answered by **Get an image**.
 - Every request carries the header `Semagentic-Chat-Server: 0.1.0`, the
   caller's protocol version ([Versions](#versions)). The one exception is
   **Get an image**, because an `<img>` element cannot send a header.
-- Every answer carries the service's protocol version, as `"version":
+- Every answer carries the chat server's protocol version, as `"version":
   "0.1.0"`, errors included.
 - Every successful answer is status 200.
 - Every error answer has the body `{"error": "what went wrong", "code":
@@ -341,31 +444,31 @@ example `https://shop.example/chat/api`. The owner enters that address in
 the install. The paths below are relative to it.
 
 **The version header also protects visitors.** A browser will not send a
-custom header from another site's page unless the service allows it, through
-CORS. The service must not allow it. So another site cannot post messages as a
+custom header from another site's page unless the chat server allows it, through
+CORS. The chat server must not allow it. So another site cannot post messages as a
 visitor.
 
 | Status | Meaning | Returned by |
 |---|---|---|
 | 200 | done | all five |
 | 400 | malformed request, empty text, an image that is not what it says, a missing version (code `version`), or one of another major version (code `incompatible_version`) | all but Get an image |
-| 401 | the service token is missing or wrong | the relay's two |
-| 404 | code `unknown_chat`: a reply for a chat id the service has never had; or no such image in this visitor's chat | Post a reply, Get an image |
+| 401 | the chat server token is missing or wrong | the relay's two |
+| 404 | code `unknown_chat`: a reply for a chat id the chat server has never had; or no such image in this visitor's chat | Post a reply, Get an image |
 | 405 | the wrong method for the path | all five |
 | 413 | text or an image too large | Send a message, Post a reply |
-| 429 | too many requests; the `Retry-After` header says how many seconds to wait | any the service limits |
+| 429 | too many requests; the `Retry-After` header says how many seconds to wait | any the chat server limits |
 
 ### Versions
 
 The protocol's version is the version of the Semagentic release that speaks
 it, such as `0.1.0`. An install of Semagentic 0.1.0 speaks protocol 0.1.0, and
-so does the ready-made chat service that ships with it. A chat service written
+so does the ready-made chat server that ships with it. A chat server written
 from this document states the Semagentic version of the document it followed.
 
 **Two versions are compatible when their major numbers match.** Protocol
 0.1.0 and 0.9.2 work together, and so do 1.0.0 and 1.4.0. This holds both
-ways: an older chat service works with a newer install, and a newer chat
-service with an older install.
+ways: an older chat server works with a newer install, and a newer chat
+server with an older install.
 
 What makes that true:
 
@@ -373,14 +476,14 @@ What makes that true:
    add an optional field, or a new endpoint. It never removes or renames one,
    and never changes what one means. A change that would break an older side
    waits for the next major version. Semagentic's 0.x releases are one major
-   version, so every 0.x install and chat service work together.
+   version, so every 0.x install and chat server work together.
 2. **Each side ignores a field it does not know.** So a newer side can send a
    field an older side has never heard of.
 3. **A side uses a newer feature only with a side that has it.** A field or
    endpoint added in version X.Y is used only when the other side's version is
-   at least X.Y. The service learns the relay's version from the request
-   header, and the relay learns the service's from every answer.
-4. **A different major version is refused, by either side.** The service
+   at least X.Y. The chat server learns the relay's version from the request
+   header, and the relay learns the chat server's from every answer.
+4. **A different major version is refused, by either side.** The chat server
    answers 400 with code `incompatible_version`, and its own version in the
    body. The relay stops the channel and says both versions. A missing or
    malformed version is refused the same way, with code `version`.
@@ -392,12 +495,12 @@ after it, such as `0.1.0rc1`. Only the three numbers count.
 
 | Endpoint | Called by | Proves who it is with |
 |---|---|---|
-| `POST /visitor/messages` — Send a message | the chat page | the cookie |
-| `POST /visitor/end` — End the chat | the chat page | the cookie |
-| `GET /visitor/chat` — Get the chat | the chat page | the cookie |
+| `POST /visitor/messages` — Send a message | the chat page | the cookie, and the identity note if the page has one |
+| `POST /visitor/end` — End the chat | the chat page | the cookie, and the identity note if the page has one |
+| `GET /visitor/chat` — Get the chat | the chat page | the cookie, and the identity note if the page has one |
 | `GET /visitor/images/<id>` — Get an image | the chat page's `<img>` | the cookie |
-| `GET /relay/messages` — Get new messages | the relay | the service token |
-| `POST /relay/replies` — Post a reply | the relay | the service token |
+| `GET /relay/messages` — Get new messages | the relay | the chat server token |
+| `POST /relay/replies` — Post a reply | the relay | the chat server token |
 
 #### Send a message: `POST /visitor/messages`
 
@@ -412,14 +515,17 @@ Cookie: semagentic_chat=s_Xq7Lw0…
 {"text": "Do you ship to Canada?"}
 ```
 
-The service:
+The chat server:
 
 1. Refuses empty text with 400, and text over 8,000 characters with 413.
-2. Finds the chat from the cookie. With no cookie, it creates the chat: a new
-   chat id, a new cookie, the mapping between them, and a `Set-Cookie` header
-   on the answer.
-3. Refuses a visitor who is sending too fast with 429.
-4. Writes a row: a new message id, the chat id, direction `in`, the visitor's
+2. Checks the identity note, if there is one
+   ([Signed-in shoppers](#signed-in-shoppers-the-identity-note)).
+3. Finds the chat from the cookie. With no cookie, or a chat that started with
+   another account, it creates the chat: a new chat id, a new cookie, the
+   mapping between them with the note's account and email, and a `Set-Cookie`
+   header on the answer.
+4. Refuses a visitor who is sending too fast with 429.
+5. Writes a row: a new message id, the chat id, direction `in`, the visitor's
    name if it knows one, and the text.
 
 ```json
@@ -427,13 +533,13 @@ The service:
 ```
 
 **Invites are ordinary messages.** The chat page sends `/invite K7P2QX9M`
-through this same endpoint, and the service stores it like any other text.
+through this same endpoint, and the chat server stores it like any other text.
 Root recognises it ([The chat page](#the-chat-page)).
 
 #### End the chat: `POST /visitor/end`
 
 The page sends the protocol header and its cookie, with no request body. The
-service uses only the cookie to find the chat, never a caller-supplied chat id.
+chat server uses only the cookie to find the chat, never a caller-supplied chat id.
 It writes an end marker in the same ordered stream as visitor messages and
 returns `{"version": "0.1.0", "id": "45"}`. Repeating the request before the
 visitor sends another message returns the same end id. With no chat to end or
@@ -454,7 +560,7 @@ Semagentic-Chat-Server: 0.1.0
 Cookie: semagentic_chat=s_Xq7Lw0…
 ```
 
-The service:
+The chat server:
 
 1. Finds the chat from the cookie. With no cookie, it answers with an empty
    list and creates nothing.
@@ -496,7 +602,7 @@ GET /chat/api/visitor/images/47
 Cookie: semagentic_chat=s_Xq7Lw0…
 ```
 
-The service:
+The chat server:
 
 1. Finds the chat from the cookie.
 2. Answers with the image's bytes and its type, such as `Content-Type:
@@ -512,7 +618,7 @@ browser leaves off another site's image requests.
 
 **Serve it as an image and nothing else.** Send `X-Content-Type-Options:
 nosniff`, so a browser never reads the bytes as anything but the type named.
-The ready-made service also sends `Content-Security-Policy: default-src
+The ready-made chat server also sends `Content-Security-Policy: default-src
 'none'`, for a visitor who opens the image in a tab of its own.
 
 #### Get new messages: `GET /relay/messages`
@@ -522,10 +628,10 @@ The relay calls it over and over, as long as the channel runs.
 ```
 GET /chat/api/relay/messages?after=42&wait=25
 Semagentic-Chat-Server: 0.1.0
-Authorization: Bearer <service token>
+Authorization: Bearer <chat server token>
 ```
 
-The service:
+The chat server:
 
 1. Refuses a missing or wrong token with 401.
 2. Returns `in` rows from **every** chat with an id greater than `after`,
@@ -537,18 +643,26 @@ The service:
   "version": "0.1.0",
   "latest": "44",
   "messages": [
-    {"id": "44", "chat": "c_ana", "name": "", "text": "How long does it take?"}
+    {"id": "44", "chat": "c_ana", "name": "", "text": "How long does it take?",
+     "account": "1234", "email": "ana@example.com"}
   ]
 }
 ```
 
 | Field | Meaning |
 |---|---|
-| `latest` | the highest id the service has given out, to any row |
+| `latest` | the highest id the chat server has given out, to any row |
 | `id` | the message's id |
 | `chat` | the chat it belongs to |
-| `name` | what to call the visitor, or empty if the service does not know |
+| `name` | what to call the visitor, or empty if the chat server does not know |
 | `text` | what the visitor typed |
+| `account` | the store account the chat started with, or empty for a visitor who was not signed in |
+| `email` | that account's email, or empty |
+
+`account` and `email` are additive within protocol 0.x: a chat server that sends
+neither has no signed-in visitors. The relay drops a message whose `account`
+or `email` is not text within its limit, has control characters, or has an
+email without an account.
 
 When an answer holds 100 messages, the relay asks again at once, after the
 last id it got.
@@ -564,7 +678,7 @@ The relay calls it when the workflow answers a chat.
 ```
 POST /chat/api/relay/replies
 Semagentic-Chat-Server: 0.1.0
-Authorization: Bearer <service token>
+Authorization: Bearer <chat server token>
 Content-Type: application/json
 
 {"reply_id": "r_5b0e2c9a41d7f683", "chat": "c_ana", "text": "About a week."}
@@ -588,7 +702,7 @@ The relay sends a reply's text first, then each of its images as a reply of
 its own. So one request carries at most one image, and the visitor sees them
 in that order.
 
-The service:
+The chat server:
 
 1. Refuses a missing or wrong token with 401.
 2. Refuses a reply that has both `text` and `image` with 400.
@@ -600,7 +714,7 @@ The service:
 5. Refuses a chat id it has never had with 404 and code `unknown_chat`.
 6. Refuses late replies to an ended chat with 409 and code `chat_ended`.
    A reply can include `in_reply_to`, the originating visitor message id as
-   a string, so the service can refuse it even after a new conversation starts.
+   a string, so the chat server can refuse it even after a new conversation starts.
 7. Writes a row: a new message id, the chat id, direction `out`, the text or
    the image, and the `reply_id`.
 
@@ -609,14 +723,14 @@ The service:
 ```
 
 **Why `reply_id`.** The relay sends a reply again when it gets no answer: the
-answer may have been lost on its way back. The `reply_id` lets the service see
+answer may have been lost on its way back. The `reply_id` lets the chat server see
 that the second copy is the same reply, so the visitor does not get it twice.
 
 **A reply to a visitor who has left is still saved.** They see it when they
 come back, as long as their cookie is still there.
 
 **The text is Markdown**, as the workflow wrote it. The chat page decides how
-to show it. The service accepts at least 16,000 characters. The relay splits a
+to show it. The chat server accepts at least 16,000 characters. The relay splits a
 longer reply into several, at line breaks.
 
 **An image's request is large.** A 10 MiB image is about 14 MiB as base64.
@@ -626,14 +740,14 @@ The site's web server must let a request that size through to
 ### Holding a request open: `wait`
 
 Both "Get" endpoints take `wait`, the longest the caller is willing to wait,
-in seconds. The service may use it or ignore it:
+in seconds. The chat server may use it or ignore it:
 
 - **Answering at once** is always correct, even with nothing new.
 - **Holding the request** until something arrives, or until `wait` seconds
   pass, makes replies appear sooner and means fewer requests. It also keeps a
   server worker busy for that time, which some hosts cannot spare.
 
-### What the service stores
+### What the chat server stores
 
 One table holds every message and reply:
 
@@ -649,37 +763,47 @@ One table holds every message and reply:
 | `image_type`, `image`, `alt` | on a reply that is an image: its type, its bytes, and what it shows |
 
 The cookie-to-chat mapping lives in a second small table, or in the site's
-ordinary session store. It holds the cookie's hash and the chat id.
+ordinary session store. It holds the cookie's hash, the chat id, and the
+account and email the chat started with. A third table holds the identity
+secret, kept as it is because checking a signature needs it.
 
-**How long chats are kept** is the store's choice. The ready-made service
+**How long chats are kept** is the store's choice. The ready-made chat server
 deletes rows after 30 days.
 
-### The service token
+### The chat server token
 
-- The service makes it, from a setup command or an admin page: 32 random
+- The chat server makes it, from a setup command or an admin page: 32 random
   bytes, shown once.
 - The owner enters it in the install as the secret `CHAT_SERVER_TOKEN`.
-- The service stores only its hash, and compares tokens in constant time.
-- To change it, the service makes a new one, and the old one stops working.
+- The chat server stores only its hash, and compares tokens in constant time.
+- To change it, the chat server makes a new one, and the old one stops working.
 
-### Building a chat service: a checklist
+### Building a chat server: a checklist
 
 1. Create the message table and the cookie mapping.
-2. Make the service token.
+2. Make the chat server token.
 3. Build the API endpoints.
 4. Check the `Semagentic-Chat-Server` header on every request but **Get an image**:
    refuse a missing version, and one of another major version
-   ([Versions](#versions)). Put the service's own version in every answer.
+   ([Versions](#versions)). Put the chat server's own version in every answer.
 5. Check that each image's bytes are the type it is called, take no other
    types, and serve images only to their own chat.
 6. Write rows one at a time, so ids never appear out of order.
 7. Limit how fast one visitor may send.
-8. Send no CORS headers, so no other site can call the visitor endpoints.
-9. Let a request of about 14 MiB through to `/relay/replies`.
-10. Delete old chats on a schedule.
-11. Serve the chat page file, and add its script line to the site's pages.
+8. To know signed-in shoppers, keep an identity secret, check each request's
+   note, and keep one identity per chat
+   ([Signed-in shoppers](#signed-in-shoppers-the-identity-note)).
+9. Send no CORS headers, so no other site can call the visitor endpoints.
+10. Let a request of about 14 MiB through to `/relay/replies`.
+11. Delete old chats on a schedule.
+12. Serve the chat page file, and add its script line to the site's pages.
 
 ## The chat page
+
+The [UI style guide](../ui/style-guide.md) covers the standalone visitor
+page and the embedded widget. The chat script carries its styles in a
+shadow root and follows the device's light or dark theme. A site can set
+`data-color` for its own accent. Neither mode depends on editor assets.
 
 One script file. The store serves it from its own site and adds one line to
 each page:
@@ -688,8 +812,10 @@ each page:
 <script src="/chat/semagentic-chat.js" data-api="/chat/api" defer></script>
 ```
 
-`data-api` is the chat service's base address. A few more `data-` attributes
-set the bubble's title, its first line, and its colour.
+`data-api` is the chat server's base address. A few more `data-` attributes
+set the bubble's title, its first line, and its colour. `data-identity`
+carries the signed note for a signed-in shopper, which the page sends as the
+`Semagentic-Identity` header.
 
 **What it does:**
 
@@ -699,12 +825,14 @@ set the bubble's title, its first line, and its colour.
 - It draws inside a shadow root, which keeps the store's styles from changing
   the bubble and the bubble's styles from changing the store's page.
 - While the panel is open, it asks **Get the chat** every 2 seconds. If the
-  service holds requests open, it keeps one request waiting instead.
+  chat server holds requests open, it keeps one request waiting instead.
 - While the panel is closed, it asks every 60 seconds. If the workflow has said
   something new, it shows a dot on the button. Hiding the panel does not end
   the chat; **End chat** clears the panel and queues an explicit end.
 - After a reload it reads the last 50 items and shows those after the most
   recent end marker, if any.
+- When the chat server refuses its identity note, it stops asking and says to
+  reload the page, which brings a fresh note.
 - It makes no request to any other site, and it tracks nothing.
 
 **How it shows the workflow's text.** The workflow writes Markdown. The page
@@ -745,10 +873,15 @@ the channel's admission (§1.7):
 - **Invited**, for a chat meant for some people only. Each of them redeems an
   invite code first.
 
-**The install trusts the chat service about who sent a message.** It gives the
-service the same trust it gives Telegram's sender ids. The owner chooses which
-service to trust by entering its address and token. Usually it is the owner's
+**The install trusts the chat server about who sent a message.** It gives the
+chat server the same trust it gives Telegram's sender ids. The owner chooses which
+chat server to trust by entering its address and token. Usually it is the owner's
 own site.
+
+**The install trusts the chat server about who is signed in**, in the same
+way. A message's `account` and `email` reach root and no further: root maps
+the account to an opaque user id and binds that user's memory to the
+conversation ([memory.md](memory.md)). No task sees the account or the email.
 
 **A visitor is a channel sender, and nothing more.** A visitor cannot approve
 a tool or change the workflow (§1.7). Approvals are not delivered into a chat
@@ -768,7 +901,7 @@ In `relay/spec.py`:
   the project file accept it.
 - `DEFAULT_ADMISSION` gives it `anyone`, as Discord and Slack have: the site
   decides who sees the bubble.
-- `ChannelSpec` gains `service_url`, the chat service's base address. It must
+- `ChannelSpec` gains `service_url`, the chat server's base address. It must
   be `https`, on the default port, not `localhost` or a loopback address, with
   no user name, query or fragment.
 - The channel's allowed host is the host in `service_url`, not a fixed list
@@ -831,7 +964,7 @@ failed, as on other channels, because waiting holds the relay's command loop.
 Then each of the reply's images goes as a reply of its own, under its own
 `reply_id`, with a 60-second timeout. Root sends only PNG, JPEG, WebP and GIF,
 each up to 10 MiB, at most ten to a reply. The plugin checks the type again,
-because the service serves the image under it, and cuts `alt` to 1,000
+because the chat server serves the image under it, and cuts `alt` to 1,000
 characters.
 
 **Each piece maps to an `InboundMessage`** like this:
@@ -843,13 +976,13 @@ characters.
 | `sender_label`, `conversation_label` | `name`, or `Visitor` and the chat id's last four characters |
 | `message_id`, `reply_to` | `id` |
 | `text` | `text` |
+| `user_account`, `user_email` | `account`, `email` |
 
 ### The cap on open chats
 
-designs.md says a channel open to anyone has no cap on how many conversations
-run at once. Each open conversation runs its own supervisor and containers. A
-public bubble could start dozens at once, and every one spends the owner's
-model credit.
+Each open conversation runs its own supervisor and containers. A public
+bubble could start dozens at once, and every one spends the owner's model
+credit.
 
 - `ChannelSpec.max_open_chats` is the most conversations on a channel that may
   be open at once. An open conversation is one whose supervisor is running.
@@ -860,9 +993,9 @@ model credit.
   told the chat is busy and to try again in a few minutes. Nothing starts.
 - A message to a conversation that is already open is never refused by the
   cap. A visitor mid-conversation is not cut off.
-- A chat server channel starts with a cap of 10. Telegram, Discord and Slack start with
-  no cap, so their behaviour does not change. The owner can set a cap on any
-  of them.
+- Chat server, Telegram, Discord and Slack each default to 100 concurrent
+  chats. The owner can set **Max concurrent chats** to a whole number from
+  1 to 1,000 on each channel.
 - The Direct chat channel is never capped. Only the owner uses it.
 
 The cap limits how many chats run at the same time. It does not limit what
@@ -880,9 +1013,9 @@ they spend over a day ([Decisions still open](#decisions-still-open)).
   address, which is not secret. It never carries the token.
 - **The editor** (`web/workflow.js`) adds a `chat_server` entry to `CHANNELS`,
   labelled "Chat server", with a plain chat icon rather than a brand icon. Its
-  setup line says to set up the chat service on the site, then copy its token
+  setup line says to set up the chat server on the site, then copy its token
   and its address. The Configure panel adds the address. It hides the
-  rendering choice. Every channel's panel gains the open-chats cap. A new
+  rendering choice. Every channel's panel includes **Max concurrent chats**. A new
   invite is shown as `/invite CODE`, and the setup steps say that any page of
   the site also takes it as `?chat_invite=CODE`.
 - **Error codes** follow the repo's rule. The plugin's errors carry
@@ -892,27 +1025,31 @@ they spend over a day ([Decisions still open](#decisions-still-open)).
 
 | Risk | What stops it |
 |---|---|
-| A stranger floods the bubble | the service's per-visitor rate limit; the install's length limit; the install's cap on open chats |
+| A stranger floods the bubble | the chat server's per-visitor rate limit; the install's length limit; the install's cap on open chats |
 | A visitor reads someone else's chat | the cookie is random and `HttpOnly`; **Get the chat** returns only the cookie's own chat; the chat id the install sees is not the cookie |
-| Another site posts as a visitor | the custom version header, which a browser will not send from another site; the service allows no other site |
-| Someone posts replies as the workflow | the relay's endpoints need the service token |
-| The service token is stolen | the service stores only its hash and compares in constant time; the install keeps it in its secret store, read only by the relay; making a new token stops the old one |
+| Another site posts as a visitor | the custom version header, which a browser will not send from another site; the chat server allows no other site |
+| Someone posts replies as the workflow | the relay's endpoints need the chat server token |
+| The chat server token is stolen | the chat server stores only its hash and compares in constant time; the install keeps it in its secret store, read only by the relay; making a new token stops the old one |
 | The workflow's text runs code on the store's site | the chat page never inserts text as HTML, and makes only `http` and `https` links |
-| An image runs code on the store's site | only PNG, JPEG, WebP and GIF are taken, never SVG; the service checks the bytes are the type named, and serves them with `nosniff` |
+| An image runs code on the store's site | only PNG, JPEG, WebP and GIF are taken, never SVG; the chat server checks the bytes are the type named, and serves them with `nosniff` |
+| A visitor signs in to the chat as another shopper | the identity note is signed with a secret only the store's server and the chat server hold; it expires; a chat keeps the identity it started with |
+| The identity secret is stolen | the attacker can sign in to the chat as any shopper, and so reach that shopper's memory through the workflow; making a new secret stops the old one |
 | A visitor loads someone else's image | **Get an image** answers only for an image in the cookie's own chat |
 | The store's site sends the relay huge or malformed answers | the relay's size, count and id checks; its proxy identity reaches only the store's host |
-| The store's site is broken into | the attacker can read the chats and pose as any visitor. They still cannot approve a tool, change the workflow, or make the install reach any other host. This is the same exposure as a chat service such as Telegram. |
+| The store's site is broken into | the attacker can read the chats and pose as any visitor. They still cannot approve a tool, change the workflow, or make the install reach any other host. This is the same exposure as a chat server such as Telegram. |
 | A visitor tries to talk the workflow into misusing a tool | not new to this channel: visitors are hostile input (§1.1), approvals stay with the owner (§1.7) |
 | The relay restarts and asks again from an older cursor | the cursor is checkpointed after each message, so the gap is one message at most; root drops a message it has already seen |
 
 ## What the store is responsible for
 
-- Running the chat service as part of its site, and keeping it working.
-- Applying Semagentic's updates to the chat page and the ready-made service.
+- Running the chat server as part of its site, and keeping it working.
+- Applying Semagentic's updates to the chat page and the ready-made chat server.
 - Looking after the stored chats: who can read them, and how long they are
   kept. They are its customers' data, in its own system.
-- Keeping the service token safe, and making a new one if it leaks.
-- Setting a per-visitor rate limit. The service is the only part that sees
+- Keeping the chat server token safe, and making a new one if it leaks.
+- Keeping the identity secret on its own server, if it signs notes, and making
+  a new one if it leaks.
+- Setting a per-visitor rate limit. The chat server is the only part that sees
   visitors' addresses.
 - Adding the script line to its pages.
 - Telling visitors they are talking to an automated assistant, where the law
@@ -922,28 +1059,30 @@ they spend over a day ([Decisions still open](#decisions-still-open)).
 
 | What | Value | Kept by |
 |---|---|---|
-| A visitor's message | 8,000 characters (`channel_message_max_chars`) | the install; the service also refuses longer |
+| A visitor's message | 8,000 characters (`channel_message_max_chars`) | the install; the chat server also refuses longer |
 | One reply | 16,000 characters; the relay splits longer ones | the relay |
-| One image | 10 MiB, one to a reply, at most ten to the workflow's answer | the install; the service also refuses larger |
-| One request to `/relay/replies` | about 14 MiB, for an image as base64 | the service; the site's web server must let it through |
-| An image's description | 1,000 characters sent; the ready-made service takes 2,000 | the relay |
-| Messages in one answer | 100 | the service; the relay ignores more |
+| One image | 10 MiB, one to a reply, at most ten to the workflow's answer | the install; the chat server also refuses larger |
+| One request to `/relay/replies` | about 14 MiB, for an image as base64 | the chat server; the site's web server must let it through |
+| An image's description | 1,000 characters sent; the ready-made chat server takes 2,000 | the relay |
+| Messages in one answer | 100 | the chat server; the relay ignores more |
 | One answer to the relay | 1 MiB | the relay |
-| How long a request may be held | 25 seconds | the service chooses, up to this |
+| How long a request may be held | 25 seconds | the chat server chooses, up to this |
 | The relay's pause after an empty answer | 2 seconds, counted from when it last asked | the relay |
 | The relay's wait after an error | 1 second, doubling to 30 | the relay |
 | The chat page's checks, panel open | every 2 seconds, or one held request | the chat page |
 | The chat page's checks, panel closed | every 60 seconds | the chat page |
-| History shown after a reload | last 50 items | the service |
-| Messages from one visitor | 10 a minute in the ready-made service | the service |
-| New chats from one address | 30 an hour in the ready-made service | the service |
-| Open chats at once | 10 for a chat server channel | the install |
-| How long chats are kept | 30 days in the ready-made service | the service |
-| Service token | 32 random bytes | the service |
-| Cookie value | at least 128 random bits | the service |
+| History shown after a reload | last 50 items | the chat server |
+| Messages from one visitor | 10 a minute in the ready-made chat server | the chat server |
+| New chats from one address | 30 an hour in the ready-made chat server | the chat server |
+| Max concurrent chats | 100 per channel by default | the install |
+| How long chats are kept | 30 days in the ready-made chat server | the chat server |
+| Chat server token | 32 random bytes | the chat server |
+| Identity secret | 32 random bytes | the chat server |
+| Identity note | 2,048 characters; account 256, email 254 | the chat server; the relay checks account and email again |
+| Cookie value | at least 128 random bits | the chat server |
 
-**The load on the store's site.** A service that answers at once gets one
-request from the relay every 2 seconds, about 43,000 a day. A service that
+**The load on the store's site.** A chat server that answers at once gets one
+request from the relay every 2 seconds, about 43,000 a day. A chat server that
 holds requests gets about one every 25 seconds while it is quiet. Each open
 bubble adds one request every 2 seconds. A closed one adds one a minute.
 
@@ -955,10 +1094,10 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
 - **Approvals in the chat.** Approvals go to the owner, never to a visitor
   (§9.1).
 - **Stores on site builders.** Their owners cannot run server code. Someone
-  would have to run a chat service for them, speaking this same protocol.
+  would have to run a chat server for them, speaking this same protocol.
   Nothing in the install would change.
-- **One chat service for many businesses.** Each business runs its own. A
-  shared service would also need a way to keep businesses apart, such as a
+- **One chat server for many businesses.** Each business runs its own. A
+  shared chat server would also need a way to keep businesses apart, such as a
   token for each one. The install's side would not change.
 - **Replies that appear word by word, or a typing indicator.** A reply appears
   whole, when it is done.
@@ -967,50 +1106,46 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
 
 ## Decisions still open
 
-1. **A ready-made service in another language, and how developers get it.**
-   The one built is Python, in `chat/`, outside the `semagentic`
-   package. It runs as-is only on hosts that run Python. PHP runs on more
+1. **A ready-made chat server in another language, and how developers get it.**
+   The Python implementation ships in the wheel as `chat_serv/`. It runs as-is only on hosts that run Python. PHP runs on more
    small-business hosting. Developers get it today by copying the folder.
-2. **The chat server channel's starting cap.** 10 open chats is a guess.
-3. **Spending over a day.** The cap limits chats running at once. It does not
-   stop steady use from adding up. A daily limit would be a separate setting.
-4. **How long the ready-made service keeps chats.** 30 days is a guess.
+2. **How long the ready-made chat server keeps chats.** 30 days is a guess.
 
 ## Status
 
 **Built:**
 
+- `supervisor/builtin_chat.py` owns the container, loopback forwarding,
+  sharing and login commands. `chat_serv/builtin.py` serves those connections.
 - In Semagentic: the `chat_server` channel in `relay/spec.py`, `CHAT_SERVER_TOKEN` in
   `secrets.py`, `relay/plugins/chat_server.py`, the size limit in
   `relay/channel_http.py`, the two root requests, the start check, the cap in
   `supervisor/channel_driver.py`, the project file keys, and the editor's Web
   chat panel.
-- In `chat/`: the API endpoints (`app.py`), the SQLite store
+- In `chat_serv/`: the API endpoints (`app.py`), the SQLite store
   (`store.py`), the chat page (`static/semagentic-chat.js`), a demo page, the
-  `serve` and `make-token` commands.
+  `serve`, `make-token` and `make-identity-secret` commands, and the identity
+  note with one identity per chat.
   `serve --demo` without `--public-url` starts a Cloudflare quick tunnel
   (`tunnel.py`), so a copy on one's own machine is reached the real way,
   through the install's egress proxy, at a public HTTPS address.
 
 **Tests:**
 
+- `tests/test_builtin_chat.py` covers the browser, relay process, hosting
+  changes, account isolation, limits and visitor-only publishing.
 - `tests/test_relay_chat_server.py`: the plugin against a fake `ctx.http`, and the
   channel's settings.
 - `tests/test_chat_server_channel.py`: root's requests, the start check, the
   proxy grant, the cap, and the project file.
-- `tests/test_chat_service.py`: the service, the example with two visitors,
-  and the plugin against a running service over a real socket.
+- `tests/test_chat_server.py`: the chat server, the example with two visitors,
+  and the plugin against a running chat server over a real socket.
 - `tests/test_chat_page.js`: the chat page never makes HTML of the workflow's
   text.
 
 **Not yet done:**
 
 - A live run on a public HTTPS name. The relay needs HTTPS on port 443 with a
-  real certificate, so the service has to be on one. A quick tunnel to a
-  local copy is enough. The ready-made service is told that address with
-  `--public-url`, and reports the service address made from it.
-- Whether §9.1's "Chat server channel" row in
-  [semagentic-architecture.md](semagentic-architecture.md) comes out. §1.7
-  also says the relay only sends text, which replies with images now go past,
-  and says nothing of where the chat service runs. That document is the
-  owner's to change.
+  real certificate, so the chat server has to be on one. A quick tunnel to a
+  local copy is enough. The ready-made chat server is told that address with
+  `--public-url`, and reports the chat server address made from it.

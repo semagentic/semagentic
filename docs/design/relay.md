@@ -3,9 +3,12 @@
 How a message sent from a chat app — Telegram, Slack, and whatever comes after —
 becomes a workflow pass, and how the answer gets back.
 
-**This is a proposal. None of it is built.**
-[designs.md](designs.md) describes the mechanisms that exist in the tree today;
-this describes one that does not yet, so the two are kept apart until it lands.
+This document describes the relay proposal. See [the design guide](designs.md#processes-and-containers)
+for the current process layout. The relay runs on the host. For
+[built-in chat](chat-server.md#built-in-hosting) it polls a private socket
+in the project's chat server container. That connection needs no proxy
+grant. With external hosting the relay polls the website through the proxy.
+
 The section numbers cited as §n.n are
 [semagentic-architecture.md](semagentic-architecture.md)'s.
 
@@ -137,7 +140,7 @@ project's state.
 **Ending a conversation happens in two parts.** `ConversationSupervisors.end`
 removes the registry entry itself. It then starts a thread to stop the child
 supervisor, which keeps `conv/<instance-id>/` and tells the child to keep its
-nodes' memory. `_freeze` has the same two parts.
+nodes' conversation history. `_freeze` has the same two parts.
 
 Removing the entry belongs in the caller. Once `end` returns the conversation is
 unreachable, so the next message on it starts a fresh child rather than reaching
@@ -948,7 +951,7 @@ graph package is asked to.
 3. **Several conversations on one channel.** A workflow receives from one
   channel, which is settled. What is not is what happens when two chats on that
   channel speak — today they would share the one workflow the
-   supervisor holds, its memory and its node workspaces, which is right for one
+   supervisor holds, its conversation history and its node workspaces, which is right for one
    person's two devices and wrong for two people. `allow_from` bounds who may
    speak; it is not multi-user support. A workflow per chat means making
    `Dispatcher` hold several, which is a larger change worth doing on its own.

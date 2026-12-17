@@ -50,7 +50,7 @@ from ..runtime.providers import LOCAL_ENGINES, ProviderKind, ThinkingCapabilitie
 from ..runtime.providers.ollama import context_length_from_show, thinking_from_show
 from ..runtime.providers.openai import max_context_from_models
 from ..system_settings import SYSTEM_DIR
-from .memory import system_dir
+from .settings import system_dir
 
 MODELS_FILE = "last_models.json"
 
