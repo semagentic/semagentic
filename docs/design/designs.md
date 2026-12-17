@@ -396,7 +396,8 @@ This normalization applies to both inline `mapboxRender` data and JSON resource
 responses, including saved conversations, without modifying stored snapshots.
 Nonempty exclusions and other tools' parameters are preserved.
 
-The editor receives invite codes and built-in chat launch and sign-in links
+The built-in Chat server settings handle creating and revoking visitor sign-in
+links, including for new accounts. The editor receives invite codes and built-in chat launch and sign-in links
 without transcript or transport logging. A built-in sign-in code is reusable
 for 24 hours. The container stores its hash and issues separate 24-hour
 sessions. A new code replaces the previous one for that account.
@@ -2944,7 +2945,8 @@ consecutive failures. Stopping the server stops the pass.
 claims its user before rechecking the registry. Root ends the user's chats,
 stops their consolidation, cancels publication of any pending build and
 removes their folder and registry entry. Only root can create a user folder.
-Deleting one fact by ID leaves the free-text profile for the writer to review.
+When a visitor asks the agent to forget a detail, the agent must update the
+profile separately from deleting matching facts.
 See [Forgetting and reset](memory.md#6-forgetting-and-reset) for the scope.
 A project reset deletes `memory/`. A project file carries the
 Chat server's memory settings and no user data.
@@ -2965,11 +2967,17 @@ Chat server's memory settings and no user data.
   `memoryFlag` pulse for a blank prompt. Custom text remains editable
   on its own when the task cannot use memory. That view never requests user
   data. `get_channel` returns the settings and embedding model choices.
-- **System > Visitors** manages profiles and facts even while the workflow
-  is stopped. The task saves settings with `set_channel_memory`.
-  The Visitors page uses `list_memory_users`, `get_user_memory`, `set_user_memory_profile`,
-  `delete_user_memory_fact` and `forget_user_memory`. Their replies carry
-  users' emails, profiles and facts, so root sends them unlogged and keeps
+- **System > Visitors** shows editable profiles and read-only facts even while
+  the workflow is stopped. The editor checks `has_visitor_memory` on connection
+  and after chat and compaction runs. The sidebar needs only a boolean indicating
+  whether a visitor has a nonempty profile or a saved fact. The task saves
+  settings with `set_channel_memory`.
+  The Visitors page uses `list_memory_users` and `get_user_memory` for its
+  list and Markdown previews. Raw view reads a fact's original Markdown
+  through `read_user_memory_fact` with the visitor and fact IDs. Refresh
+  discards cached file text. The editor writes changes through
+  `set_user_memory_profile` and `forget_user_memory`.
+  Memory replies carry users' emails, profiles and facts, so root sends them unlogged and keeps
   them out of the transcript. The page sends a profile it saves unlogged too.
 
 ## Providers

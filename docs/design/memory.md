@@ -97,8 +97,8 @@ to start until the task has instructions or memory is switched off.
 
 ### Built-in sign-in
 
-In the authenticated editor the operator verifies a visitor and supplies
-a stable account ID. A fresh random code goes over the managed container's
+In **Workflow > Channels > Chat server** the operator verifies a visitor and
+supplies a stable account ID. A fresh random code goes over the managed container's
 control pipe. SQLite keeps only its hash. A reusable link expires 24 hours
 after issue. Issuing another for that account invalidates the previous link.
 The page reads the URL fragment, removes it from history and exchanges the
@@ -338,7 +338,7 @@ task chain (§1.9).
 
 ## 6. Forgetting and reset
 
-**One fact.** `MemoryForget` and the editor's delete action discard the user's
+**One fact.** `MemoryForget` discards the user's
 published index before removing the file. A rewrite also discards it because
 it can contain the previous text. If the index cannot be removed, the operation
 fails before changing the fact. Other users keep their indexes. Keyword search
@@ -349,8 +349,7 @@ and uses the current files. A later eligible pass restores vector search.
 **A request to forget a subject.** The agent must remove the subject from the
 free-text profile and delete every matching fact. Each file has its own write.
 Deleting a single fact by ID cannot identify paraphrases in the profile or
-other facts. The editor calls this out so the operator can review the profile.
-An editor deletion stops an active consolidation that could have seen the fact.
+other facts. The editor treats individual facts as read-only.
 
 **One user.** Root marks the identity as being deleted under the registry
 lock. It blocks new chat bindings, ends existing chats, stops the supervisor
@@ -549,9 +548,9 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 - Root requests: `get_channel` returns the memory settings, the embedding
   models from `known_models.yaml`, and whether their keys are present.
   `set_channel_memory`. `check_graph` and `start_server` include
-  `memory_problems`. For the visitor list: `list_memory_users`,
-  `get_user_memory`, `set_user_memory_profile`, `delete_user_memory_fact` and
-  `forget_user_memory`.
+  `memory_problems`. Visitor memory uses `has_visitor_memory`, `list_memory_users`,
+  `get_user_memory`, `read_user_memory_fact`, `set_user_memory_profile`,
+  and `forget_user_memory`.
 - The interactive task's **Memory** tab (§2), with `memoryMark(task)` and
   `memoryFlag(task)` beside `sourcesMark`, `sourcesFlag` and
   `codeRegistrationMark`.
@@ -567,9 +566,14 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   model picker and saves an override in `compaction.model`.
   The last pass's outcome comes from `list_schedules`, under
   the reserved name `:compaction`.
-- **System > Visitors** lists each account label or email, the editable profile,
-  searchable and deletable facts, and **Forget visitor**, which asks for confirmation.
-  The built-in sign-in control suggests only built-in account IDs.
+- **System > Visitors** appears when any visitor has a saved fact or a
+  nonempty profile. It lists each account label or email. The document viewer
+  opens the editable profile first. It lists facts by category and text,
+  supports filtering, and reads the original Markdown on demand
+  for raw view. Root looks up the visitor by ID and reads the fact by ID
+  from that visitor's folder.
+  **Forget visitor** asks for confirmation.
+  The sign-in control in Chat server settings suggests only built-in account IDs.
 - Replies to the users-list requests carry emails, profiles and facts, so they
   are unlogged and kept out of the transcript. So is a profile the page saves.
 - Errors go through `errorText` and `ProtocolError.fromReply`.

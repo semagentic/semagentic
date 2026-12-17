@@ -98,6 +98,21 @@ test("History offers Call on a workflow whose way in is a voice task, and Begin 
   assert.doesNotMatch(typed, /id="beginCall"/);
 });
 
+test("History shows the local date and time for both today's and earlier saved chats", () => {
+  const p = page();
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  p.run(`
+    restoreJobs({ jobs: [
+      { job_id: "today", status: "ended", last_active: ${today.getTime() / 1000}, events: [], seq: 1 },
+      { job_id: "earlier", status: "frozen", last_active: ${yesterday.getTime() / 1000}, events: [], seq: 1 },
+    ] });
+  `);
+  assert.equal(p.run('jobWhen(jobById("today"))'), " · " + today.toLocaleString());
+  assert.equal(p.run('jobWhen(jobById("earlier"))'), " · " + yesterday.toLocaleString());
+});
+
 test("a built-in visitor chat opens separately from the editor chat and voice controls", () => {
   const p = page();
   p.run('workflow.input = "chat_server"; channelInfo = () => ({settings: {builtin: true}}); ensureChannelSettings = () => {};');

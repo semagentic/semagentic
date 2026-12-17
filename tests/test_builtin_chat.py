@@ -19,6 +19,7 @@ from chat_serv.builtin import BuiltinServer, BuiltinStore, public_app
 from chat_serv.store import _hash
 from semagentic.constants import AGENT_RUNTIME_IMAGE
 from semagentic.home import semagentic_home
+from semagentic.memory.files import FactFields, fact_path, save_fact, user_folder
 from semagentic.memory.users import list_users, resolve_user
 from semagentic.supervisor.relay_process import RelayProcess
 from semagentic.root import server
@@ -58,6 +59,11 @@ def test_external_and_builtin_keep_separate_queues_and_event_subscribers():
 
 def test_editor_can_review_and_edit_saved_users_while_stopped(monkeypatch):
     user_id = resolve_user("\0builtin:ana", "", "~one")
+    folder = user_folder(user_id)
+    fact = save_fact(folder, FactFields("Likes trains.", "Travel"), max_facts=10, source_conv="~one")
+    path = fact_path(folder, fact.id)
+    source = path.read_text().replace("category: Travel", "category: 'Travel' # train journeys")
+    path.write_text(source)
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
@@ -75,6 +81,16 @@ def test_editor_can_review_and_edit_saved_users_while_stopped(monkeypatch):
         request(3, "set_user_memory_profile", user_id=user_id, profile="Likes trains.",
                 profile_revision=opened["profile_revision"])
         assert request(4, "get_user_memory", user_id=user_id)["profile"] == "Likes trains.\n"
+        raw = request(5, "read_user_memory_fact", user_id=user_id, fact_id=fact.id)
+        assert raw["text"] == source
+        assert request(6, "has_visitor_memory") == {"has_memory": True}
+        tab.send_json({"id": 7, "method": "delete_user_memory_fact", "unlogged": True,
+                       "params": {"user_id": user_id, "fact_id": fact.id}})
+        reply = tab.read_json()
+        assert not reply["ok"] and reply["code"] == "dispatcher.unknown_method"
+        assert path.read_text() == source
+        assert request(8, "forget_user_memory", user_id=user_id)["users"] == []
+        assert request(9, "has_visitor_memory") == {"has_memory": False}
         _close(tab)
     finally:
         srv.stop()

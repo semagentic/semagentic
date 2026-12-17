@@ -142,7 +142,6 @@ class Compactor:
         self._conversation: Optional[str] = None
         self._cut = False
         self._building = False
-        self._paused: set[str] = set()
         self._finished = threading.Event()
         self._outcome: Tuple[str, str] = ("", "")
 
@@ -165,18 +164,6 @@ class Compactor:
     def chat_opened(self, user_id: str) -> None:
         """Stop compaction for a user who opens a conversation."""
         threading.Thread(target=self.stop_user, args=(user_id,), name="semagentic-compaction-stop", daemon=True).start()
-
-    @contextmanager
-    def pause_user(self, user_id: str):
-        """Keep a queued consolidation from starting between an editor's stop and delete."""
-        with self._cond:
-            self._paused.add(user_id)
-        try:
-            self.stop_user(user_id, wait=True)
-            yield
-        finally:
-            with self._cond:
-                self._paused.discard(user_id)
 
     def stop_user(self, user_id: Optional[str], *, wait: bool = False) -> None:
         """Cancel compaction for ``user_id`` (any user if ``None``) and skip the rebuild.
@@ -237,7 +224,7 @@ class Compactor:
     def _compact(self, user: MemoryUser, graph: GraphSpec, config: MemoryConfig) -> str:
         """Claim a queued user before checking admission, so deletion can see and stop this work."""
         with self._cond:
-            if user.user_id in self._paused or self._stopping:
+            if self._stopping:
                 return "skipped"
             self._current, self._conversation, self._cut = user.user_id, None, False
             self._finished.clear()

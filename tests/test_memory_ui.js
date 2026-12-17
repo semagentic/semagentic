@@ -362,31 +362,53 @@ test("Run now saves the latest memory prompt before the scheduled pass starts", 
   assert.equal(run("statusMessage"), "Memory compaction started");
 });
 
+function visitorEditor() {
+  const editor = memoryEditor({ memory: false });
+  const app = web("app.js");
+  editor.run(app.slice(0, app.lastIndexOf("/* -- wiring")));
+  editor.run(`const body = el("memoryDocumentBody");
+    body.replaceChildren = text => { body.textContent = text; };
+    el("memoryMarkdown").classList = {toggle() {}};
+    function renderMarkdown(text) { return text; }`);
+  return editor;
+}
+
 test("System Visitors manages profiles and facts even with the task's memory switched off", async () => {
-  const { run, element } = memoryEditor({ memory: false });
+  const { run, element } = visitorEditor();
   run(`render = drawDetail;
        const visitor = { user_id: "u_1", account_label: "Ana", facts: 1 };
        session.conn = {async request(method) {
          if (method === "list_memory_users") return { users: [visitor] };
          if (method === "get_user_memory") return {user: visitor, profile: "Paris",
-           facts: [{text: "Loves trains", tags: []}], unreadable: []};
+           facts: [{id: "f_1", text: "Loves trains", category: "Travel", tags: ["rail"]}], unreadable: []};
          throw new Error(method);
        }};
        selectPanel("users");`);
   await new Promise(resolve => setImmediate(resolve));
   const html = () => element("detailPanel").innerHTML;
   assert.match(html(), /Visitors[\s\S]*Ana[\s\S]*1 fact/);
+  assert.doesNotMatch(html(), /memoryForget/);
   await run('openMemoryUser("u_1")');
-  assert.match(html(), /Paris[\s\S]*Save profile[\s\S]*Loves trains[\s\S]*Forget visitor/);
+  assert.match(html(), /aria-label="Forget visitor"[\s\S]*Profile[\s\S]*Travel[\s\S]*Loves trains/);
   assert.doesNotMatch(html(), /compactionModel|memoryInstructions/);
+  assert.match(html(), /title="The agent reads this summary[^"]*Memory compaction/);
+  assert.match(element("memoryDocument").innerHTML, /Edit profile/);
+  assert.doesNotMatch(element("memoryDocument").innerHTML, /each signed-in chat|Memory compaction/);
+  assert.equal(element("memoryDocumentBody").textContent, "Paris");
+  element("memoryEditProfile").onclick();
+  assert.equal(element("memoryProfile").value, "Paris");
   element("memoryProfile").value = "Berlin";
   element("memoryProfile").oninput();
   await element("memoryUsersRefresh").onclick();
-  assert.match(html(), /Berlin/);
+  assert.equal(element("memoryProfile").value, "Berlin");
+  run('memoryPage.filter = "RAIL"');
+  assert.match(run("memoryFactsHtml()"), /Loves trains/);
+  run('memoryPage.filter = "boats"');
+  assert.match(run("memoryFactsHtml()"), /No matching facts/);
 });
 
 test("a conflicting profile save shows the latest profile and keeps the draft for merging", async () => {
-  const { run } = memoryEditor();
+  const { run, element } = visitorEditor();
   run(`render = () => {};
        loadMemoryUsers = () => {};
        const saves = [];
@@ -404,7 +426,9 @@ test("a conflicting profile save shows the latest profile and keeps the draft fo
   assert.deepEqual(plain(run("saves[0]")), {method: "set_user_memory_profile",
     params: {user_id: "ana", profile: "Mornings", profile_revision: "first"}, unlogged: true});
   assert.match(run("memoryPage.error"), /profile changed/i);
-  assert.match(run("memoryUserHtml()"), /Berlin[\s\S]*Mornings/);
+  run("showMemoryDocument()");
+  assert.match(element("memoryDocument").innerHTML, /Current saved profile[\s\S]*Berlin/);
+  assert.equal(element("memoryProfile").value, "Mornings");
 
   await run('saveMemoryProfile("ana", memoryPage.profile = "Berlin, mornings")');
   assert.equal(run("saves[1].params.profile_revision"), "second");

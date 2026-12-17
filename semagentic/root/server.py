@@ -87,11 +87,12 @@ from .conversations import BROWSER_CHANNEL, ConversationSupervisors, new_browser
 from .events import EventDelivery
 from .compaction import Compactor, compaction_schedule
 from .memory import (
-    delete_user_memory_fact,
     forget_user_memory,
     get_user_memory,
+    has_visitor_memory,
     list_memory_users,
     memory_settings,
+    read_user_memory_fact,
     set_user_memory_profile,
 )
 from .scheduler import COMPACTION_SCHEDULE, Scheduler
@@ -136,8 +137,8 @@ _PREVIEW_COUNT = 3
 CALL_METHODS = frozenset({"call_info", "start_call", "end_call"})
 SCHEDULE_METHODS = frozenset({"list_schedules", "preview_schedule", "time_zone_offsets", "run_schedule_now", "resume_schedule"})
 # The editor's requests about per-user memory: its settings, and the users it keeps.
-MEMORY_METHODS = frozenset({"set_channel_memory", "list_memory_users", "get_user_memory", "set_user_memory_profile",
-                            "delete_user_memory_fact", "forget_user_memory"})
+MEMORY_METHODS = frozenset({"set_channel_memory", "has_visitor_memory", "list_memory_users", "get_user_memory",
+                            "read_user_memory_fact", "set_user_memory_profile", "forget_user_memory"})
 
 
 def scheduled_prompt(schedule: Schedule, started_at: float) -> str:
@@ -1360,17 +1361,18 @@ def serve_clients(
                 if server_active:
                     arm_schedules()
                 result = {"active": server_active}
+            elif method == "has_visitor_memory":
+                result = {"has_memory": has_visitor_memory()}
             elif method == "list_memory_users":
                 result = memory_listing()
             elif method == "get_user_memory":
                 result = get_user_memory(user_id)
+            elif method == "read_user_memory_fact":
+                result = {"text": read_user_memory_fact(user_id, params.get("fact_id"))}
             elif method == "set_user_memory_profile":
                 set_user_memory_profile(user_id, params.get("profile"), params.get("profile_revision"))
                 result = get_user_memory(user_id)
-            elif method == "delete_user_memory_fact":
-                delete_user_memory_fact(user_id, params.get("fact_id"), pause_compaction=compactor.pause_user)
-                result = get_user_memory(user_id)
-            else:
+            elif method == "forget_user_memory":
                 forget_user_memory(
                     user_id,
                     end_conversations=lambda user: conversations.end_user(user.chats, rid),

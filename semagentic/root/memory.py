@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import shutil
 from dataclasses import dataclass
-from typing import Callable, ContextManager, Optional
+from typing import Callable, Optional
 
 from ..graph.spec import GraphSpec
 from ..memory.files import (
     count_facts,
-    delete_fact,
     profile_revision,
+    read_fact_markdown,
     read_facts,
     read_profile,
     user_folder,
@@ -100,6 +100,15 @@ def memory_binding(user_id: str, graph: GraphSpec, config: MemoryConfig, source_
 
 # -- the editor's requests ------------------------------------------------------
 
+def has_visitor_memory() -> bool:
+    """The sidebar needs only the presence of saved memory, even with the server stopped."""
+    for user in list_users():
+        folder = user_folder(user.user_id)
+        if count_facts(folder) or read_profile(folder).strip():
+            return True
+    return False
+
+
 def list_memory_users() -> list:
     """Each user, with how much memory they have."""
     rows = []
@@ -124,17 +133,15 @@ def get_user_memory(user_id) -> dict:
     }
 
 
+def read_user_memory_fact(user_id, fact_id) -> str:
+    """The editor requests the original file only when viewing a fact as raw text."""
+    return read_fact_markdown(user_folder(_user(user_id).user_id), fact_id)
+
+
 def set_user_memory_profile(user_id, profile, expected_revision) -> None:
     config = memory_settings() or MemoryConfig()
     write_profile(user_folder(_user(user_id).user_id), profile, config.max_profile_chars,
                   expected_revision=expected_revision)
-
-
-def delete_user_memory_fact(user_id, fact_id, *, pause_compaction: Callable[[str], ContextManager]) -> None:
-    user = _user(user_id)
-    # An active consolidation may already have seen the fact.
-    with pause_compaction(user.user_id):
-        delete_fact(user_folder(user.user_id), str(fact_id or ""))
 
 
 def forget_user_memory(user_id, end_conversations: Callable[[MemoryUser], None],

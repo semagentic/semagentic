@@ -14,7 +14,10 @@ from semagentic.memory.users import get_user, list_users, user_for_chat
 from semagentic.relay.message import InboundMessage
 from semagentic.root import project, server
 from semagentic.root.conversations import ConversationSupervisors
-from semagentic.root.memory import forget_user_memory, get_user_memory, set_user_memory_profile, user_for_message
+from semagentic.root.memory import (
+    forget_user_memory, get_user_memory, has_visitor_memory, read_user_memory_fact, set_user_memory_profile,
+    user_for_message,
+)
 from semagentic.root.services import RootServices
 from semagentic.runtime.errors import GatewayClientError, GraphError, MemoryIdentityError, MemoryStoreError
 from semagentic.supervisor.channel_store import read_channel_config, record_chat, set_channel_memory
@@ -36,6 +39,29 @@ def declare(memory=True, **graph):
 
 def message(chat, account="", email="", channel="chat_server", text="hello"):
     return InboundMessage(channel, chat, chat, "1", text, user_account=account, user_email=email)
+
+
+def test_sidebar_requires_a_saved_profile_or_fact_even_when_the_server_is_stopped():
+    assert not has_visitor_memory()
+    visitor = user_for_message(message("one", "ana"))
+    assert not has_visitor_memory()
+    set_user_memory_profile(visitor, "Likes trains.", get_user_memory(visitor)["profile_revision"])
+    assert has_visitor_memory()
+    set_user_memory_profile(visitor, "", get_user_memory(visitor)["profile_revision"])
+    assert not has_visitor_memory()
+    save_fact(user_folder(visitor), FactFields("Likes trains.", "Travel"), max_facts=10, source_conv="one")
+    assert has_visitor_memory()
+
+
+def test_raw_fact_must_belong_to_the_selected_visitor():
+    ana = user_for_message(message("one", "ana"))
+    ben = user_for_message(message("two", "ben"))
+    fact = save_fact(user_folder(ana), FactFields("Likes trains.", "Travel"), max_facts=10, source_conv="one")
+    assert "Likes trains." in read_user_memory_fact(ana, fact.id)
+    with pytest.raises(MemoryStoreError, match="no fact"):
+        read_user_memory_fact(ben, fact.id)
+    with pytest.raises(MemoryStoreError, match="not a fact id"):
+        read_user_memory_fact(ana, "../profile.md")
 
 
 class RecordingGateway:

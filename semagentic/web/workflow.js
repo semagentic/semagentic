@@ -1446,6 +1446,7 @@ function renderSidebarPanels(id, entries) {
   const section = document.getElementById(id);
   section.innerHTML = "";
   for (const entry of entries) {
+    if (entry.panel === "users" && !memoryPage.hasMemory) continue;
     const row = document.createElement("div");
     const active = view.panel === entry.panel || view.panel === entry.subpanel;
     row.className = "sb-settings" + (active ? " active" : "");
@@ -4073,6 +4074,7 @@ function renderChannelsPanel(panel) {
 
 function renderChannelPanel(panel, channel) {
   const about = CHANNELS[channel];
+  const account = document.getElementById("chatAccount")?.value;
   panel.innerHTML = panelHeader(about.icon, about.label) +
     '<div class="dt-body"><button class="link-btn" id="backToChannels" type="button">' +
     icon("arrow-left") + ' Channels</button>' +
@@ -4081,6 +4083,8 @@ function renderChannelPanel(panel, channel) {
     '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + "</div></div>";
   document.getElementById("backToChannels").onclick = () => selectPanel("channels");
   wireChannelSettings(channel);
+  const field = document.getElementById("chatAccount");
+  if (field && account) field.value = account;
 }
 
 /** The setup steps above the channel's settings. */
@@ -4141,10 +4145,10 @@ function sharingHtml(settings) {
     control + '</span></div>' + visitorSigninHtml(settings);
 }
 
-function visitorSigninHtml(settings, users = []) {
+function visitorSigninHtml(settings) {
   const sharing = settings.running && settings.sharing;
   const disabled = sharing ? "" : ' disabled title="Start the built-in chat server first"';
-  const accounts = users.filter(user => user.account_label);
+  const accounts = (memoryPage.users || []).filter(user => user.account_label);
   const picker = sharing && accounts.length > 0;
   return '<div class="settings-row"><label class="settings-key" for="chatAccount">Visitor sign-in</label>' +
     '<span class="settings-val chat-sharing">' +
@@ -4258,12 +4262,14 @@ async function loadChannelSettings(channel) {
     info.settings = await session.conn.request("get_channel", { channel });
     if (!info.settings.running) info.liveState = null;
     info.error = "";
+    if (channel === MEMORY_CHANNEL && info.settings.builtin && info.settings.running &&
+        view.panel === "channel" && view.channel === channel) await loadMemoryUsers();
   } catch (error) {
     info.error = errorText(error);
   } finally {
     info.loading = false;
     // A task's Interaction menu and Memory tab depend on the Chat server's settings.
-    if (["channel", "channels", "settings", "task", "jobs", "users"].includes(view.panel)) render();
+    if (["channel", "channels", "settings", "task", "jobs"].includes(view.panel)) render();
   }
 }
 
@@ -4544,8 +4550,11 @@ const COMPACTION_OUTCOMES = {
 
 /** Task settings and the Visitors panel have independent errors. */
 function newMemoryPage() {
-  return { users: null, loading: false, open: "", detail: null, profile: null, filter: "", error: "",
+  return { users: null, hasMemory: false, loading: false, ...memorySelection(), error: "",
     savingInteraction: false, settingsError: "" };
+}
+function memorySelection(open = "") {
+  return { open, detail: null, profile: null, filter: "", factId: "", preview: true };
 }
 const memoryPage = newMemoryPage();
 
@@ -4663,78 +4672,87 @@ function paintCompactionStatus() {
 function renderUsersPanel(panel) {
   if (memoryPage.users === null && !memoryPage.error) loadMemoryUsers();
   const scroll = panel.querySelector("#usersBody")?.scrollTop;
-  const account = panel.querySelector("#usersBody #chatAccount")?.value;
-  const settings = channelInfo(MEMORY_CHANNEL).settings;
-  const builtin = workflow.input === MEMORY_CHANNEL && settings?.builtin;
+  const treeScroll = panel.querySelector("#memoryFiles")?.scrollTop;
+  const documentScroll = panel.querySelector("#memoryDocumentBody, #memoryProfile")?.scrollTop;
   const refresh = '<button class="icon-btn" id="memoryUsersRefresh" type="button" title="Refresh visitors" aria-label="Refresh visitors"' +
     (memoryPage.loading ? " disabled" : "") + ">" + icon("refresh") + "</button>";
   const count = memoryPage.users ? " (" + memoryPage.users.length + ")" : "";
   panel.innerHTML = panelHeader("user-check", "Visitors", refresh) +
     '<div class="dt-body" id="usersBody">' +
-    (builtin ? '<div class="panel-card channel-settings">' + visitorSigninHtml(settings, memoryPage.users || []) + '</div>' : "") +
     '<div class="panel-hdr">Visitor memory' + count + "</div>" +
     (memoryPage.error ? '<p class="secrets-error" role="alert">' + esc(memoryPage.error) + "</p>" : "") +
     '<div class="panel-card">' + memoryUsersHtml() + "</div></div>";
-  if (workflow.input === MEMORY_CHANNEL) ensureChannelSettings(MEMORY_CHANNEL);
-  if (builtin) {
-    if (account) document.getElementById("chatAccount").value = account;
-    wireVisitorSignin();
-  }
   wireMemoryUsers();
   if (scroll) panel.querySelector("#usersBody").scrollTop = scroll;
+  if (treeScroll && memoryPage.detail) panel.querySelector("#memoryFiles").scrollTop = treeScroll;
+  if (documentScroll && memoryPage.detail) panel.querySelector("#memoryDocumentBody, #memoryProfile").scrollTop = documentScroll;
 }
 
 function memoryUsersHtml() {
   if (memoryPage.users === null) return memoryPage.error ? "" : '<div class="empty">Loading…</div>';
-  if (!memoryPage.users.length) return '<div class="empty">Visitors appear here after they chat while signed in with memory enabled.</div>';
+  if (!memoryPage.users.length) return '<div class="empty">No saved visitor memory.</div>';
   return memoryPage.users.map((user) => {
     const open = memoryPage.open === user.user_id;
-    return '<div class="memory-user"><button class="memory-user-row" type="button" data-memory-user="' + esc(user.user_id) +
+    const forget = open && memoryPage.detail
+      ? '<button class="icon-btn" id="memoryForget" type="button" title="Forget visitor" aria-label="Forget visitor">' +
+        icon("trash") + "</button>"
+      : "";
+    return '<div class="memory-user"><div class="memory-user-header">' +
+      '<button class="memory-user-row" type="button" data-memory-user="' + esc(user.user_id) +
       '" aria-expanded="' + open + '">' + icon(open ? "minus" : "plus") +
       '<span class="memory-user-email">' + esc(user.account_label || user.email || user.user_id) + "</span>" +
       '<span class="panel-note">' + user.facts + (user.facts === 1 ? " fact" : " facts") + "</span></button>" +
-      (open ? memoryUserHtml() : "") + "</div>";
+      forget + "</div>" + (open ? memoryUserHtml() : "") + "</div>";
   }).join("");
 }
 
-/** The opened user's profile and facts, and Forget visitor. */
+/** Keep the profile pinned above the searchable list of facts. */
 function memoryUserHtml() {
   const detail = memoryPage.detail;
   if (!detail) return memoryPage.error ? "" : '<div class="memory-user-detail empty">Loading…</div>';
+  const profileHint = "The agent reads this summary at the start of each signed-in chat and can update it during the chat. " +
+    "Memory compaction can rebuild it from saved facts.";
   return '<div class="memory-user-detail">' +
-    (detail.profileChanged ? '<div class="field"><div class="field-label">Current saved profile</div>' +
-      '<div class="memory-fact-text">' + esc(detail.profile || "(Empty)") + "</div></div>" : "") +
-    '<div class="field"><label class="field-label" for="memoryProfile">Profile</label>' +
-    '<textarea class="field-textarea auto-textarea" id="memoryProfile" spellcheck="false">' +
-    esc(memoryPage.profile ?? detail.profile) + "</textarea>" +
-    '<div><button class="btn" id="memorySaveProfile" type="button">Save profile</button></div></div>' +
-    '<div class="field"><div class="field-label">Facts</div>' +
-    '<div class="panel-note">Deleting a fact leaves the profile unchanged. Edit it separately if it mentions the fact.</div>' +
-    '<input class="prop-input memory-filter" id="memoryFilter" aria-label="Filter facts" placeholder="Filter facts" spellcheck="false" value="' +
-    esc(memoryPage.filter) + '">' +
-    (detail.facts.length ? detail.facts.map(memoryFactHtml).join("") : '<div class="empty">No facts.</div>') +
+    '<div class="code-wrap memory-browser" id="memoryBrowser">' +
+    '<div class="code-tree" id="memoryTree"><div class="memory-filter">' +
+    '<input class="prop-input" type="search" id="memoryFilter" aria-label="Filter facts" placeholder="Filter facts" spellcheck="false" value="' +
+    esc(memoryPage.filter) + '"></div>' +
+    '<button class="code-tree-item" type="button" data-memory-doc="" title="' + profileHint + '">' +
+    icon("user-check") + '<span class="code-tree-name">Profile</span>' +
+    (detail.profile.trim() ? "" : '<span class="memory-profile-empty">Empty</span>') + "</button>" +
+    '<div id="memoryFiles"><details open><summary class="code-tree-item folder">' +
+    icon("folder") + fileTreeName("Facts (" + detail.facts.length + ")") + "</summary>" +
+    '<div class="code-tree-branch" id="memoryFacts">' + memoryFactsHtml() + "</div></details></div></div>" +
+    fileTreeDivider("memory") + '<div class="code-editor" id="memoryDocument"></div></div>' +
+    '<div class="panel-note" id="memoryFileStatus" role="status"></div>' +
     (detail.unreadable.length
-      ? '<div class="panel-note">' + icon("alert-triangle") + " Could not read: " + esc(detail.unreadable.join(", ")) + "</div>"
-      : "") +
-    "</div>" +
-    '<button class="btn danger" id="memoryForget" type="button">' + icon("trash") + " Forget visitor</button></div>";
+      ? '<div class="panel-note" role="alert">' + icon("alert-triangle") + " Could not read " + esc(detail.unreadable.join(", ")) + "</div>"
+      : "") + "</div>";
 }
 
-function memoryFactHtml(fact) {
+function memoryFactMatches(fact) {
+  const query = memoryPage.filter.trim().toLowerCase();
+  return !query || [fact.text, fact.category, ...fact.tags].join(" ").toLowerCase().includes(query);
+}
+
+function memoryFactsHtml() {
+  const facts = memoryPage.detail.facts;
+  const matches = facts.filter(memoryFactMatches);
+  if (!matches.length) return '<div class="empty">' + (facts.length ? "No matching facts." : "No facts yet.") + "</div>";
+  return matches.map(fact => {
+    const summary = fact.text.replace(/^#+\s+/, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/\s+/g, " ").trim();
+    return '<button class="code-tree-item" type="button" data-memory-doc="' + esc(fact.id) +
+      '" title="' + esc(memoryFactNote(fact)) + '">' +
+      icon("file-text") + '<span class="memory-fact-label">' +
+      (fact.category ? '<span class="code-tree-name">' + esc(fact.category) + "</span>" : "") +
+      '<span class="code-tree-name">' + esc(summary.slice(0, 140)) + "</span></span></button>";
+  }).join("");
+}
+
+function memoryFactNote(fact) {
   const dates = [fact.occurred_at && "on " + fact.occurred_at, fact.valid_until && "until " + fact.valid_until]
     .filter(Boolean).join(", ");
-  const about = [fact.category, fact.tags.join(", "), dates].filter(Boolean).join(" · ");
-  const search = [fact.text, fact.category, ...fact.tags].join(" ").toLowerCase();
-  return '<div class="memory-fact" data-fact-search="' + esc(search) + '"' + (memoryFactShown(search) ? "" : " hidden") + ">" +
-    '<div class="memory-fact-body"><div class="memory-fact-text">' + esc(fact.text) + "</div>" +
-    '<div class="panel-note">' + esc(about) + "</div></div>" +
-    '<button class="icon-btn" type="button" data-memory-fact="' + esc(fact.id) + '" title="Delete this fact" ' +
-    'aria-label="Delete this fact">' + icon("trash") + "</button></div>";
-}
-
-function memoryFactShown(search) {
-  const query = memoryPage.filter.trim().toLowerCase();
-  return !query || search.includes(query);
+  return [fact.category, fact.tags.join(", "), dates].filter(Boolean).join(" · ");
 }
 
 /** Send `method` to root, and keep what went wrong to show. Null when it failed. */
@@ -4770,15 +4788,37 @@ function saveCompactionSchedule(change) {
   return saveCompactionSettings({ schedule: compactionScheduleForFile(schedule) });
 }
 
+/** Check the sidebar without fetching account identities or disturbing the open panel. */
+async function refreshVisitorMemory() {
+  const conn = session.conn;
+  if (!conn) return;
+  try {
+    const { has_memory } = await conn.request("has_visitor_memory", {}, true);
+    if (session.conn !== conn || memoryPage.hasMemory === has_memory) return;
+    memoryPage.hasMemory = has_memory;
+    renderSidebarPanels("sbSystem", SYSTEM_PANELS);
+    if (view.panel === "users") loadMemoryUsers(true);
+  } catch (error) {
+    if (session.conn === conn) console.warn("Could not check visitor memory", errorText(error));
+  }
+}
+
+function setMemoryUsers(users) {
+  memoryPage.users = users;
+  memoryPage.hasMemory = users.some(user => user.facts > 0 || user.profile_chars > 0);
+}
+
 async function loadMemoryUsers(refreshOpen = false) {
   if (memoryPage.loading || !session.conn) return;
+  const conn = session.conn;
   memoryPage.loading = true;
   const listing = await memoryRequest("list_memory_users", {});
+  if (conn !== session.conn) return;
   if (listing) {
-    memoryPage.users = listing.users;
+    setMemoryUsers(listing.users);
     const userId = memoryPage.open;
     if (!listing.users.some(user => user.user_id === userId)) {
-      Object.assign(memoryPage, { open: "", detail: null, profile: null, filter: "" });
+      Object.assign(memoryPage, memorySelection());
     } else if (refreshOpen) {
       const opened = memoryPage.detail;
       const detail = await memoryRequest("get_user_memory", { user_id: userId });
@@ -4799,7 +4839,7 @@ async function loadMemoryUsers(refreshOpen = false) {
 
 async function openMemoryUser(userId) {
   const closing = memoryPage.open === userId;
-  Object.assign(memoryPage, { open: closing ? "" : userId, detail: null, profile: null, filter: "" });
+  Object.assign(memoryPage, memorySelection(closing ? "" : userId));
   render();
   if (closing) return;
   const detail = await memoryRequest("get_user_memory", { user_id: userId });
@@ -4830,6 +4870,7 @@ async function saveMemoryProfile(userId, profile) {
     memoryPage.error = errorText(error);
     return render();
   }
+  if (view.panel === "users") render();
   loadMemoryUsers();
 }
 
@@ -4888,6 +4929,96 @@ function wireCompactionSchedule(task) {
   };
 }
 
+function markMemorySelection() {
+  document.querySelectorAll("[data-memory-doc]").forEach(button => {
+    const active = button.dataset.memoryDoc === memoryPage.factId;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "true");
+    else button.removeAttribute("aria-current");
+  });
+}
+
+function editMemoryProfile(pane) {
+  const { detail, open } = memoryPage;
+  pane.innerHTML = '<div class="code-filename document-filename"><label for="memoryProfile">profile.md</label>' +
+    '<button class="btn" type="button" id="memoryCancelProfile">Cancel</button>' +
+    '<button class="btn primary" type="button" id="memorySaveProfile">Save profile</button></div>' +
+    (detail.profileChanged ? '<div class="memory-conflict"><div class="field-label">Current saved profile</div>' +
+      esc(detail.profile || "(Empty)") + "</div>" : "") +
+    '<textarea id="memoryProfile" class="field-textarea" spellcheck="false"></textarea>';
+  const field = el("memoryProfile");
+  field.value = memoryPage.profile;
+  field.oninput = () => { memoryPage.profile = field.value; };
+  el("memorySaveProfile").onclick = () => saveMemoryProfile(open, field.value);
+  el("memoryCancelProfile").onclick = () => {
+    memoryPage.profile = null;
+    detail.profileChanged = false;
+    memoryPage.error = "";
+    render();
+    el("memoryEditProfile").focus();
+  };
+}
+
+/** Fetch the original YAML and Markdown only for the selected raw fact. */
+async function paintMemoryFile(fact) {
+  const path = fact ? "facts/" + fact.id + ".md" : "profile.md";
+  const preview = memoryPage.preview;
+  const status = el("memoryFileStatus");
+  status.textContent = "";
+  if (preview || !fact || fact.markdown !== undefined) {
+    const text = !fact ? memoryPage.detail.profile : preview ? fact.text : fact.markdown;
+    paintDocument("memory", path, { text, preview });
+    return;
+  }
+  const body = el("memoryDocumentBody");
+  const toggle = el("memoryMarkdown");
+  paintDocument("memory", path, { text: "" });
+  toggle.disabled = true;
+  status.textContent = "Loading document…";
+  try {
+    const result = await session.conn.request("read_user_memory_fact", { user_id: memoryPage.open, fact_id: fact.id }, true);
+    if (!body.isConnected) return;
+    // A refresh replaces the fact objects, including any cached raw text.
+    fact.markdown = result.text;
+    status.textContent = "";
+    paintDocument("memory", path, { text: result.text });
+  } catch (error) {
+    if (body.isConnected) status.textContent = errorText(error);
+  } finally {
+    toggle.disabled = false;
+  }
+}
+
+function showMemoryDocument() {
+  const pane = el("memoryDocument");
+  const fact = memoryPage.detail.facts.find(item => item.id === memoryPage.factId && memoryFactMatches(item));
+  if (!fact && memoryPage.factId) {
+    memoryPage.factId = "";
+    memoryPage.preview = true;
+  }
+  markMemorySelection();
+  if (!fact && memoryPage.profile !== null) {
+    el("memoryFileStatus").textContent = "";
+    return editMemoryProfile(pane);
+  }
+  const action = fact ? "" :
+    '<button class="icon-btn" type="button" id="memoryEditProfile" title="Edit profile" aria-label="Edit profile">' + icon("file-pencil") + "</button>";
+  pane.innerHTML = documentPane("memory", action);
+  if (!fact) {
+    el("memoryEditProfile").onclick = () => {
+      memoryPage.profile = memoryPage.detail.profile;
+      memoryPage.preview = true;
+      showMemoryDocument();
+      el("memoryProfile").focus();
+    };
+  }
+  el("memoryMarkdown").onclick = () => {
+    memoryPage.preview = !memoryPage.preview;
+    paintMemoryFile(fact);
+  };
+  paintMemoryFile(fact);
+}
+
 function wireMemoryUsers() {
   const byId = (id) => document.getElementById(id);
   byId("memoryUsersRefresh").onclick = () => loadMemoryUsers(true);
@@ -4896,43 +5027,36 @@ function wireMemoryUsers() {
   });
   if (!memoryPage.detail) return;
   const userId = memoryPage.open;
-  const profile = byId("memoryProfile");
-  resizeFieldTextarea(profile);
-  profile.oninput = () => {
-    memoryPage.profile = profile.value;
-    resizeFieldTextarea(profile);
+  wireFileTreeDivider("memory");
+  showMemoryDocument();
+  byId("memoryTree").onclick = (event) => {
+    const item = event.target.closest("[data-memory-doc]");
+    if (!item || item.dataset.memoryDoc === memoryPage.factId) return;
+    memoryPage.factId = item.dataset.memoryDoc;
+    memoryPage.preview = true;
+    showMemoryDocument();
   };
-  byId("memorySaveProfile").onclick = () => saveMemoryProfile(userId, profile.value);
   const filter = byId("memoryFilter");
   filter.oninput = () => {
     memoryPage.filter = filter.value;
-    document.querySelectorAll("[data-fact-search]").forEach((fact) => {
-      fact.hidden = !memoryFactShown(fact.dataset.factSearch);
-    });
+    byId("memoryFacts").innerHTML = memoryFactsHtml();
+    byId("memoryFiles").querySelector("details").open = true;
+    if (memoryPage.factId) showMemoryDocument();
   };
-  document.querySelectorAll("[data-memory-fact]").forEach((button) => {
-    button.onclick = async () => {
-      const detail = await memoryRequest("delete_user_memory_fact", { user_id: userId, fact_id: button.dataset.memoryFact });
-      if (!detail) return render();
-      // Refreshing facts must leave any profile draft and its original revision together.
-      if (memoryPage.open === userId && memoryPage.detail) {
-        memoryPage.detail.facts = detail.facts;
-        memoryPage.detail.unreadable = detail.unreadable;
-      }
-      loadMemoryUsers();
-    };
-  });
   byId("memoryForget").onclick = async () => {
     const sure = await confirmByTyping({   // in app.js
       title: "Forget visitor",
       body: "Ends this visitor's open chats and permanently deletes their profile and facts." +
-        (memoryPage.detail.user?.account_label ? " Use Revoke sign-in separately to disable their link." : ""),
+        (memoryPage.detail.user?.account_label ? " Use Revoke sign-in in Chat server settings to disable their link." : ""),
       word: "forget",
       action: "Forget visitor",
     });
     if (!sure) return;
     const listing = await memoryRequest("forget_user_memory", { user_id: userId });
-    if (listing) Object.assign(memoryPage, { users: listing.users, open: "", detail: null, profile: null, filter: "" });
+    if (listing) {
+      setMemoryUsers(listing.users);
+      Object.assign(memoryPage, memorySelection());
+    }
     render();
   };
 }

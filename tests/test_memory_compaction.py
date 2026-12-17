@@ -20,7 +20,7 @@ from semagentic.root.conversations import SCHEDULE_CHANNEL
 from semagentic.root.compaction import (
     COMPACTION_TASK, Compactor, compaction_schedule, compaction_workflow, needs_compaction,
 )
-from semagentic.root.memory import delete_user_memory_fact, forget_user_memory, memory_settings
+from semagentic.root.memory import forget_user_memory, memory_settings
 from semagentic.root.scheduler import (
     COMPACTION_SCHEDULE, OUTCOME_DONE, OUTCOME_FAILED, OUTCOME_PUBLISHED, OUTCOME_STOPPED, Scheduler,
 )
@@ -223,20 +223,18 @@ def forget(user_id, run):
                        stop_compaction=lambda uid: run.compactor.stop_user(uid, wait=True))
 
 
-def test_an_editor_deletion_stops_consolidation_and_leaves_no_stale_index():
+def test_forgetting_the_active_visitor_stops_consolidation_and_removes_the_folder():
     current = user("one", "Weekly sync", built=True)
     folder = user_folder(current)
-    gone = read_facts(folder)[0][0]
     save_fact(folder, FactFields(text="Team lunch", category="Meeting"), max_facts=10, source_conv="c")
     conversations = FakeConversations(hold=True)
     run = Pass(conversations)
     assert run.compactor.start_pass()
     assert conversations.started.wait(5)
-    delete_user_memory_fact(current, gone.id, pause_compaction=run.compactor.pause_user)
+    forget(current, run)
     assert run.done.wait(5)
     assert conversations.ended and not run.rebuilt
-    assert not index_file(folder).exists()
-    assert [fact.text for fact in read_facts(folder)[0]] == ["Team lunch"]
+    assert not folder.exists()
 
 
 def test_a_forgotten_user_waiting_in_a_pass_never_starts():

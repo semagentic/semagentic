@@ -13,6 +13,8 @@ function editor() {
   const context = vm.createContext({
     window: { addEventListener() {} },
     console,
+    MEMORY_CHANNEL: "chat_server",
+    SCHEDULE_CHANNEL: "schedule",
     workflow: { recentModels: [], input: "local" },
     view: { panel: "task" },
     render() {},

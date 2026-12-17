@@ -278,9 +278,14 @@ def _fact_changes(entries):
 
 
 def read_fact(folder: Path, fact_id: str) -> Fact:
+    return parse_fact(fact_id, read_fact_markdown(folder, fact_id))
+
+
+def read_fact_markdown(folder: Path, fact_id: str) -> str:
+    """Read the original Markdown, including the YAML front matter."""
     path = fact_path(folder, fact_id)
     try:
-        return parse_fact(fact_id, path.read_text(encoding="utf-8"))
+        return path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise MemoryStoreError(f"there is no fact {fact_id}", code="memory.files.fact_missing")
     except (OSError, UnicodeDecodeError) as e:

@@ -611,6 +611,11 @@ function updateJob(frame) {
       typeof endCallFor === "function") endCallFor(frame.job_id);
   if (statusChanged) showServerState();
   const ev = frame.event;
+  if (job.channel && (ev?.type === "pass_complete" || (statusChanged && frame.status === "ended")) &&
+      (job.channel === MEMORY_CHANNEL ||
+       (job.channel === SCHEDULE_CHANNEL && job.conversationLabel === COMPACTION_SCHEDULE))) {
+    refreshVisitorMemory();
+  }
   if (ev) {
     // A local job is labelled by the message that started it; later messages
     // are turns within it, not a new subject. A channel job is labelled by its
@@ -945,6 +950,7 @@ async function enterApp() {
     session.project = caughtUp.project || "";
     applySystemSettings(caughtUp.system_settings);
     restoreJobs(await conn.request("list_jobs", {}));
+    refreshVisitorMemory();
     refreshSchedules();
     // Not waited for: the sidebar marks a server waiting for review once the
     // list is in, and nothing else here depends on it.
@@ -3054,9 +3060,10 @@ function jobIcon(job) {
   return jobHadCall(job) ? "microphone" : "message-chatbot";
 }
 
-/** When a saved job was last active, as its row says it; nothing for a running one. */
+/** Show the local date and time of the last activity on every saved History row. */
 function jobWhen(job) {
-  return isSavedJob(job) && lastActive(job) ? " · " + whenText(lastActive(job)) : "";
+  const seconds = lastActive(job);
+  return isSavedJob(job) && seconds ? " · " + new Date(seconds * 1000).toLocaleString() : "";
 }
 
 /** Bring one job's row in History up to date.
@@ -3077,7 +3084,7 @@ function refreshJobRow(job) {
   paintStatus(row.querySelector(".job-status"), jobStatus(job), jobWhen(job));
 }
 
-/** A saved job's time: the time of day if it was today, the date and time if not. */
+/** Schedule and compaction status lines abbreviate today's timestamps to the time of day. */
 function whenText(seconds) {
   const date = new Date(seconds * 1000);
   return date.toDateString() === new Date().toDateString() ? date.toLocaleTimeString() : date.toLocaleString();
@@ -4425,10 +4432,15 @@ function sourceBrowser(sources) {
         '<summary class="code-tree-item folder">' + icon("folder") + fileTreeName(source.name) + '</summary>' +
         '<div class="code-tree-branch">' + fileTree(source.file_paths || [], selected?.source === source.name ? selected.path : "") +
         '</div></details>'
-    ).join("") + "</div>" + fileTreeDivider("src") + '<div class="code-editor"><div class="code-filename document-filename">' +
-    '<span id="srcDocumentPath"></span>' +
-    '<button class="icon-btn" type="button" id="srcMarkdown" aria-label="Markdown preview" aria-pressed="false" hidden>' +
-    icon("markdown") + '</button></div><div class="document-body" id="srcDocumentBody" tabindex="0" aria-labelledby="srcDocumentPath"></div></div></div>';
+    ).join("") + "</div>" + fileTreeDivider("src") + '<div class="code-editor">' + documentPane("src") + "</div></div>";
+}
+
+/** Documents and visitor memory share the Markdown toggle and the scrollable file view. */
+function documentPane(prefix, actions = "") {
+  return '<div class="code-filename document-filename"><span id="' + prefix + 'DocumentPath"></span>' +
+    '<button class="icon-btn" type="button" id="' + prefix + 'Markdown" aria-label="Markdown preview" aria-pressed="false" hidden>' +
+    icon("markdown") + "</button>" + actions + "</div>" +
+    '<div class="document-body" id="' + prefix + 'DocumentBody" tabindex="0" aria-labelledby="' + prefix + 'DocumentPath"></div>';
 }
 
 function paintSourceDocument() {
@@ -4442,15 +4454,19 @@ function paintSourceDocument() {
     if (active) button.setAttribute("aria-current", "true");
     else button.removeAttribute("aria-current");
   }
-  const body = el("srcDocumentBody");
-  const toggle = el("srcMarkdown");
+  paintDocument("src", selected ? selected.source + "/" + selected.path : "Preview", selected);
+}
+
+function paintDocument(prefix, path, selected) {
+  const body = el(prefix + "DocumentBody");
+  const toggle = el(prefix + "Markdown");
   const ready = Boolean(selected && selected.text !== null && !selected.error);
-  const preview = ready && selected.preview;
-  toggle.hidden = !ready || !/\.(md|markdown)$/i.test(selected.path);
+  const preview = Boolean(ready && selected.preview);
+  toggle.hidden = !ready || !/\.(md|markdown)$/i.test(path);
   toggle.classList.toggle("on", preview);
   toggle.setAttribute("aria-pressed", String(preview));
   toggle.title = preview ? "Show raw text" : "Show Markdown preview";
-  el("srcDocumentPath").textContent = selected ? selected.source + "/" + selected.path : "Preview";
+  el(prefix + "DocumentPath").textContent = path;
   body.className = "document-body" + (preview ? " msg markdown" : ready ? " document-raw" : "");
   if (preview) body.replaceChildren(renderMarkdown(selected.text));
   else body.textContent = selected ? selected.error || (ready ? selected.text : "Loading document…") : "No documents to preview.";

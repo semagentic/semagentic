@@ -778,7 +778,9 @@ On an external channel, start or continue the chat in that service and open its
 read-only transcript in the editor.
 
 Running conversations appear first. Suspended and ended chats follow in order
-of most recent activity. A browser chat is labeled with its first prompt. An
+of most recent activity. Each saved row shows the date and time of that
+activity in your browser's time zone, including for chats from today.
+A browser chat is labeled with its first prompt. An
 external chat shows the person or channel name and the latest message. A
 scheduled run shows its schedule name. Click any row to open its transcript.
 Use **Show only the conversation** to read the messages, or **Show the full
@@ -1800,10 +1802,10 @@ chats per hour. The model cost of each message depends on the workflow.
 
 ### Visitor sign-in
 
-Start the built-in chat server, then open **System > Visitors** or
-**Workflow > Channels > Chat server**. Under **Visitor sign-in**, enter
-a stable, unique account ID. On the Visitors page you can also pick a known
-built-in account. Verify the recipient, click **Create sign-in link** and
+Start the built-in chat server, then open **Workflow > Channels > Chat server**.
+Under **Visitor sign-in**, enter a stable, unique account ID or pick a known
+built-in account. You can create a link before the visitor has any saved
+memory. Verify the recipient, click **Create sign-in link** and
 send the link privately. Anyone with it can sign in as that visitor and
 access their [memory](#memory) through the workflow.
 
@@ -2107,8 +2109,8 @@ capture rules and exclusions into one prompt. The next save writes that text.
 Custom instructions remain editable when you switch off memory or change
 channels. Only the interactive task can use them. Clear them before making
 that task noninteractive. The [memory settings](#memory-settings-and-users)
-appear only when the task uses memory. [Visitors](#managing-visitors) stays
-available under **System** in the sidebar.
+appear only when the task uses memory. [Visitors](#managing-visitors) appears
+under **System** once the project has a saved fact or a nonempty profile.
 
 ### Memory tools
 
@@ -2227,19 +2229,41 @@ passes in a row, compaction pauses until you press **Resume**.
 
 ### Managing visitors
 
-Open **System > Visitors** to review visitor memory, even with the server
-stopped. Visitors appear after they chat while signed in with memory enabled.
+**System > Visitors** appears when the project has at least one saved fact
+or a nonempty visitor profile. You can review memory even with the server
+stopped. To create or revoke a link, use [Visitor sign-in](#visitor-sign-in)
+in **Workflow > Channels > Chat server**.
+
 The list shows their built-in account ID or external email and fact count.
-Click a visitor to open their profile and facts.
+Click a visitor to open their memory files. **Profile** opens first.
+The profile summarizes details the agent should know at the start of each
+signed-in chat, such as a preferred name or time zone. The agent can update
+it during a chat, [memory compaction](#compaction) can rewrite it from saved
+facts, and you can edit it here.
 
-![Visitors page with reusable visitor sign-in controls, an editable profile, and saved facts](images/users.jpg)
+Saving a fact doesn't automatically update the profile. When **Empty** appears
+beside **Profile** in the file list, the document pane stays blank. The agent
+can still start a chat with up to five recent facts without expiration dates
+that fit the profile size limit. It can search **Facts** for other details.
 
-- Edit the profile and press **Save profile**. If a chat or compaction changed
+![Visitors page with Profile selected above a list of facts and a preview of the visitor's profile.md file](images/users.jpg)
+
+- Select a fact to read it. Hover over its entry in the list to see its
+  category, tags and dates. **Filter facts** searches the text, category
+  and tags. Drag the divider to resize the list. In a narrow window the
+  list appears above the document.
+- Toggle **Markdown preview** to see the [file on disk](#where-memory-is-kept)
+  as raw text, including a fact's YAML metadata. Use **Refresh visitors** to
+  reload the saved files after a chat or compaction.
+- Select **Profile**, click **Edit profile**, then press **Save profile**
+  after editing. You can open a fact and return to **Profile** without
+  losing your draft. If a chat or compaction changed
   the profile while you were editing, the page shows the latest saved profile
-  above your draft. Merge the changes and save again.
-- Type in **Filter facts** to find facts. Click a fact's trash icon to delete
-  it. Edit the profile separately if it mentions the same information.
-- **Forget visitor** asks you to type `forget`. It ends the visitor's open chats
+  above your draft when you try to save. Merge the changes and save again.
+- Facts are read-only in the editor. A signed-in visitor can ask the agent
+  to correct or forget a detail in chat.
+- To forget a visitor, click the **Forget visitor** trash icon beside their
+  fact count and type `forget` to confirm. This ends the visitor's open chats
   and stops any compaction in progress for that visitor. It then deletes
   their memory folder and their entry in the visitor list. A returning visitor
   starts with empty memory. To disable their sign-in link too, use

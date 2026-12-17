@@ -72,6 +72,11 @@ and status rows.
 - **Graph, Documents and Code** share the same card surfaces. Let diagrams
   and file contents scroll inside their panes. Use the standard property
   input styling for file registration, search and embedding controls.
+- **Documents and Visitors** share the resizable file tree, Markdown preview
+  and raw text view. Use `documentPane` and `paintDocument` for the reader.
+  Show only file content in the document body. Put empty indicators in the
+  file list and explanations in tooltips. Keep the visitor's profile above
+  the filtered facts and stack the list above the reader in narrow panels.
 - **Schedule and Test** use the task label style. Keep timing controls and
   actions together where space permits. Use monospace for test data and
   the sans-serif face for a conversation.
@@ -80,9 +85,11 @@ and status rows.
   Stack the label above the value when the panel is narrower than 560px.
   Let long technical values wrap or scroll within their own control.
 - **Visitors, History and Errors** share the page heading and panel spacing.
-  Group Visitors and History under System. Keep Errors under Workflow.
-  Keep visitor profiles and facts on Visitors. Use the same sign-in controls
-  there and in Chat server settings.
+  Group Visitors and History under System. Show Visitors only when the project
+  has a saved fact or a nonempty profile. Keep Errors under Workflow.
+  Visitors shows editable profiles and read-only facts. Keep the trash icon
+  for the entire visitor beside the fact count. Put visitor sign-in controls
+  in the built-in Chat server settings.
   Use keyboard-accessible list items for conversations and show error text
   that wraps. For **sign-in and dialogs**, keep primary and destructive
   actions distinct and allow buttons to wrap.

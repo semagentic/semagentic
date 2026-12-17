@@ -81,6 +81,7 @@ test("System groups Settings, Visitors and History and keeps History active for 
        view.panel = "mcpServer";
        globalThis.graphProblems = [];
        mcp.servers = [{ approved: false }];
+       setMemoryUsers([{ facts: 1, profile_chars: 0 }]);
        renderSidebar();`);
 
   assert.equal(run("JSON.stringify(labels(workflowRows))"),
@@ -96,6 +97,19 @@ test("System groups Settings, Visitors and History and keeps History active for 
     assert.match(run(`systemRows.children[${row}].className`), /\bactive\b/);
     assert.equal(run("workflowRows.children.some(row => row.className.includes('active'))"), false);
   }
+});
+
+test("Visitors stays hidden until a fact or a profile is saved", () => {
+  const run = editor();
+  run(`globalThis.graphProblems = [];
+       const visible = () => {
+         renderSidebar();
+         return document.getElementById("sbSystem").children.some(row => row.innerHTML.endsWith("Visitors"));
+       };`);
+  assert.equal(run("visible()"), false);
+  assert.equal(run("setMemoryUsers([{facts: 0, profile_chars: 0}]); visible()"), false);
+  assert.equal(run("setMemoryUsers([{facts: 0, profile_chars: 6}]); visible()"), true);
+  assert.equal(run("setMemoryUsers([]); visible()"), false);
 });
 
 test("Add MCP server stays disabled while an MCP request is busy", () => {
