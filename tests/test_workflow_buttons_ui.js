@@ -73,7 +73,7 @@ test("the sidebar starts and stops the server", () => {
   assert.match(run("button.innerHTML"), /Start server$/);
 });
 
-test("Channels and MCP servers appear under Workflow immediately above Conversations", () => {
+test("System groups Settings, Visitors and History and keeps History active for open chats", () => {
   const run = editor();
   run(`const workflowRows = document.getElementById("sbWorkflow");
        const systemRows = document.getElementById("sbSystem");
@@ -83,14 +83,19 @@ test("Channels and MCP servers appear under Workflow immediately above Conversat
        mcp.servers = [{ approved: false }];
        renderSidebar();`);
 
-  assert.equal(run("JSON.stringify(labels(workflowRows).slice(-3))"),
-    JSON.stringify(["Channels", "MCP servers", "Conversations"]));
-  assert.equal(run("JSON.stringify(labels(systemRows))"), JSON.stringify(["Settings"]));
-  assert.match(run("workflowRows.children.at(-2).className"), /\bactive\b/);
-  assert.match(run("workflowRows.children.at(-2).innerHTML"), /1 MCP server needs review/);
+  assert.equal(run("JSON.stringify(labels(workflowRows))"),
+    JSON.stringify(["Settings", "Allowed hosts", "Channels", "MCP servers"]));
+  assert.equal(run("JSON.stringify(labels(systemRows))"), JSON.stringify(["Settings", "Visitors", "History"]));
+  assert.match(run("workflowRows.children.at(-1).className"), /\bactive\b/);
+  assert.match(run("workflowRows.children.at(-1).innerHTML"), /1 MCP server needs review/);
 
   run('view.panel = "channel"; renderSidebar();');
-  assert.match(run("workflowRows.children.at(-3).className"), /\bactive\b/);
+  assert.match(run("workflowRows.children.at(-2).className"), /\bactive\b/);
+  for (const [panel, row] of [["system", 0], ["users", 1], ["jobs", 2], ["run", 2]]) {
+    run(`view.panel = "${panel}"; renderSidebar();`);
+    assert.match(run(`systemRows.children[${row}].className`), /\bactive\b/);
+    assert.equal(run("workflowRows.children.some(row => row.className.includes('active'))"), false);
+  }
 });
 
 test("Add MCP server stays disabled while an MCP request is busy", () => {
@@ -203,7 +208,7 @@ test("built-in hosting shows visitor controls without a setup card even before s
   assert.doesNotMatch(html, /channel-guide|Built-in chat|channelServiceUrl|channelSecrets|chatPublicUrl/);
   assert.match(html, /Visitor page[\s\S]*Remote access[\s\S]*Visitor sign-in/);
   assert.match(html, /id="chatHosting">/);
-  for (const id of ["chatOpen", "chatShareMode", "chatPublish", "chatAccount", "chatSignin"]) {
+  for (const id of ["chatOpen", "chatShareMode", "chatPublish", "chatAccount", "chatSignin", "chatRevokeSignin"]) {
     assert.match(html, new RegExp('id="' + id + '"[^>]* disabled'));
   }
 });
@@ -215,15 +220,43 @@ test("built-in visitor actions require a live service and sharing is opt-in", ()
   assert.match(html(), /id="chatPublish"[^>]* disabled/);
   run('channelInfo("chat_server").settings.sharing = {public_url: ""}');
   assert.doesNotMatch(run('channelGuideHtml("chat_server")'), /channel-guide/);
-  for (const id of ["chatOpen", "chatShareMode", "chatPublish", "chatAccount", "chatSignin"]) {
+  for (const id of ["chatOpen", "chatShareMode", "chatPublish", "chatAccount", "chatSignin", "chatRevokeSignin"]) {
     assert.match(html(), new RegExp('id="' + id + '"'));
     assert.doesNotMatch(html(), new RegExp('id="' + id + '"[^>]* disabled'));
   }
   assert.doesNotMatch(html(), /message limit|use your model credits/i);
+  assert.match(html(), /reusable for 24 hours/);
   run('channelInfo("chat_server").settings.sharing = {public_url: "https://chat.example/chat/", port: 8090};');
   assert.match(html(), /chatStopSharing/);
   assert.doesNotMatch(html(), /messages per day|undefined/);
   assert.doesNotMatch(html(), /chatPublish/);
+});
+
+test("visitor sign-in hides links on account changes and confirms revocation", async () => {
+  const run = editor();
+  run(`const node = id => document.getElementById(id);
+       window.location = new URL("http://localhost:18123/?token=private");
+       const requests = [];
+       session.conn = {request: async (...args) => {
+         requests.push(args);
+         return {url: "/chat/project/open/key#signin=code"};
+       }};
+       node("chatSigninLink").select = () => {};
+       node("chatAccount").value = " Ana ";
+       wireVisitorSignin();`);
+  await run('node("chatSignin").onclick()');
+  assert.equal(run('node("chatSigninLink").value'), "http://localhost:18123/chat/project/open/key#signin=code");
+  run('node("chatAccount").value = "Ben"; node("chatAccount").oninput();');
+  assert.equal(run('node("chatSigninLink").value'), "");
+  assert.equal(run('node("chatCopySignin").hidden'), true);
+  await run('globalThis.confirmByTyping = async () => false; node("chatRevokeSignin").onclick()');
+  assert.equal(run("requests.length"), 1);
+  await run('confirmByTyping = async () => true; node("chatRevokeSignin").onclick()');
+  assert.deepEqual(JSON.parse(run("JSON.stringify(requests)")), [
+    ["chat_signin", {channel: "chat_server", account: "Ana"}, true],
+    ["revoke_chat_signin", {channel: "chat_server", account: "Ben"}, true],
+  ]);
+  assert.match(run('node("chatSigninStatus").textContent'), /revoked for Ben/);
 });
 
 test("relay status updates an open channel panel without redrawing its fields", () => {

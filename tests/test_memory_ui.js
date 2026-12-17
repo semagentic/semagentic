@@ -133,7 +133,8 @@ test("Interaction offers a third choice only on Chat server, including from No",
   assert.equal(html().match(/data-memory-tool/g).length, 4);
   assert.ok(tabs().includes("Memory"));
   show("assistant", "memory");
-  assert.match(html(), /Memory instructions[\s\S]*Embedding model[\s\S]*Compaction model[\s\S]*Compaction schedule[\s\S]*Compaction instructions \(optional\)[\s\S]*Users/);
+  assert.match(html(), /Memory instructions[\s\S]*Embedding model[\s\S]*Compaction model[\s\S]*Compaction schedule[\s\S]*Compaction instructions \(optional\)/);
+  assert.doesNotMatch(html(), /memoryUsersRefresh|data-memory-user|Save profile|Forget visitor/);
   assert.doesNotMatch(html(), /<details|Advanced settings|compactionEnabled|type="checkbox"|settings-input|panel-hdr/);
   assert.match(html(), /class="prop-input" id="compactionRepeat"/);
   assert.match(html(), /class="prop-input" id="memoryMaxFacts"/);
@@ -332,7 +333,7 @@ test("Compaction offers the task's model menu and saves its own model by id", as
   assert.equal(run("compactionModelId(assistant)"), "provider/two");
 });
 
-test("Conversations labels current and saved memory compaction runs without renaming user schedules", () => {
+test("History labels current and saved memory compaction runs without renaming user schedules", () => {
   const { run } = interactionEditor();
   assert.equal(run('jobLabel({channel: "schedule", conversationLabel: ":compaction"})'), "Memory compaction");
   assert.equal(run('jobLabel({channel: "schedule", senderLabel: ":dream"})'), "Memory compaction");
@@ -359,6 +360,29 @@ test("Run now saves the latest memory prompt before the scheduled pass starts", 
   assert.equal(saved.params.nodes[0].spec.memory_instructions, prompt.value);
   assert.deepEqual(pass, {method: "run_schedule_now", params: {name: ":compaction"}});
   assert.equal(run("statusMessage"), "Memory compaction started");
+});
+
+test("System Visitors manages profiles and facts even with the task's memory switched off", async () => {
+  const { run, element } = memoryEditor({ memory: false });
+  run(`render = drawDetail;
+       const visitor = { user_id: "u_1", account_label: "Ana", facts: 1 };
+       session.conn = {async request(method) {
+         if (method === "list_memory_users") return { users: [visitor] };
+         if (method === "get_user_memory") return {user: visitor, profile: "Paris",
+           facts: [{text: "Loves trains", tags: []}], unreadable: []};
+         throw new Error(method);
+       }};
+       selectPanel("users");`);
+  await new Promise(resolve => setImmediate(resolve));
+  const html = () => element("detailPanel").innerHTML;
+  assert.match(html(), /Visitors[\s\S]*Ana[\s\S]*1 fact/);
+  await run('openMemoryUser("u_1")');
+  assert.match(html(), /Paris[\s\S]*Save profile[\s\S]*Loves trains[\s\S]*Forget visitor/);
+  assert.doesNotMatch(html(), /compactionModel|memoryInstructions/);
+  element("memoryProfile").value = "Berlin";
+  element("memoryProfile").oninput();
+  await element("memoryUsersRefresh").onclick();
+  assert.match(html(), /Berlin/);
 });
 
 test("a conflicting profile save shows the latest profile and keeps the draft for merging", async () => {

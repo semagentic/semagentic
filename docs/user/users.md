@@ -17,7 +17,7 @@ design and planned features, see
   - [The graph](#the-graph)
   - [Actions allowed](#actions-allowed)
   - [Choosing a model](#choosing-a-model)
-  - [Conversations](#conversations)
+  - [History](#history)
   - [The project file](#the-project-file)
 - [Models and providers](#models-and-providers)
   - [Thinking](#thinking)
@@ -55,6 +55,7 @@ design and planned features, see
   - [Memory tools](#memory-tools)
   - [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in)
   - [Memory settings and users](#memory-settings-and-users)
+  - [Managing visitors](#managing-visitors)
   - [Compaction](#compaction)
   - [Where memory is kept](#where-memory-is-kept)
 - [Secrets](#secrets)
@@ -551,7 +552,7 @@ workflow starts its task numbering at **Task 1**.
 | **Graph** | View the workflow's tasks and how messages travel between them. See [The graph](#the-graph). |
 | **Documents** | Upload and preview Markdown and plain-text documents under **Files**. Build [search indexes](#searching-documents) under **Index**. |
 | **Code** | Upload and edit Python for [task-specific tools](#tasks-with-functional-code). |
-| **Memory** | What the interactive task remembers about each signed-in visitor. Shown while [memory](#memory) is on. |
+| **Memory** | Instructions and limits for what the task remembers, plus the [compaction schedule](#compaction). Manage individual profiles under **System > Visitors**. |
 | **Schedule** | A task's background schedule and status. |
 | **Test** | Run this task alone. |
 
@@ -603,7 +604,7 @@ access. See [Permissions and the workspace](#permissions-and-the-workspace).
 
 Press **Start server** to start the channel server that runs the workflow.
 The server handles conversations on the selected channel and runs scheduled
-tasks when they are due. With **Chat** selected, open **Conversations** and
+tasks when they are due. With **Chat** selected, open **System > History** and
 click **Begin chat**, or click **Call** for a voice workflow. With built-in
 **Chat server** hosting, click **Open chat**. For Telegram,
 Discord, or Slack, send a message to the configured bot or app.
@@ -761,12 +762,12 @@ The sidebar's **Errors** row lists workflow validation failures and follows
 your edits. **Start server** reports workflow problems that block startup.
 A save may retain a draft that cannot run.
 
-### Conversations
+### History
 
-**Conversations** is the editor's list of browser chats, chats from external
-channels, and scheduled runs. You can open it from **Workflow > Conversations**
-as soon as the editor is open. A successful **Start server** takes you there
-automatically. Saved transcripts are available while the server is stopped.
+**System > History** lists browser chats, chats from external channels,
+and scheduled runs. **Start server** keeps your current page and task tab
+open. You can open History at any time, including while the server is
+stopped, to read saved transcripts.
 
 When the server is running and **Chat** is the selected channel, click **Begin
 chat** and type a prompt. Press Enter to send or Shift+Enter to add a line break.
@@ -1465,12 +1466,13 @@ To set one up:
    a **System prompt**. Voice models have a microphone beside their name.
    **Interaction** changes to **Yes** and stays grayed out until you choose
    another model.
-3. Press **Start server**, then **Call**, which takes the place of **Begin chat**.
+3. Press **Start server**, open **System > History**, then press **Call**.
+   For voice workflows, **Call** takes the place of **Begin chat**.
    Allow the browser to use your microphone. The chat page opens and shows what
    each of you says.
 
 Press **Hang up** to end the call and the conversation. The page goes back to
-Conversations, where the ended chat keeps its transcript. Press **Call** there to start a
+**History**, where the ended chat keeps its transcript. Press **Call** there to start a
 new one. In `workflow.yaml`, choose a voice model in the task's `config.model`.
 Use the optional `voice` block to choose its voice and add speaking instructions.
 
@@ -1744,10 +1746,18 @@ website. Both use the same [admission and invite settings](#admission-and-invite
 2. Review **Who can use this bot** and **Max concurrent chats**. Press
    **Start server**. Semagentic starts one [chat server container](#docker-containers)
    for the project. You don't need a website, a token or a public address.
-3. Click **Open chat** in **Conversations** or in the channel settings.
+3. Click **Open chat** in **System > History** or in the channel settings.
    The visitor page opens in a separate tab. If you reach the editor through
    SSH or VS Code Remote, the page uses the same forwarded port. You can
    test the chat without enabling public sharing.
+
+![Running built-in Chat server with Open chat, Start sharing, and visitor sign-in controls](images/chat_server_builtin.jpg)
+
+The visitor page centers the conversation and limits its width to 1,200
+pixels. Press **Enter** to send a message or **Shift+Enter**
+to start a new line. Use the clipboard button in the header to copy the
+conversation. **End this chat** below the message box clears the chat.
+The next message starts a new conversation.
 
 To give other people access, [share the visitor page](#sharing-a-visitor-page).
 Keep the editor URL and its token private.
@@ -1790,19 +1800,29 @@ chats per hour. The model cost of each message depends on the workflow.
 
 ### Visitor sign-in
 
-For [memory](#memory), verify the person you intend to sign in. Enter their
-stable, unique account ID in **Visitor sign-in**. Click **Create sign-in
-link** and give the link privately to that person. Reuse the exact ID
-for returning visitors. Giving someone another person's ID gives them
-access to that person's memory through the workflow.
+Start the built-in chat server, then open **System > Visitors** or
+**Workflow > Channels > Chat server**. Under **Visitor sign-in**, enter
+a stable, unique account ID. On the Visitors page you can also pick a known
+built-in account. Verify the recipient, click **Create sign-in link** and
+send the link privately. Anyone with it can sign in as that visitor and
+access their [memory](#memory) through the workflow.
 
-The link works once, expires in 15 minutes, and replaces any previous unused
-link for that account. It uses the shared address if sharing is active.
-Otherwise it uses your editor's address and requires access to the same
-host and port. Sessions last 24 hours. **End chat** starts a
-fresh conversation while keeping the sign-in. **Sign out** ends the account
-session. Visitors can also chat anonymously without memory. If invitations
-are required, sign in first and then redeem the invite.
+**Keep the original link.** The visitor can reuse it for 24 hours from
+creation, including on another device or after signing out. The page removes
+the sign-in code from the address bar. **End this chat** keeps the visitor
+signed in. A session lasts 24 hours unless the visitor signs out or you
+revoke it. An anonymous chat has no personal memory. If invitations are
+required, sign in first and then redeem the invite.
+
+The address also needs to stay available. Start sharing before creating a
+link for a remote visitor. A temporary Cloudflare address changes with each
+tunnel, and a local preview link works only for the current server run.
+Use a [custom HTTPS domain](#sharing-a-visitor-page) for a stable address.
+
+Creating another link for the same ID replaces the old link. To disable
+the link **and** sign the visitor out on every device, enter that ID and
+click **Revoke sign-in**. This keeps their saved memory. You can issue a
+new link for the same ID later.
 
 ### External hosting
 
@@ -1811,7 +1831,7 @@ login. The relay connects out to the website, so the install can run behind
 a router. Each host keeps its own message queue. Built-in accounts have
 separate memories from website accounts, even when their IDs match.
 
-![Chat server channel settings](images/chat_server.jpg)
+![Chat server settings with External hosting selected, the token name, and the chat server address](images/chat_server.jpg)
 
 1. Set up the chat server on your website, as
    [Putting the chat on your website](#putting-the-chat-on-your-website)
@@ -2086,8 +2106,9 @@ that uses `memory_schema`, the editor combines its headings, categories,
 capture rules and exclusions into one prompt. The next save writes that text.
 Custom instructions remain editable when you switch off memory or change
 channels. Only the interactive task can use them. Clear them before making
-that task noninteractive. The [settings and users](#memory-settings-and-users)
-appear only when the task uses memory.
+that task noninteractive. The [memory settings](#memory-settings-and-users)
+appear only when the task uses memory. [Visitors](#managing-visitors) stays
+available under **System** in the sidebar.
 
 ### Memory tools
 
@@ -2109,11 +2130,18 @@ is instructed to remove it from the profile and delete matching facts.
 Deleting saved memory cannot retract text already in an open chat, message
 history, an audit log or a request sent to a model.
 
-At the start of each chat, the task's system prompt gains a **User memory**
-section. It holds the Memory tab's fields, the visitor's profile, and how to
-use the tools. Everything read from memory is marked as data from earlier
-conversations, never as instructions. The visitor's account id and email
-address are never sent to the task.
+At the start of each signed-in chat, the task receives the memory instructions
+and the visitor's profile. If the profile is empty, the task also receives
+up to five recent facts that have no expiration date and fit within the
+profile size limit. This lets it use a saved preference, such as what to
+call the visitor, before the first profile update. It can search the other
+facts as needed.
+
+The agent is instructed to keep stable details such as a preferred name
+in the profile when your memory instructions permit it. You can check what
+the agent saved under **System > Visitors**. The task treats saved details as
+data from earlier conversations. The sign-in account ID and email stay
+outside the task.
 
 ### Telling the chat who is signed in
 
@@ -2180,6 +2208,8 @@ The **Memory** tab shows the following settings below the prompt.
 The editor saves these settings and the choice to remember visitors
 immediately in the project's Chat server configuration. Opening a workflow file alone cannot turn on memory.
 
+![Memory tab showing instructions, profile and fact limits, and the daily compaction schedule](images/memory.jpg)
+
 | Setting | Default | What it changes |
 | --- | --- | --- |
 | **Embedding model** | **None (keyword search only)** | The model the memory index's vectors come from. Its API key must be stored under **Manage secrets**. |
@@ -2195,18 +2225,25 @@ The schedule shows the next run and the outcome of the last one. Press
 **Run now** to start a pass while the server is running. After three failed
 passes in a row, compaction pauses until you press **Resume**.
 
-**Users** lists each signed-in visitor by email, with how many facts they
-have. Click a visitor to open their memory:
+### Managing visitors
+
+Open **System > Visitors** to review visitor memory, even with the server
+stopped. Visitors appear after they chat while signed in with memory enabled.
+The list shows their built-in account ID or external email and fact count.
+Click a visitor to open their profile and facts.
+
+![Visitors page with reusable visitor sign-in controls, an editable profile, and saved facts](images/users.jpg)
 
 - Edit the profile and press **Save profile**. If a chat or compaction changed
   the profile while you were editing, the page shows the latest saved profile
   above your draft. Merge the changes and save again.
 - Type in **Filter facts** to find facts. Click a fact's trash icon to delete
   it. Edit the profile separately if it mentions the same information.
-- **Forget user** asks you to type `forget`. It ends the visitor's open chats
+- **Forget visitor** asks you to type `forget`. It ends the visitor's open chats
   and stops any compaction in progress for that visitor. It then deletes
-  their memory folder and their entry in the users list. A returning visitor
-  starts with empty memory.
+  their memory folder and their entry in the visitor list. A returning visitor
+  starts with empty memory. To disable their sign-in link too, use
+  [Revoke sign-in](#visitor-sign-in).
 
 Deleting or rewriting a fact discards that visitor's search index immediately.
 Keyword search continues over the remaining facts. Vector search resumes
@@ -2231,7 +2268,7 @@ consistent categories and rebuilds the visitor's search index.
   memory tools. These tools run without approval. The task has no web,
   shell, MCP or publishing tools.
 - If compaction fails for any visitor, the pass counts as failed.
-- Look for **Memory compaction** in **Conversations** alongside other
+- Look for **Memory compaction** in **History** alongside other
   scheduled runs. Each call to the compaction model uses tokens, so costs
   can rise with the number of active visitors.
 
@@ -2385,7 +2422,7 @@ the two parts with an edge.
 
 **Enabled / Paused** controls automatic runs without deleting the schedule.
 Each card shows its next run, last outcome, and any error. Runs appear in
-Conversations with a clock and schedule name, and take no chat replies.
+**History** with a clock and schedule name, and take no chat replies.
 
 ![Schedule tab showing an enabled daily run at 7 AM in the America/Los_Angeles time zone and the optional message field](images/cron.jpg)
 
@@ -2578,7 +2615,7 @@ and approved tool definitions, including supported UI metadata.
 - Before a session's first call, the live tool list must match the approved
   one. If it changed, calls are refused until you review again and start a
   new session.
-- Models see the definitions you approved, not a later replacement.
+- Models see only the [tool definitions you approved](images/mcpservers.jpg).
 - Exports carry server configuration, never approval. Approve again in an
   imported project.
 
@@ -2783,7 +2820,7 @@ proxy. Restart `semagentic serve` after changing the proxy setting.
 ### Checking the running workflow
 
 Use **Test** to exercise tasks with typical inputs and inspect their tool
-calls. For a workflow already serving chats, check **Conversations** and the
+calls. For a workflow already serving chats, check **History** and the
 proxy access log. If a grant is too broad, use **Stop server**, narrow it,
 and test again before restarting.
 See [Testing a task](#testing-a-task) and [Audit mode and logs](#audit-mode-and-logs).
@@ -2802,7 +2839,7 @@ The editor saves these choices in `workflow.yaml`. See [workflow.yaml](#workflow
 | **Name** | **Untitled workflow** | Name shown for the workflow. |
 | **Channel** | **Chat** | Where people send messages and receive replies. Use **Configure** beside the channel to open its options. See [Channels](#channels). |
 | **Max conversations** | 64 | Keep 1–256 suspended and ended conversations. Above the limit, the least recently active conversation drops off the list first. |
-| **Timeouts** | Suspend after 5 minutes, end after 90 minutes | Set how long a quiet chat can sit before suspension (1–60 minutes), and how long it can stay suspended before ending (60–300 minutes). See [Conversations](#conversations). |
+| **Timeouts** | Suspend after 5 minutes, end after 90 minutes | Set how long a quiet chat can sit before suspension (1–60 minutes), and how long it can stay suspended before ending (60–300 minutes). See [History](#history). |
 | **Tool's permission** | **Auto** | Choose **Ask** or **Auto** for conversations and task tests. See [Tool permissions](#tool-permissions). |
 
 To control which hosts the workflow can reach, use **Workflow > Allowed
@@ -3002,7 +3039,7 @@ a conversation starts, when a suspended conversation resumes, or when a
 scheduled run begins. Audit logs record activity such as model requests
 and tool calls.
 
-**Conversations** keeps transcripts for saved chats in either mode. When
+**History** keeps transcripts for saved chats in either mode. When
 **Max conversations** removes a chat from the list, the current **Audit mode**
 setting determines whether to keep its workspace, transcript, and any audit
 log on disk. See [Workflow settings](#workflow-settings).
@@ -3047,7 +3084,7 @@ See [Gateway and egress](#gateway-and-egress).
 | `cannot run shell commands on a voice call`, or another action | Nobody can approve a tool during a call. Change **Tool's permission** to **Auto** under **Workflow > Settings**, or turn the action off under **Actions allowed**. |
 | `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
 | Call button does not appear | Calls require the **Chat** channel and a voice task in the workflow. |
-| `the microphone was not allowed` | The call did not start, and you are back at Conversations. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
+| `the microphone was not allowed` | The call did not start, and you are back in **History**. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
 | A call ends by itself | The page stopped sending audio for 30 seconds, or the connection to the voice model ended and could not be resumed. The chat says which. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |
 | `--passphrase-file ...: other users may read or change this file` (also `--token-file`) | Run `chmod 600` on the file. |

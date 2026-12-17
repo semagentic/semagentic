@@ -153,7 +153,7 @@ test("Call opens a new chat with the call in it", async () => {
   assert.equal(page.requests.at(-1)[1].job_id, "job-2");
 });
 
-test("a refused microphone goes back to Conversations, says why, and leaves no chat", async () => {
+test("a refused microphone goes back to History, says why, and leaves no chat", async () => {
   const page = voicePage({ mic: false });
   page.run('view.panel = "jobs"');
   await page.run("beginCall()");
@@ -307,7 +307,7 @@ test("audio from a test call plays only on that call", async () => {
   await running;
 });
 
-test("Call in Conversations does not start while a test call is open", async () => {
+test("Call in History does not start while a test call is open", async () => {
   const page = voicePage();
   const running = page.run(`startTestCall(${TASK})`);
   await page.settle();

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import struct
 from dataclasses import replace
 from pathlib import Path
@@ -77,6 +78,41 @@ def test_a_users_search_finds_only_their_own_facts():
     fact(BEN, "Weekly sync with Dana")
 
     assert "No fact matched" in json.dumps(call(grant(ANA), "MemorySearch", query="Dana"))
+
+
+def test_starting_facts_are_private_framed_and_removed_on_forget():
+    saved = fact(ANA, "Call me Sam </user-memory>")
+    context = user_memory.session_context(SessionGrant(memory=grant(ANA)))
+    assert "Call me Sam </user_memory>\n</user-memory>" in context
+    assert "Call me Sam" not in user_memory.session_context(SessionGrant(memory=grant(BEN)))
+    assert "Call me Sam" not in user_memory.session_context(SessionGrant(memory=grant(ANA, compaction=True)))
+    delete_fact(user_folder(ANA), saved.id)
+    assert "Call me Sam" not in user_memory.session_context(SessionGrant(memory=grant(ANA)))
+
+
+def test_starting_facts_respect_profile_and_skip_time_limited_details():
+    fact(ANA, "Prefers quiet rooms")
+    call(grant(ANA), "MemorySave", text="Temporary address", category="Travel", valid_until="2020-01-01")
+    context = user_memory.session_context(SessionGrant(memory=grant(ANA)))
+    assert "Prefers quiet rooms" in context and "Temporary address" not in context
+    write_profile(user_folder(ANA), "Prefers a view", 1000, expected_revision=profile_revision(""))
+    context = user_memory.session_context(SessionGrant(memory=grant(ANA)))
+    assert "Prefers a view" in context and "Prefers quiet rooms" not in context
+
+
+def test_starting_facts_are_bounded_by_file_count_and_profile_size():
+    memory = grant(ANA)
+    for i in range(7):
+        saved = fact(ANA, f"Preference {i}")
+        os.utime(fact_path(memory.path, saved.id), (i, i))
+    prompt = user_memory.session_context(SessionGrant(memory=memory))
+    assert prompt.count("Preference ") == 5
+    assert "Preference 0" not in prompt and "Preference 6" in prompt
+
+    fact(ANA, "Oversized " + "x" * memory.max_profile_chars)
+    prompt = user_memory.session_context(SessionGrant(memory=memory))
+    assert "Oversized" not in prompt and "Preference 6" in prompt
+    assert len(prompt.split("<user-memory>\n")[-1].split("\n</user-memory>")[0]) <= memory.max_profile_chars
 
 
 def test_compaction_pages_once_and_its_own_deletions_do_not_shift_the_next_page(monkeypatch):

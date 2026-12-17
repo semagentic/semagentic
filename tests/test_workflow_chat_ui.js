@@ -89,7 +89,7 @@ test("a workflow approval card sends the request identifier and the decision for
   assert.equal(p.run("approvalHost.children.length"), 0);
 });
 
-test("Conversations offers Call on a workflow whose way in is a voice task, and Begin chat otherwise", () => {
+test("History offers Call on a workflow whose way in is a voice task, and Begin chat otherwise", () => {
   const onVoice = conversations(page(), true);
   assert.match(onVoice, /id="beginCall"/);
   assert.doesNotMatch(onVoice, /id="beginChat"/);
@@ -194,7 +194,7 @@ test("a row already on screen changes its icon when a call is asked for", () => 
   assert.equal(p.run("drawn.href"), "#i-microphone");
 });
 
-test("Conversations shows why a call did not start", () => {
+test("History shows why a call did not start", () => {
   const p = page();
   assert.doesNotMatch(conversations(p, true), /run-problem/);
   p.run(`session.callFailure = "no microphone"`);
@@ -296,6 +296,7 @@ test("starting waits for autosave and flushes the current graph and Code draft",
     globalThis.pendingTaskRenames = new Set();
     const task = {node: "task-1", authored: true, agent: {code: null}};
     workflow.tasks = [task];
+    Object.assign(view, {panel: "task", taskId: task.node, tab: "code"});
     workflow.loaded = true;
     taskByNode = () => task;
     renameTask = async () => {};
@@ -338,6 +339,9 @@ test("starting waits for autosave and flushes the current graph and Code draft",
   assert.equal(p.run("codeChanged(task, draft)"), false);
   assert.equal(p.run("session.serverActive"), true);
   assert.equal(p.run("session.serverTransition"), false);
+  assert.equal(p.run("view.panel"), "task");
+  assert.equal(p.run("view.taskId"), "task-1");
+  assert.equal(p.run("view.tab"), "code");
 
   await p.run(`
     draft.bundle.files["tools.py"] = "def predict(): return 'unwanted'";

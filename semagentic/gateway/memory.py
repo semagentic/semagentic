@@ -34,7 +34,7 @@ from ..memory.files import (
     save_fact,
     write_profile,
 )
-from ..memory.framing import framed, framed_facts, memory_section
+from ..memory.framing import framed, framed_facts, memory_section, recent_memory
 from ..memory.grant import MemoryGrant
 from ..memory.search import search_memory
 from ..runtime.errors import MemoryStoreError, ToolError
@@ -42,6 +42,7 @@ from ..runtime.tools import opt_int, req_str
 from ..runtime.types import ToolResultContent
 
 DEFAULT_MAX_RESULTS = 5
+STARTING_FACTS = 5
 MAX_RESULTS_CAP = 20
 DEFAULT_PAGE = 50
 MAX_PAGE = 100
@@ -92,15 +93,19 @@ def describe(grant: MemoryGrant) -> List[dict]:
 
 
 def session_context(session: SessionGrant) -> str:
-    """The ``# User memory`` part of the session's system prompt, with the profile as it is now."""
+    """The signed-in user's profile and guidance, with a few facts until a profile exists."""
     grant = session.memory
+    recent = ""
     try:
         profile = read_profile(grant.path)
+        if not profile.strip() and not grant.compaction:
+            facts, _ = read_facts(grant.path, latest_files=STARTING_FACTS)
+            recent = recent_memory(facts, grant.max_profile_chars)
     except MemoryStoreError as e:
         raise ToolError(str(e)) from e
     session.profile_revision = profile_revision(profile)
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d") if grant.compaction else ""
-    return memory_section(grant.instructions, profile, compaction=grant.compaction, today=today)
+    return memory_section(grant.instructions, profile, compaction=grant.compaction, today=today) + recent
 
 
 def invoke(session: SessionGrant, name: str, input: dict, post: Post) -> ToolResultContent:

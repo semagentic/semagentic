@@ -8,7 +8,7 @@ task's gateway session, either the conversation's interactive task or the
 user's compaction task. A supervisor's own requests carry no user and no folder.
 
 The editor's requests about users are served here too: the list of users,
-one user's profile and facts, and **Forget user**.
+one user's profile and facts, and **Forget visitor**.
 """
 
 from __future__ import annotations

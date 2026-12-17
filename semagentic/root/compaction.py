@@ -272,7 +272,7 @@ class Compactor:
             @contextmanager
             def guard():
                 # Never create a missing folder, even if a provider returns
-                # after Forget user. The revision check and rename are atomic.
+                # after Forget visitor. The revision check and rename are atomic.
                 with write_lock(folder):
                     if self._cut or revision != facts_revision(folder):
                         raise MemoryStoreError("memory changed during indexing", code="root.compaction.build_cancelled")

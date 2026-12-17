@@ -80,7 +80,8 @@ Built-in guidance covers search, corrections, forgetting, dates and profile
 updates. Authors can specify headings and categories when a domain needs
 them. The prompt travels with the workflow and contains no visitor records.
 
-The memory limits, compaction controls and **Users** appear below the prompt.
+The memory limits and compaction controls appear below the prompt.
+**System > Visitors** manages visitor profiles and facts independently.
 Custom instructions stay editable when the task cannot use memory. That
 view never fetches visitor records.
 
@@ -98,19 +99,21 @@ to start until the task has instructions or memory is switched off.
 
 In the authenticated editor the operator verifies a visitor and supplies
 a stable account ID. A fresh random code goes over the managed container's
-control pipe. SQLite keeps only its hash. After 15 minutes, one use or a
-replacement link for that account, the code stops working. The page reads
-the URL fragment, removes it from history and exchanges the code by POST
-for a random, secure, HTTP-only session cookie. The session expires after
-24 hours or when the visitor signs out. The account survives across
-sessions. Invite redemption controls admission independently.
+control pipe. SQLite keeps only its hash. A reusable link expires 24 hours
+after issue. Issuing another for that account invalidates the previous link.
+The page reads the URL fragment, removes it from history and exchanges the
+code by POST for a random, secure, HTTP-only session cookie. Each redemption
+creates an independent 24-hour session. Signing out removes the current
+session. The operator's **Revoke sign-in** removes the link and all sessions
+for that account in one transaction. Stored memory and admission by invite
+are independent of those credentials.
 
 The relay scopes built-in chat IDs and account IDs before sending them
 to root. The chat prefix `~` and the account prefix beginning with NUL
 cannot occur in those positions in the external protocol. A built-in
 visitor and a website customer with identical account names therefore
 have distinct conversations, grants and memories. The account label is
-available in the editor's Users list.
+available in the editor's Visitors list.
 
 ### The signed note for external hosting
 
@@ -181,6 +184,15 @@ characters. It is read once when the interactive task's session starts and
 placed in its system prompt. The prompt then stays the same for every turn of
 the conversation, so prompt caching works.
 
+When a live chat starts with an empty profile, the gateway includes a
+**Recent saved facts** section if any facts qualify. It selects the five
+most recently written fact files by modification time, so startup only
+parses a few files even for a large store. It skips unreadable files,
+facts with a `valid_until` date and entries that exceed the remaining
+profile character budget. Each entry stays whole. The section is framed
+as user data and leaves the stored profile and its revision unchanged.
+Compaction reads the facts through its own paging tool.
+
 **A fact** is one file. Its body is the fact itself. Its front matter holds:
 
 - `category`: free text guided by the memory instructions
@@ -210,8 +222,8 @@ by merging duplicates and deleting expired facts.
 
 ### Memory is data, not instructions
 
-The profile in the system prompt and every `MemorySearch` result are framed as
-data from earlier conversations, never as instructions.
+The profile, recent facts in the system prompt and every `MemorySearch`
+result are framed as data from earlier conversations, never as instructions.
 
 There is no filter on what is saved. A user's memory is written in that user's
 own conversations, by the same task with the same tools. A stored instruction
@@ -275,7 +287,7 @@ task chain (§1.9).
 ### One pass
 
 1. **Check each queued identity again.** Root records the current user before
-   checking the registry so **Forget user** can stop a pass already in progress.
+   checking the registry so **Forget visitor** can stop a pass already in progress.
    Skip a missing or retiring user and anyone with an open conversation.
 2. **Decide which work is due.** Changed facts need consolidation. A missing,
    unreadable, stale or model-mismatched index needs a build. A current index
@@ -507,7 +519,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 - `root/compaction.py`: the compaction pass of §5, armed through `Scheduler` under its
   reserved name. One supervisor per user. Stop compaction for a user who
   opens a chat. Guard publication and retry indexing independently. Record the outcome.
-- **Forget user** stops the user's chats and compaction run before deleting
+- **Forget visitor** stops the user's chats and compaction run before deleting
   the folder.
 - `delete_project_files()` includes `memory/`.
 
@@ -537,7 +549,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 - Root requests: `get_channel` returns the memory settings, the embedding
   models from `known_models.yaml`, and whether their keys are present.
   `set_channel_memory`. `check_graph` and `start_server` include
-  `memory_problems`. For the users list: `list_memory_users`,
+  `memory_problems`. For the visitor list: `list_memory_users`,
   `get_user_memory`, `set_user_memory_profile`, `delete_user_memory_fact` and
   `forget_user_memory`.
 - The interactive task's **Memory** tab (§2), with `memoryMark(task)` and
@@ -550,13 +562,14 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   This choice is available only with Chat server. Memory is off by default
   and cannot be turned on or off while the server runs. The editor never
   writes the memory tools to `allowed_tools`.
-- The task's **Memory** tab holds the prompt, the embedding model, the caps, the compaction
-  settings with the last pass's outcome and **Run now**, and the users
-  list. Compaction shares the task's model picker and saves an override in
-  `compaction.model`. For each user, the list shows the email, the profile (editable), the
-  facts (searchable and deletable), and **Forget user**, which asks for
-  confirmation. The last pass's outcome comes from `list_schedules`, under
+- The task's **Memory** tab holds the prompt, embedding model, caps, compaction
+  settings, last pass's outcome and **Run now**. Compaction shares the task's
+  model picker and saves an override in `compaction.model`.
+  The last pass's outcome comes from `list_schedules`, under
   the reserved name `:compaction`.
+- **System > Visitors** lists each account label or email, the editable profile,
+  searchable and deletable facts, and **Forget visitor**, which asks for confirmation.
+  The built-in sign-in control suggests only built-in account IDs.
 - Replies to the users-list requests carry emails, profiles and facts, so they
   are unlogged and kept out of the transcript. So is a profile the page saves.
 - Errors go through `errorText` and `ProtocolError.fromReply`.
@@ -579,7 +592,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   conversations. A pass an event starts finds the user. Root refuses a message
   with a different identity. Anonymous chats get no memory, and other channels
   never do. Export and import round-trip the settings and carry no user data.
-  Reset and **Forget user** delete the folder.
+  Reset and **Forget visitor** delete the folder.
 - **Compaction** (`tests/test_memory_compaction.py`): armed through the Scheduler under
   the reserved name. Skips open chats and forgotten users. Stops a user's
   compaction run when their chat opens. Tests index-only retries, model changes and
@@ -607,7 +620,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 2. **[users.md](../user/users.md)**: a **Memory** section covering how to turn
    it on, the **Memory** tab, the signed note for the store's developer,
    anonymous visitors, the memory tools under **Actions allowed**, the users
-   list, **Forget user**, and compaction. Links to it from **Chat server**,
+   list, **Forget visitor**, and compaction. Links to it from **Chat server**,
    **Actions allowed**, **The project file** and **Project files on disk**.
    "History" where it means a conversation's messages.
 3. **[designs.md](designs.md)**: the mechanisms as built, including `memory_instructions` and
@@ -630,7 +643,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 | Source | How it reaches the model | What it is for |
 | --- | --- | --- |
 | Profile | Included once in the session prompt | Stable details useful in most conversations |
-| User facts | Selected by `MemorySearch` | Personal history relevant to this turn |
+| User facts | Recent facts when the profile is empty, plus `MemorySearch` | Personal history relevant to this turn |
 | Task documents | Selected by `DocumentSearch` | Reference material supplied by the workflow author |
 
 The profile saves repeated lookups. Retrieving selected facts is a form of

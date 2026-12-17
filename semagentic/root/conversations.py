@@ -18,7 +18,7 @@ from what the nodes remember. The folder holds:
   history its runtime reads back when its session starts.
 * ``conversation.json``, which conversation the folder holds and whether it
   is frozen or ended.
-* ``transcript.jsonl``, the events the Conversations panel shows.
+* ``transcript.jsonl``, the events the History panel shows.
 
 Root writes the last two beside ``mount/`` rather than in it, so no sandbox can
 reach them. A chat id is stored in the file and never used in a path, because

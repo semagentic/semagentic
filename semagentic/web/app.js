@@ -493,7 +493,7 @@ class Connection {
 
 const el = (id) => document.getElementById(id);
 
-/** One entry in Conversations: one conversation, running, frozen or ended.
+/** One entry in History: one conversation, running, frozen or ended.
  *
  * Root keeps the list, whichever channel a job came in on, and this page is a
  * mirror of it: `updateJob` applies each change root sends, and `restoreJobs`
@@ -2954,9 +2954,9 @@ function workflowPromptInputs() {
   return prompt ? { [open[0].endpoint]: prompt } : {};
 }
 
-/** Conversations: every conversation root knows of, and Begin chat.
+/** History: every conversation root knows of, and Begin chat.
  *
- * Start server opens this panel. Running chats come first. Suspended and
+ * Running chats come first. Suspended and
  * ended chats follow, most recently active first. A suspended chat resumes
  * on the next message. An ended chat opens read-only.
  */
@@ -3024,7 +3024,7 @@ function jobName(job) {
   return name;
 }
 
-/** What a job's row in Conversations is labelled with.
+/** What a job's row in History is labelled with.
  *
  * A channel job's is its name and its latest message. Who sent the message is
  * said where the conversation is not named after them, which is where more
@@ -3059,7 +3059,7 @@ function jobWhen(job) {
   return isSavedJob(job) && lastActive(job) ? " · " + whenText(lastActive(job)) : "";
 }
 
-/** Bring one job's row in Conversations up to date.
+/** Bring one job's row in History up to date.
  *
  * In place, icon, label and status, when the row is already in the group it belongs
  * to — running, or saved. A job new to the list, or one that moved between the
@@ -3111,7 +3111,7 @@ function renderJobQueue(panel) {
         : '<button class="btn success" id="beginChat" title="Start a new conversation">' +
           icon("plus") + " Begin chat</button>") : "");
   panel.innerHTML =
-    panelHeader("subtask", "Conversations", actions) +
+    panelHeader("history", "History", actions) +
     '<div class="dt-body">' +
     (session.callFailure ? '<div class="panel-card run-problem">' + esc(session.callFailure) + "</div>" : "") +
     '<div class="sb-list">' + rows.join("") + empty + "</div></div>";
@@ -3183,12 +3183,12 @@ function renderWorkflowRun(panel, jobId) {
     : '<span class="dt-title">' + esc(workflow.name || "Untitled workflow") + '</span>';
 
   const header =
-    '<div class="dt-hdr"><button class="icon-btn history-back" id="jobsBack" title="Back to conversations">' +
+    '<div class="dt-hdr"><button class="icon-btn history-back" id="jobsBack" title="Back to History" aria-label="Back to History">' +
     icon("arrow-left") + '</button>' + jobHeading +
     '<span class="dt-hdr-end">' + cleanBtn +
     (run ? '<button class="icon-btn" id="copyRun" type="button" ' +
       'title="Copy text to clipboard">' + icon("clipboard-text") + "</button>" : "") + "</span></div>";
-  // The same status, in the same words, as this job's row in Conversations.
+  // The same status, in the same words, as this job's row in History.
   const footer =
     '<div class="chat-foot">' + jobStatusHtml(jobStatus(job), "", "jobState") +
     // A channel's chat has no end of its own, so this is where one is ended:
@@ -3328,7 +3328,6 @@ async function startServer() {
     session.serverActive = true;
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
     await refreshSchedules();
-    view.panel = "jobs";
     setEditorFailure("run");
     showServerState();
   } catch (e) {

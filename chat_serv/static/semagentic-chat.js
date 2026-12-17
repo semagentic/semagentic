@@ -192,13 +192,14 @@
     :host {
       all: initial;
       color-scheme: light dark;
-      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-      --font-mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       --surface-0: #f3f3f0; --surface-1: #fbfbf9; --surface-2: #fff;
       --border: rgba(0,0,0,.12); --border-strong: rgba(0,0,0,.22);
       --text-primary: #1b1b19; --text-secondary: #4a4a44; --text-danger: #a5271f;
       --text-accent: #1a5da5; --bg-accent: #dbe9f8; --accent: #2573c7;
-      --on-accent: #fff; --radius: 8px;
+      --text-muted: #6d6d66; --text-success: #45711b; --text-warning: #855205; --bg-danger: #fadedc;
+      --accent-hover: #1b5fa8; --ghost-hover: rgba(0,0,0,.05); --on-accent: #fff; --radius: 8px;
     }
     @media (prefers-color-scheme: dark) {
       :host {
@@ -206,18 +207,20 @@
         --border: rgba(255,255,255,.10); --border-strong: rgba(255,255,255,.20);
         --text-primary: #e8e8e4; --text-secondary: #bdbdb7; --text-danger: #f09595;
         --text-accent: #85b7eb; --bg-accent: #0c447c; --accent: #378add;
+        --text-muted: #92928c; --text-success: #97c459; --text-warning: #ef9f27; --bg-danger: #791f1f;
+        --accent-hover: #5ea0e4; --ghost-hover: rgba(255,255,255,.065);
       }
     }
-    :host([data-standalone]) { position: fixed; inset: 0; background: var(--surface-0); }
     *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     .bubble { position: fixed; bottom: 20px; width: 56px; height: 56px; border-radius: 50%;
       background: var(--accent); color: var(--on-accent); border: none; cursor: pointer; z-index: 2147483000;
       display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
-    .bubble svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2;
+    svg { width: 1em; height: 1em; flex: none; fill: none; stroke: currentColor; stroke-width: 2;
       stroke-linecap: round; stroke-linejoin: round; }
+    .bubble svg { font-size: 26px; }
     .dot { position: absolute; top: 3px; right: 3px; width: 12px; height: 12px; border-radius: 50%;
       background: var(--text-danger); border: 2px solid var(--surface-2); }
-    .dot[hidden], .panel[hidden], .status[hidden] { display: none; }
     .panel { --max-width: calc(100vw - 40px); --max-height: calc(100dvh - 108px);
       position: fixed; bottom: 88px; box-sizing: border-box;
       width: clamp(min(320px, var(--max-width)), var(--panel-width, 500px), var(--max-width));
@@ -226,12 +229,6 @@
       border-radius: 12px; border: 1px solid var(--border);
       box-shadow: 0 12px 36px rgba(0,0,0,.20); display: flex; flex-direction: column; z-index: 2147483000;
       font: 14px/1.55 var(--font-sans); }
-    :host([data-standalone]) .panel { inset: 0; margin: auto; width: min(100%, 840px);
-      height: 100dvh; border-radius: 0; border-block: none; box-shadow: none; }
-    :host([data-standalone]) .bubble, :host([data-standalone]) .close,
-    :host([data-standalone]) .resize { display: none; }
-    :host([data-standalone]) header { padding: 12px 18px; }
-    :host([data-standalone]) .log { padding: 14px 18px; }
     .right { right: 20px; } .left { left: 20px; }
     header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 24px;
       background: var(--surface-2); border-bottom: 1px solid var(--border); }
@@ -283,6 +280,59 @@
     }
   `;
 
+  // The standalone page follows the editor's conversation view without loading editor assets.
+  const PAGE_STYLE = `
+    :host { position: fixed; inset: 0; background: var(--surface-0); }
+    .panel { --inset: 18px; inset: 0; margin-inline: auto; width: min(1200px, 100% - 48px);
+      height: 100dvh; background: var(--surface-2); border-block: none; border-radius: 0;
+      box-shadow: none; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+    header { flex: none; padding: 12px var(--inset); gap: 10px; border-bottom-width: .5px; }
+    header > svg { font-size: 17px; color: var(--text-muted); }
+    h2 { flex: 1; font-size: 19px; line-height: 25px; }
+    .copy { display: flex; align-items: center; background: none; border: 0; border-radius: 5px;
+      font-size: 17px; color: var(--text-muted); padding: 4px; cursor: pointer; }
+    header .copy:hover:not(:disabled) { background: var(--ghost-hover); color: var(--text-accent); }
+    :host([data-custom-color]) header svg { color: var(--on-accent); }
+    .log, form, footer, .status { margin-inline: var(--inset); }
+    .log { padding: 26px 12px 12px; gap: 10px; scrollbar-width: thin; }
+    .msg { flex: none; }
+    .msg-label { margin-bottom: 4px; color: var(--text-accent); font: 600 12px/1.3 var(--font-mono); }
+    .agent p, .agent ul, .agent ol, .agent pre { margin-bottom: 10px; }
+    .agent li { margin: 3px 0; }
+    .agent pre, .agent code { background: var(--surface-1); border: .5px solid var(--border); }
+    .agent pre { padding: 10px 12px; }
+    .agent code { font-size: 13.5px; border-radius: 4px; padding: 1px 5px; }
+    .agent pre code { border: 0; padding: 0; }
+    .agent a { color: var(--text-accent); }
+    .agent img { margin: 6px 0; border: 1px solid var(--border); border-radius: 6px; }
+    .status { overflow-wrap: anywhere; }
+    form, footer { flex: none; gap: 6px; align-items: flex-end; border-top: .5px solid var(--border); }
+    textarea { min-height: 40px; max-height: min(30dvh, 200px); overflow-y: auto; border-width: .5px; }
+    textarea:focus { outline: none; border-color: var(--text-accent); }
+    .send { display: flex; align-items: center; justify-content: center; flex: none;
+      width: 32px; height: 32px; padding: 0; margin-bottom: 4px; border-radius: 50%; font-size: 17px; }
+    :host(:not([data-custom-color])) .send:hover:not(:disabled) { background: var(--accent-hover); }
+    footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding: 7px 12px; }
+    .chat-state { display: flex; align-items: center; gap: 7px; color: var(--text-muted);
+      font: 13px var(--font-mono); }
+    .chat-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--text-success); }
+    .chat-state.busy::before { background: var(--text-warning); }
+    footer .end { display: flex; align-items: center; gap: 5px; padding: 5px 10px; font: 14px var(--font-sans);
+      color: var(--text-danger); background: var(--bg-danger); border: .5px solid transparent; }
+    footer .end svg { font-size: 16px; }
+    footer .end:hover:not(:disabled) { border-color: var(--text-danger); }
+    @media (max-width: 540px) {
+      .panel { width: calc(100% - 16px); }
+    }
+    @media (max-width: 540px), (max-height: 440px) {
+      .panel { --inset: 8px; padding-bottom: env(safe-area-inset-bottom); }
+      header { padding: 10px 14px; }
+      .log { padding: 16px 6px 10px; }
+      form, footer { padding-inline: 6px; }
+      textarea { font-size: 16px; }
+    }
+  `;
+
   function start() {
     const script = document.currentScript;
     if (!script) return;
@@ -316,14 +366,25 @@
     return node;
   }
 
-  function chatIcon() {
+  // Tabler outline paths from semagentic/web/icons.js (MIT, see NOTICE.md).
+  const icons = {
+    chat: "M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 " +
+      "11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1",
+    send: "M12 5v14 M18 11l-6 -6l-6 6",
+    stop: "M5 5m0 2a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2z",
+    copy: "M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2 " +
+      "M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 0 4h-2a2 2 0 0 1 -2 -2z M9 12h6 M9 16h6",
+    check: "M5 12l5 5l10 -10",
+    x: "M18 6l-12 12 M6 6l12 12",
+  };
+
+  function icon(name) {
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("aria-hidden", "true");
     const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", "M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 " +
-      "11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1");
+    path.setAttribute("d", icons[name]);
     svg.appendChild(path);
     return svg;
   }
@@ -337,7 +398,7 @@
     document.body.appendChild(host);
     const root = host.attachShadow({ mode: "open" });
     const sheet = new CSSStyleSheet();
-    sheet.replaceSync(STYLE);
+    sheet.replaceSync(options.standalone ? STYLE + PAGE_STYLE : STYLE);
     root.adoptedStyleSheets = [sheet];
 
     if (options.standalone) host.setAttribute("data-standalone", "");
@@ -345,34 +406,55 @@
       class: "bubble " + options.side, type: "button", "aria-label": "Open chat",
       "aria-expanded": "false", "aria-controls": "semagentic-chat-panel",
     });
-    bubble.appendChild(chatIcon());
+    bubble.appendChild(icon("chat"));
     const dot = element("span", { class: "dot", hidden: "" });
     bubble.appendChild(dot);
 
     const panel = element("section", {
-      class: "panel " + options.side, id: "semagentic-chat-panel", role: "dialog",
+      class: options.standalone ? "panel" : "panel " + options.side, id: "semagentic-chat-panel", role: "dialog",
       "aria-label": options.title, hidden: "",
     });
     const header = element("header");
     const resize = element("button", { class: "resize", type: "button", "aria-label": "Resize chat with arrow keys",
       title: "Drag to resize" });
     const actions = element("div", { class: "actions" });
-    const end = element("button", { class: "end", type: "button", disabled: "" }, "End chat");
+    const end = element("button", { class: "end", type: "button", disabled: "" });
     const close = element("button", { class: "close", type: "button", "aria-label": "Hide chat" }, "×");
-    actions.append(end, close);
-    header.append(resize, element("h2", {}, options.title), actions);
+    header.append(options.standalone ? icon("chat") : resize, element("h2", {}, options.title), actions);
     const log = element("div", { class: "log", role: "log", "aria-live": "polite" });
     const greeting = options.greeting ? element("p", { class: "greeting" }, options.greeting) : null;
     if (greeting) log.appendChild(greeting);
     const status = element("p", { class: "status", role: "status", hidden: "" });
     const form = element("form");
     const input = element("textarea", {
-      rows: "2", maxlength: String(MAX_MESSAGE_CHARS), placeholder: "Type a message", "aria-label": "Message",
+      rows: options.standalone ? "1" : "2", maxlength: String(MAX_MESSAGE_CHARS),
+      placeholder: options.standalone ? "Type a message…" : "Type a message", "aria-label": "Message",
     });
-    const send = element("button", { class: "send", type: "submit" }, "Send");
+    const send = element("button", { class: "send", type: "submit" });
     form.append(input, send);
     panel.append(header, log, status, form);
-    root.append(bubble, panel);
+    const chatState = element("span", { class: "chat-state busy", role: "status" }, "connecting");
+    const copy = element("button", { class: "copy", type: "button", hidden: "" });
+    let copyTimer;
+    if (options.standalone) {
+      copyIcon("copy", "Copy text to clipboard");
+      actions.append(copy);
+      send.setAttribute("aria-label", "Send message");
+      send.title = "Send message";
+      send.append(icon("send"));
+      end.append(icon("stop"), "End this chat");
+      const footer = element("footer");
+      footer.append(chatState, end);
+      panel.append(footer);
+      input.addEventListener("input", resizeInput);
+      copy.addEventListener("click", copyConversation);
+    } else {
+      end.textContent = "End chat";
+      send.textContent = "Send";
+      actions.append(end, close);
+      root.append(bubble);
+    }
+    root.append(panel);
 
     const state = { open: false, loaded: false, lastId: null, active: false, busy: false, refused: false,
       timer: 0, controller: null };
@@ -406,6 +488,35 @@
       status.textContent = text;
       status.hidden = !text;
       status.classList.toggle("error", error && Boolean(text));
+      chatState.hidden = Boolean(text);
+    }
+
+    function resizeInput() {
+      if (!options.standalone) return;
+      input.style.height = "auto";
+      input.style.height = input.scrollHeight + input.offsetHeight - input.clientHeight + "px";
+    }
+
+    function copyIcon(name, label) {
+      copy.replaceChildren(icon(name));
+      copy.title = label;
+      copy.setAttribute("aria-label", label);
+    }
+
+    async function copyConversation() {
+      const lines = Array.from(log.querySelectorAll(".msg"), (message) => {
+        if (message.classList.contains("visitor")) return "You\n" + message.innerText;
+        const image = message.querySelector("img");
+        return image ? "Assistant\n" + (image.alt || "[Image]") : message.innerText;
+      });
+      try {
+        await navigator.clipboard.writeText(lines.join("\n\n"));
+        copyIcon("check", "Copied");
+      } catch (error) {
+        copyIcon("x", "Copy failed");
+      }
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => copyIcon("copy", "Copy text to clipboard"), 1500);
     }
 
     // Polling stops: every request would be refused until the page is reloaded.
@@ -417,11 +528,17 @@
     function updateButtons() {
       send.disabled = state.busy;
       end.disabled = state.busy || !state.active;
+      if (options.standalone) {
+        const label = state.busy ? "working" : !state.loaded ? "connecting" : state.active ? "waiting" : "new";
+        if (chatState.textContent !== label) chatState.textContent = label;
+        chatState.classList.toggle("busy", state.busy || !state.loaded);
+      }
     }
 
     function clearChat() {
       log.replaceChildren(...(greeting ? [greeting] : []));
       dot.hidden = true;
+      copy.hidden = true;
       state.active = false;
       updateButtons();
     }
@@ -445,9 +562,9 @@
       state.lastId = item.id;
       if (item.type === "end") { clearChat(); return; }
       state.active = true;
-      updateButtons();
       const fromAgent = item.from === "agent";
       const message = element("div", { class: "msg " + (fromAgent ? "agent" : "visitor") });
+      if (options.standalone && fromAgent) message.appendChild(element("div", { class: "msg-label" }, "Assistant"));
       const image = fromAgent && item.image ? imagePath(options.api, item.id) : null;
       if (image) {
         const alt = String(item.image.alt || "");
@@ -457,6 +574,7 @@
       } else if (fromAgent) message.append(...renderMarkdown(document, item.text));
       else message.textContent = String(item.text || "");
       log.appendChild(message);
+      copy.hidden = false;
       log.scrollTop = log.scrollHeight;
       if (fromAgent && state.loaded && !state.open) dot.hidden = false;
     }
@@ -484,6 +602,7 @@
         if (state.controller !== controller) return;
         (answer.items || []).forEach(show);
         state.loaded = true;
+        updateButtons();
         if (status.dataset.reach) say("");
       } catch (error) {
         if (error.name === "AbortError" || state.controller !== controller) return;
@@ -527,6 +646,7 @@
         if (typeof answer.id === "string" && later(answer.id, state.lastId)) state.lastId = answer.id;
         clearChat();
         input.value = "";
+        resizeInput();
         say("Chat ended. Send a message to start a new one.", false);
         if (state.open) input.focus();
       } catch (error) {
@@ -561,13 +681,21 @@
     });
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const text = input.value.trim();
+      const draft = input.value;
+      const text = draft.trim();
       if (!text || send.disabled) return;
-      if (await submit(text)) input.value = "";
+      if (await submit(text) && input.value === draft) {
+        input.value = "";
+        resizeInput();
+      }
     });
     document.addEventListener("visibilitychange", () => poll());
 
     if (options.standalone) {
+      // Opening a shared link on the current chat page changes only the fragment.
+      window.addEventListener("hashchange", () => {
+        if (new URLSearchParams(location.hash.slice(1)).get("signin")) location.reload();
+      });
       const link = new URL(location.href);
       const signin = new URLSearchParams(link.hash.slice(1)).get("signin");
       if (signin) history.replaceState(null, "", link.pathname + link.search);

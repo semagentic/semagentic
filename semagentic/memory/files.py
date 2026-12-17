@@ -21,6 +21,7 @@ no caller supplies a path.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import os
 import re
 import secrets
@@ -229,14 +230,20 @@ def write_profile(folder: Path, text: str, max_chars: int, *, expected_revision:
 
 # -- facts ----------------------------------------------------------------------
 
-def read_facts(folder: Path) -> Tuple[List[Fact], List[str]]:
+def read_facts(folder: Path, *, latest_files: Optional[int] = None) -> Tuple[List[Fact], List[str]]:
     """Every fact in the folder, newest change first, and a line for each file that could not be read.
 
+    A chat starting without a profile can limit parsing to the most recently written files.
     A fact deleted while the folder is read is left out.
     """
     directory = facts_folder(folder)
     try:
-        names = sorted(os.listdir(directory))
+        if latest_files is None:
+            names = sorted(os.listdir(directory))
+        else:
+            with os.scandir(directory) as entries:
+                newest = heapq.nlargest(latest_files, _fact_changes(entries))
+            names = [name for _, name in newest]
     except FileNotFoundError:
         return [], []
     except OSError as e:
@@ -258,6 +265,16 @@ def read_facts(folder: Path) -> Tuple[List[Fact], List[str]]:
         facts.append(replace(fact, sha256=hashlib.sha256(data).hexdigest()))
     facts.sort(key=lambda fact: (fact.updated_at, fact.id), reverse=True)
     return facts, unreadable
+
+
+def _fact_changes(entries):
+    """Atomic saves give each new or replaced fact file a fresh modification time."""
+    for entry in entries:
+        if entry.name.endswith(FACT_SUFFIX) and valid_fact_id(entry.name[:-len(FACT_SUFFIX)]):
+            try:
+                yield entry.stat(follow_symlinks=False).st_mtime_ns, entry.name
+            except FileNotFoundError:
+                continue
 
 
 def read_fact(folder: Path, fact_id: str) -> Fact:

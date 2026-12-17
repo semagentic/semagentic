@@ -540,7 +540,7 @@ class Root:
         if request.get("method") in {
             "get_channel", "create_channel_invite", "set_channel_admission", "set_channel_rendering",
             "set_channel_credential", "set_channel_service_url", "set_channel_max_open_chats",
-            "set_chat_hosting", "publish_chat", "unpublish_chat", "chat_signin", "open_chat",
+            "set_chat_hosting", "publish_chat", "unpublish_chat", "chat_signin", "revoke_chat_signin", "open_chat",
         }:
             self._handle_channel(request)
             return
@@ -647,7 +647,7 @@ class Root:
                 if channel != CHAT_SERVER or type(builtin) is not bool or running:
                     raise EigenError("Choose hosting for a stopped chat server.", code="root.server.invalid_hosting")
                 spec = set_chat_hosting(builtin)
-            if method in {"publish_chat", "unpublish_chat", "chat_signin", "open_chat"}:
+            if method in {"publish_chat", "unpublish_chat", "chat_signin", "revoke_chat_signin", "open_chat"}:
                 chat = self.builtin_chat
                 if channel != CHAT_SERVER or not spec or not spec.builtin or not chat or not chat.running:
                     raise EigenError("Start the built-in chat server first.", code="root.server.chat_not_running")
@@ -655,6 +655,10 @@ class Root:
                     chat.publish(params.get("mode"), params.get("origin"), params.get("port"))
                 elif method == "unpublish_chat":
                     chat.unpublish()
+                elif method == "revoke_chat_signin":
+                    chat.revoke_signin(params.get("account"))
+                    self.dispatcher.send_result(rid, {})
+                    return
                 else:
                     url = chat.signin_link(params.get("account")) if method == "chat_signin" else chat.url
                     self.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True,
@@ -1332,7 +1336,7 @@ def serve_clients(
             session.dispatcher.send_error(rid, str(e), code=error_code(e))
 
     def memory_listing() -> dict:
-        """The users the editor's Memory page lists."""
+        """The accounts shown in System > Visitors."""
         return {"active": server_active, "users": list_memory_users()}
 
     def handle_memory(request: dict) -> None:
@@ -1355,7 +1359,7 @@ def serve_clients(
                 gateway.set_memory_embedding(updated.memory.embedding, rid)
                 if server_active:
                     arm_schedules()
-                result = memory_listing()
+                result = {"active": server_active}
             elif method == "list_memory_users":
                 result = memory_listing()
             elif method == "get_user_memory":
@@ -1373,8 +1377,8 @@ def serve_clients(
                     stop_compaction=lambda user: compactor.stop_user(user, wait=True),
                 )
                 result = memory_listing()
-            # Not logged and not recorded: each reply carries users' emails,
-            # profiles or facts, and Forget user must leave no copy of them.
+            # Not logged and not recorded: replies can carry users' emails,
+            # profiles or facts, and Forget visitor must leave no copy of them.
             session.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True, "result": result},
                                      record=False)
         except EigenError as e:
@@ -1569,12 +1573,16 @@ def serve_clients(
         elif channel_driver is not None:
             # An empty map disables channel admission.
             channel_driver.specs = {}
-        if specs and specs[0].builtin:
+        use_builtin = bool(specs and specs[0].builtin)
+        if use_builtin:
             builtin_chat.start()
-        else:
-            builtin_chat.close()
-        relay_channels = _configure_relay(relay, proxy, relay_tokens, active=server_active,
-                                          chat_socket=builtin_chat.relay_socket)
+        try:
+            relay_channels = _configure_relay(relay, proxy, relay_tokens, active=server_active,
+                                              chat_socket=builtin_chat.relay_socket if use_builtin else "")
+        finally:
+            # Tell the relay to stop polling before closing its private socket.
+            if not use_builtin:
+                builtin_chat.close()
 
     def start_server() -> Optional[str]:
         nonlocal server_active

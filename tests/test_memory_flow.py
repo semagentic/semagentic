@@ -91,6 +91,33 @@ def test_memory_lasts_across_ended_conversations(root):
     assert [fact.text for fact in read_facts(Path(grant.folder))[0]] == ["Weekly sync with Dana"]
 
 
+@pytest.mark.parametrize("next_chat", ["~c_one", "~c_two"])
+def test_returning_signed_in_visitor_gets_saved_name_before_profile_update(root, next_chat):
+    declare()
+    account = "\0builtin:account-1"
+    first = root.submit(message("~c_one", account, text="Please call me Sam."))
+    gateway = RunningGateway(register=False)
+    try:
+        gateway.process.register_session(gateway.session_id, gateway.token, 1, memory=root.grant(first))
+        gateway.link.invoke(2, "MemorySave", {"category": "Preference", "text": "Prefers to be called Sam."})
+        root.conversations.end("chat_server", "~c_one")
+        root.conversations.wait_for_ended()
+
+        second = root.submit(message(next_chat, account, text="Do you remember me?"))
+        assert second is not first
+        gateway.process.register_session("returning", "another-token", 3, memory=root.grant(second))
+        link = gateway.link_with("returning", "another-token")
+        try:
+            prompt = link.memory_context(4)
+            assert "Prefers to be called Sam." in prompt
+            assert "account-1" not in prompt
+            link.invoke(5, "MemoryUpdateProfile", {"profile": "Preferred name: Sam"})
+        finally:
+            link.close()
+    finally:
+        gateway.close(6)
+
+
 def test_a_chat_and_the_editor_cannot_overwrite_each_others_profile_changes(root):
     declare()
     memory = root.grant(root.submit(message("c_one", "acct-1")))

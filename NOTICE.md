@@ -9,7 +9,7 @@ wheel, and this file ships with them.
 | Work | Files | License |
 | --- | --- | --- |
 | [CodeMirror 6](https://codemirror.net/) and [Lezer](https://lezer.codemirror.net/), by Marijn Haverbeke and others | `semagentic/web/code-editor.js` | MIT |
-| [Tabler Icons 3.6.0](https://github.com/tabler/tabler-icons/tree/v3.6.0), by Paweł Kuna | `semagentic/web/icons.js` | MIT |
+| [Tabler Icons 3.6.0](https://github.com/tabler/tabler-icons/tree/v3.6.0), by Paweł Kuna | `semagentic/web/icons.js`, `chat_serv/static/semagentic-chat.js` | MIT |
 | [Font Awesome Free 7.3.1](https://github.com/FortAwesome/Font-Awesome/tree/7.3.1/svgs/brands) brand icons, by Fonticons, Inc. | `semagentic/web/icons.js`, `images/*.svg` | CC BY 4.0 |
 | [Inter 4.001](https://github.com/rsms/inter/tree/66647c0bb), by The Inter Project Authors | `semagentic/web/inter.woff2` | SIL OFL 1.1 |
 | [JetBrains Mono 2.211](https://github.com/JetBrains/JetBrainsMono), by The JetBrains Mono Project Authors | `semagentic/web/jetbrains-mono.woff2` | SIL OFL 1.1 |

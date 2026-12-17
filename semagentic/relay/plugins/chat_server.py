@@ -152,12 +152,14 @@ class ChatServerChannel(ChannelPlugin):
             checking = ctx.spec.builtin and not connected
             try:
                 answer = self._get_messages(cursor, wait=0 if checking else POLL_WAIT_SECONDS)
-            except ProviderRefused as e:
-                ctx.log(f"chat_server: {e}")
-                ctx.report("failed", str(e))
-                return
             except ProviderError as e:
+                # Stopping the built-in server can interrupt a pending long poll.
+                if ctx.stopping.is_set():
+                    return
                 ctx.log(f"chat_server: {e}")
+                if isinstance(e, ProviderRefused):
+                    ctx.report("failed", str(e))
+                    return
                 connected = False
                 ctx.report("degraded", _degraded_detail(e))
                 wait = backoff

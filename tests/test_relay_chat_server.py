@@ -119,6 +119,31 @@ def test_builtin_checks_for_pending_messages_before_long_polling(monkeypatch):
     assert [message.message_id for message in events.delivered] == ["1"]
 
 
+def test_builtin_poll_interrupted_by_shutdown_stays_quiet():
+    stopping = threading.Event()
+
+    def disconnect(**request):
+        stopping.set()
+        raise ProviderError("cannot reach built-in chat server", code="relay.channel_http.builtin_unavailable")
+
+    plugin = ChatServerChannel()
+    plugin._ctx, events = _context(disconnect, cursor="0", spec=default_channel_spec("chat_server"), stopping=stopping)
+    plugin._poll_loop()
+
+    assert events.logs == []
+    assert events.states == []
+
+
+def test_builtin_disconnect_while_running_is_logged_and_retried(monkeypatch):
+    _, events = _poll([
+        ProviderError("cannot reach built-in chat server", code="relay.channel_http.builtin_unavailable"),
+        _answer(latest="0", messages=[]),
+    ], cursor="0", spec=default_channel_spec("chat_server"), monkeypatch=monkeypatch)
+
+    assert events.logs == ["chat_server: cannot reach built-in chat server"]
+    assert [state for state, _ in events.states] == ["degraded", "connected"]
+
+
 def test_the_first_request_starts_from_the_latest_id_and_hands_on_no_old_chats(monkeypatch):
     chat_server, events = _poll([_answer(latest="40", messages=[_visitor("12")])], monkeypatch=monkeypatch)
 

@@ -70,11 +70,11 @@ including the token.
    Ask for any missing details.”*
 4. Under **Workflow > Settings > Channel**, select **Chat**.
 5. Press **Start server** to start the server that runs the workflow.
-6. In **Conversations**, click **Begin chat**. Try *“I’m hosting six people
+6. In **System > History**, click **Begin chat**. Try *“I’m hosting six people
    with a $50 budget. What should I serve?”* and press **Enter**.
 
 To try the visitor page, select **Chat server** with [built-in hosting](docs/user/users.md#built-in-hosting),
-start the server and click **Open chat** in **Conversations**.
+start the server and click **Open chat** in **System > History**.
 
 For more on building workflows, using other channels, scheduling tasks,
 and importing or exporting projects, see the [user guide](docs/user/users.md).

@@ -15,9 +15,12 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 from .app import ChatServer, Config, HttpError, Identity, VERSION_HEADER, _body, _cookie_value, _json
 from .store import Store, _hash
 
+LINK_SECONDS = 86400
+SESSION_SECONDS = 86400
+
 
 class BuiltinStore(Store):
-    """Single-use sign-in links and opaque browser sessions, issued only by the operator."""
+    """Operator-issued sign-in links and independent browser sessions."""
 
     def __init__(self, path):
         super().__init__(path)
@@ -41,19 +44,21 @@ class BuiltinStore(Store):
 
     def issue(self, account, code):
         with self._write() as db:
-            db.execute("DELETE FROM logins WHERE expires <= ? OR (kind='link' AND account=?)",
+            db.execute("DELETE FROM logins WHERE expires <= ? OR (kind IN ('link','reusable') AND account=?)",
                        (time.time(), account))
-            db.execute("INSERT INTO logins VALUES (?, ?, 'link', ?)", (_hash(code), account, time.time() + 900))
+            db.execute("INSERT INTO logins VALUES (?, ?, 'reusable', ?)",
+                       (_hash(code), account, time.time() + LINK_SECONDS))
 
     def redeem(self, code):
         with self._write() as db:
-            row = db.execute("SELECT account FROM logins WHERE digest=? AND kind='link' AND expires>?",
+            row = db.execute("SELECT account, kind FROM logins WHERE digest=? AND kind IN ('link','reusable') AND expires>?",
                              (_hash(code), time.time())).fetchone()
             if not row:
-                raise HttpError(403, "This sign-in link has expired or was already used.", "invalid_signin")
-            db.execute("DELETE FROM logins WHERE digest=?", (_hash(code),))
+                raise HttpError(403, "This sign-in link is invalid or expired. Ask for a new link.", "invalid_signin")
+            if row[1] == "link":  # A code issued for one use keeps that restriction.
+                db.execute("DELETE FROM logins WHERE digest=?", (_hash(code),))
             token = secrets.token_urlsafe(32)
-            db.execute("INSERT INTO logins VALUES (?, ?, 'session', ?)", (_hash(token), row[0], time.time() + 86400))
+            db.execute("INSERT INTO logins VALUES (?, ?, 'session', ?)", (_hash(token), row[0], time.time() + SESSION_SECONDS))
             return token
 
     def account(self, token):
@@ -63,15 +68,34 @@ class BuiltinStore(Store):
 
     def revoke(self, token):
         with self._write() as db:
-            db.execute("DELETE FROM logins WHERE digest=?", (_hash(token),))
+            db.execute("DELETE FROM logins WHERE digest=? AND kind='session'", (_hash(token),))
+
+    def revoke_account(self, account):
+        with self._write() as db:
+            db.execute("DELETE FROM logins WHERE account=?", (account,))
 
 
 class BuiltinServer(ChatServer):
     public = ""
 
+    def _session_cookie(self, token):
+        return ("Set-Cookie", f"semagentic_session={token}; Path={self.prefix}/; "
+                f"Max-Age={SESSION_SECONDS if token else 0}; Secure; HttpOnly; SameSite=Strict")
+
     def _identity(self, environ):
         token = _cookie_value(environ.get("HTTP_COOKIE", ""), "semagentic_session")
-        return Identity(self.store.account(token)) if token else Identity()
+        if not token:
+            return Identity()
+        account = self.store.account(token)
+        if not account:
+            raise HttpError(403, "This session has ended. Reload the page.", "identity_expired")
+        return Identity(account)
+
+    def _get_chat(self, environ):
+        answer = super()._get_chat(environ)
+        # A session can be revoked while the request waits for a reply.
+        self._identity(environ)
+        return answer
 
     def _visitor_image(self, environ, message_id):
         chat, _ = self._visitor_chat(environ, self._identity(environ))
@@ -81,21 +105,21 @@ class BuiltinServer(ChatServer):
 
     def _route(self, environ):
         if environ["PATH_INFO"] == self.prefix + "/api/visitor/session" and environ.get(VERSION_HEADER):
+            old = _cookie_value(environ.get("HTTP_COOKIE", ""), "semagentic_session")
             if environ["REQUEST_METHOD"] == "GET":
-                return _json(200, {"account": self._identity(environ).account})
+                account = self.store.account(old) if old else ""
+                return _json(200, {"account": account}, [self._session_cookie("")] if old and not account else [])
             if environ["REQUEST_METHOD"] == "POST":
                 code = _body(environ, 512).get("code")
                 if not isinstance(code, str):
                     raise HttpError(400, "A sign-in code is required.", "signin_code")
                 token = self.store.redeem(code) if code else ""
-                old = _cookie_value(environ.get("HTTP_COOKIE", ""), "semagentic_session")
                 if old:
                     self.store.revoke(old)
                 # A change of account ends the old chat, including any outstanding memory binding.
                 identity = Identity(self.store.account(token)) if token else Identity()
                 _, headers = self._visitor_chat(environ, identity)
-                headers.append(("Set-Cookie", f"semagentic_session={token}; Path={self.prefix}/; "
-                                f"Max-Age={86400 if token else 0}; Secure; HttpOnly; SameSite=Strict"))
+                headers.append(self._session_cookie(token))
                 return _json(200, {"account": identity.account}, headers)
         return super()._route(environ)
 
@@ -136,13 +160,14 @@ def public_app(app: BuiltinServer):
     """The optional HTTPS site exposes only the visitor page and API."""
     prefix = app.prefix
     page = Path(__file__).with_name("static").joinpath("chat.html").read_bytes()
-    headers = [
-        ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
-        ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"),
-        ("X-Content-Type-Options", "nosniff"),
-    ]
 
     def visitor(env, respond):
+        # WSGI may append Content-Length to the header list for this response.
+        headers = [
+            ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
+            ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"),
+            ("X-Content-Type-Options", "nosniff"),
+        ]
         path = env["PATH_INFO"]
         origin = env.get("HTTP_ORIGIN")
         expected = app.public
@@ -198,7 +223,9 @@ def main():
         # EOF also stops the container if the project exits unexpectedly.
         for line in sys.stdin:
             command = json.loads(line)
-            if "account" in command:
+            if "revoke" in command:
+                store.revoke_account(command["revoke"])
+            elif "account" in command:
                 store.issue(command["account"], command["code"])
             else:
                 app.public = command["origin"]

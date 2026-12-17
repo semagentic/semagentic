@@ -1296,7 +1296,11 @@ select.settings-input { width: auto; }
 .channel-settings .chat-sharing input.settings-input { width: auto; flex: 1 1 240px; }
 .channel-settings .chat-sharing .panel-note, #chatProxyFields { flex-basis: 100%; }
 .channel-settings .chat-sharing #chatPort { flex: 0 1 100px; }
-.channel-settings .chat-sharing #chatAccount { max-width: min(100%, 420px); }
+.channel-settings .chat-sharing > #chatAccount, .account-picker { max-width: min(100%, 420px); }
+.account-picker { position: relative; display: flex; flex: 1 1 240px; min-width: 0; }
+.account-picker #chatAccount { min-width: 0; padding-right: 30px; }
+#chatSigninStatus:empty { display: none; }
+#chatSigninStatus { overflow-wrap: anywhere; }
 .channel-status .settings-val { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .channel-participants .settings-input { max-width: 320px; }
 .channel-participants .settings-val > .panel-note { display: inline-block; margin-left: 8px; }
@@ -1419,7 +1423,6 @@ select.settings-input { width: auto; }
 .compaction-zone .prop-input { flex: 1; min-width: 0; }
 #compactionStatus { margin: 6px 0 0; }
 #compactionStatus:empty { display: none; }
-#memoryUsersRefresh { margin-inline-start: auto; }
 @container memory-tab (width < 840px) {
   .memory-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -1427,7 +1430,6 @@ select.settings-input { width: auto; }
   .memory-settings { grid-template-columns: minmax(0, 1fr); }
   .memory-schedule { grid-column: auto; }
 }
-#memoryUsersRefresh:hover { color: var(--text-accent); }
 .memory-user { border-bottom: 0.5px solid var(--border); }
 .memory-user:last-child { border-bottom: none; }
 .memory-user-row {
@@ -1447,6 +1449,7 @@ select.settings-input { width: auto; }
 .memory-user-row .panel-note { margin: 0; }
 .memory-user-email { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .memory-user-detail { padding: 4px 0 12px 22px; }
+.memory-user-detail .field-textarea { display: block; margin-bottom: 8px; }
 .memory-filter { max-width: 320px; margin: 2px 0 6px; }
 .memory-fact { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; border-top: 0.5px solid var(--border); }
 .memory-fact[hidden] { display: none; }
@@ -2291,13 +2294,13 @@ select.settings-input { width: auto; }
 .schedule-zone-picker { position: relative; display: inline-block; width: 340px; max-width: 100%; min-width: 0; }
 .schedule-zone-picker .settings-input { width: 100%; min-width: 0; padding-left: 108px; padding-right: 30px; }
 .schedule-zone-offset { position: absolute; top: 50%; left: 8px; transform: translateY(-50%); color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; pointer-events: none; }
-.schedule-zone-toggle { position: absolute; top: 0; right: 0; bottom: 0; width: 28px; display: grid; place-items: center; padding: 0; border: 0; background: none; color: var(--text-primary); cursor: pointer; }
-.schedule-zone-toggle::after { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); }
-.schedule-zone-options { position: absolute; top: calc(100% + 4px); left: 0; z-index: 21; width: 100%; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; padding: 4px; background: var(--surface-2); color: var(--text-primary); border: 0.5px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow-menu); }
-.schedule-zone-options[hidden] { display: none; }
-.schedule-zone-option { display: block; width: 100%; padding: 6px 8px; border: 0; border-radius: 4px; background: none; color: inherit; font-family: var(--font-sans); font-size: 14px; line-height: 1.4; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
-.schedule-zone-option:hover, .schedule-zone-option[data-active] { background: var(--fill-ghost-hover); }
-.schedule-zone-option[aria-selected="true"] { color: var(--text-accent); }
+.combobox-toggle { position: absolute; top: 0; right: 0; bottom: 0; width: 28px; display: grid; place-items: center; padding: 0; border: 0; background: none; color: var(--text-primary); cursor: pointer; }
+.combobox-toggle::after { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+.combobox-options { position: absolute; top: calc(100% + 4px); left: 0; z-index: 21; width: 100%; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; padding: 4px; background: var(--surface-2); color: var(--text-primary); border: 0.5px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow-menu); }
+.combobox-options[hidden] { display: none; }
+.combobox-option { display: block; width: 100%; padding: 6px 8px; border: 0; border-radius: 4px; background: none; color: inherit; font-family: var(--font-sans); font-size: 14px; line-height: 1.4; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.combobox-option:hover, .combobox-option[data-active] { background: var(--fill-ghost-hover); }
+.combobox-option[aria-selected="true"] { color: var(--text-accent); }
 .schedule-zone-empty { display: block; padding: 6px 8px; color: var(--text-secondary); font-size: 13px; }
 .schedule-message { margin-top: 12px; color: var(--text-secondary); font-size: 13px; }
 .schedule-message summary { cursor: pointer; }

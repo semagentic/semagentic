@@ -10,11 +10,13 @@ import subprocess
 import time
 from unittest.mock import Mock
 from urllib.parse import urlsplit
+from wsgiref.simple_server import make_server
 
 import pytest
 
-from chat_serv.app import HttpError
-from chat_serv.builtin import BuiltinStore
+from chat_serv.app import Config, HttpError
+from chat_serv.builtin import BuiltinServer, BuiltinStore, public_app
+from chat_serv.store import _hash
 from semagentic.constants import AGENT_RUNTIME_IMAGE
 from semagentic.home import semagentic_home
 from semagentic.memory.users import list_users, resolve_user
@@ -54,23 +56,92 @@ def test_external_and_builtin_keep_separate_queues_and_event_subscribers():
     assert read_channel_state("chat_server") == {"cursor": "7"}
 
 
-def test_managed_links_are_single_use_expire_and_can_be_revoked(tmp_path, monkeypatch):
+def test_editor_can_review_and_edit_saved_users_while_stopped(monkeypatch):
+    user_id = resolve_user("\0builtin:ana", "", "~one")
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+
+        def request(rid, method, **params):
+            tab.send_json({"id": rid, "method": method, "params": params, "unlogged": True})
+            reply = tab.read_json()
+            assert reply["ok"] and reply["unlogged"]
+            return reply["result"]
+
+        listing = request(1, "list_memory_users")
+        assert not listing["active"]
+        assert [user["account_label"] for user in listing["users"]] == ["ana"]
+        opened = request(2, "get_user_memory", user_id=user_id)
+        request(3, "set_user_memory_profile", user_id=user_id, profile="Likes trains.",
+                profile_revision=opened["profile_revision"])
+        assert request(4, "get_user_memory", user_id=user_id)["profile"] == "Likes trains.\n"
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_managed_links_allow_return_visits_and_independent_sessions(tmp_path, monkeypatch):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    start = time.time()
+    monkeypatch.setattr(time, "time", lambda: start)
+    store.issue("ana", "personal")
+    first = store.redeem("personal")
+    second = store.redeem("personal")
+    assert first != second
+    store.revoke(first)
+    assert not store.account(first)
+    assert store.account(second) == "ana"
+    monkeypatch.setattr(time, "time", lambda: start + 86400 - 1)
+    reopened = BuiltinStore(store.path)
+    last = reopened.redeem("personal")
+    monkeypatch.setattr(time, "time", lambda: start + 86400)
+    assert not reopened.account(second)
+    assert reopened.account(last) == "ana"
+    with pytest.raises(HttpError):
+        reopened.redeem("personal")
+
+
+def test_replacement_and_revocation_are_scoped_to_one_account(tmp_path):
     store = BuiltinStore(str(tmp_path / "chats.db"))
     store.issue("ana", "first")
+    store.issue("ben", "other")
+    other = store.redeem("other")
     store.issue("ana", "second")
     with pytest.raises(HttpError):
         store.redeem("first")
-    token = store.redeem("second")
-    assert store.account(token) == "ana"
+    sessions = [store.redeem("second"), store.redeem("second")]
+    store.revoke_account("ana")
     with pytest.raises(HttpError):
         store.redeem("second")
-    store.revoke(token)
-    assert not store.account(token)
-    store.issue("ana", "third")
-    future = time.time() + 1000
-    monkeypatch.setattr(time, "time", lambda: future)
+    assert not any(store.account(token) for token in sessions)
+    assert store.account(other) == store.account(store.redeem("other")) == "ben"
+
+
+def test_existing_one_use_link_cannot_be_reused_after_upgrade(tmp_path):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    store._db().execute("INSERT INTO logins VALUES (?, 'ana', 'link', ?)", (_hash("once"), time.time() + 900))
+    assert store.account(store.redeem("once")) == "ana"
     with pytest.raises(HttpError):
-        store.redeem("third")
+        store.redeem("once")
+
+
+def test_revocation_blocks_a_reply_waiting_in_an_open_browser(tmp_path, monkeypatch):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    app = BuiltinServer(Config(database=store.path), store)
+    store.issue("ana", "personal")
+    token = store.redeem("personal")
+    cookie, chat = store.new_visitor("ana")
+
+    def during_poll(query, look):
+        store.revoke_account("ana")
+        store.add_message(chat, "private")
+        return look()
+
+    monkeypatch.setattr(app, "_held_open", during_poll)
+    with pytest.raises(HttpError) as refused:
+        app._get_chat({"HTTP_COOKIE": f"semagentic_session={token}; semagentic_chat={cookie}",
+                       "QUERY_STRING": "after=0&wait=25"})
+    assert refused.value.code == "identity_expired"
 
 
 def test_message_volume_in_other_chats_does_not_block_a_new_visitor(tmp_path):
@@ -149,6 +220,29 @@ def test_preview_filters_container_responses_and_editor_headers(monkeypatch):
     assert b"semagentic_session=abc; Path=/chat/project/;" in reply
 
 
+@pytest.mark.parametrize("path, host, status", [
+    ("/favicon.ico", "chat.example", 404),
+    ("/chat/project/", "other.example", 403),
+])
+def test_public_page_keeps_its_body_after_an_empty_response(path, host, status):
+    app = Mock(prefix="/chat/project", public="https://chat.example")
+    with make_server("127.0.0.1", 0, public_app(app)) as server:
+        def get(path, host="chat.example"):
+            client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+            try:
+                client.request("GET", path, headers={"Host": host})
+                server.handle_request()
+                response = client.getresponse()
+                return response.status, response.read()
+            finally:
+                client.close()
+
+        page = get("/chat/project/")
+        assert page[0] == 200 and b"semagentic-chat.js" in page[1]
+        assert get(path, host) == (status, b"")
+        assert get("/chat/project/") == page
+
+
 @pytest.fixture
 def docker_chat():
     if not shutil.which("docker") or subprocess.run(
@@ -202,7 +296,7 @@ def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch
 
 
 @pytest.mark.parametrize("desktop", [False, True] if hasattr(os, "O_PATH") and not builtin_chat._desktop_sockets() else [True])
-def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, monkeypatch, desktop):
+def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, monkeypatch, desktop, capsys):
     monkeypatch.setattr(builtin_chat, "_desktop_sockets", lambda: desktop)
     playwright = pytest.importorskip("playwright.sync_api")
     declare()
@@ -253,6 +347,10 @@ raise SystemExit(__main__.main())
                 page.set_default_timeout(8000)
                 page.goto(origin + launch["result"]["url"])
                 page.locator("textarea").wait_for()
+                page.set_viewport_size({"width": 1800, "height": 900})
+                panel = page.get_by_role("dialog", name="Chat")
+                bounds = panel.bounding_box()
+                assert bounds["width"] == 1200 and bounds["x"] == 300
                 assert "/open/" not in page.url
                 assert srv.listener.token not in page.url
                 # Follow the link from another site, as a visitor opening it
@@ -262,8 +360,14 @@ raise SystemExit(__main__.main())
                 page.goto("http://editor.test/")
                 page.evaluate("url => location.replace(url)", origin + frame["result"]["url"])
                 page.get_by_text("Sign out").wait_for()
-                page.locator("textarea").fill("hello")
-                page.get_by_text("Send", exact=True).click()
+                message = page.get_by_role("textbox", name="Message")
+                end = page.get_by_role("button", name="End this chat")
+                assert end.is_disabled()
+                single_line = message.bounding_box()["height"]
+                message.fill("one\ntwo\nthree")
+                assert message.bounding_box()["height"] > single_line
+                message.fill("hello")
+                page.get_by_role("button", name="Send message").click()
                 page.get_by_text("Working on your request.").wait_for()
                 assert not page.url.endswith(frame["result"]["url"].split("#")[-1])
                 users = list_users()
@@ -275,9 +379,39 @@ raise SystemExit(__main__.main())
                     "type": "event", "event": {"type": "output", "output": {"text": "answer"}},
                 }})
                 page.get_by_text("answer", exact=True).wait_for()
+                assert end.is_enabled()
+                page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")
+                page.get_by_role("button", name="Copy text to clipboard").click()
+                copied = page.evaluate("window.copied")
+                assert "hello" in copied and "answer" in copied and "ana" not in copied
+                page.set_viewport_size({"width": 360, "height": 640})
+                bounds = panel.bounding_box()
+                assert bounds["width"] == 344 and bounds["x"] == 8
+                assert end.bounding_box()["y"] > message.bounding_box()["y"]
                 page.get_by_text("Sign out").click()
                 page.get_by_text("Sign out").wait_for(state="detached")
                 page.get_by_text("answer", exact=True).wait_for(state="detached")
+                assert page.get_by_role("button", name="Copy text to clipboard").is_hidden()
+                # A shared link can be opened in the same tab after signing out.
+                fragment = urlsplit(frame["result"]["url"]).fragment
+                page.goto(page.url + "#" + fragment)
+                page.get_by_text("Sign out").wait_for()
+                assert not urlsplit(page.url).fragment
+                tab.send_json({"id": 5, "method": "revoke_chat_signin", "unlogged": True,
+                               "params": {"channel": "chat_server", "account": "ana"}})
+                for _ in range(20):
+                    revoked = tab.read_json()
+                    if revoked.get("type") == "result":
+                        assert revoked["ok"]
+                        break
+                else:
+                    pytest.fail("revoking sign-in did not return")
+                page.reload()
+                page.get_by_role("textbox", name="Message").wait_for()
+                assert page.get_by_text("Sign out").count() == 0
+                page.goto(origin + frame["result"]["url"])
+                page.get_by_text("This sign-in link is invalid or expired.", exact=False).wait_for()
+                assert len(list_users()) == 2
             tab.send_json({"id": 3, "method": "stop_server", "params": {}})
             for _ in range(20):
                 if tab.read_json().get("type") == "result":
@@ -287,3 +421,4 @@ raise SystemExit(__main__.main())
             _close(tab)
         finally:
             srv.stop()
+        assert "[relay] chat_server: cannot reach built-in chat server" not in capsys.readouterr().err

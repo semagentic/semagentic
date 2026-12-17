@@ -397,7 +397,11 @@ responses, including saved conversations, without modifying stored snapshots.
 Nonempty exclusions and other tools' parameters are preserved.
 
 The editor receives invite codes and built-in chat launch and sign-in links
-without transcript or transport logging. For channels that require stored
+without transcript or transport logging. A built-in sign-in code is reusable
+for 24 hours. The container stores its hash and issues separate 24-hour
+sessions. A new code replaces the previous one for that account.
+`revoke_chat_signin` removes the code and all sessions for that account over
+the container's control pipe, independently of saved memory. For channels that require stored
 credentials, the operator enters them through the keychain secret dialog.
 Root asks the gateway whether a known secret is stored (`secret_present`).
 The workflow input picker receives a boolean, which says nothing about
@@ -464,7 +468,7 @@ child `stop` with `forget: false`, which skips the `Session.forget()` an
 ordinary stop runs; only `_trim` deletes what a conversation remembers. Root
 writes two files of its own beside `mount/`, out of every sandbox's reach:
 `conversation.json`, naming the channel, the chat and whether it is frozen or
-ended, and `transcript.jsonl`, the events the Conversations panel shows. A chat
+ended, and `transcript.jsonl`, the events the History panel shows. A chat
 id lives in the record, never in a path, because the platform chooses it. Root
 reads the records back at start (`ConversationSupervisors.restore`), so every
 saved conversation survives a restart. A folder with no readable record, such
@@ -475,7 +479,7 @@ conversation's job, waits for the freezing child to finish stopping so two
 children never share a folder, copies in the authored workflow as it is now,
 and deletes the mount of any node no longer in it. Each runtime reads its
 node's `history.json` back when its session starts. A thawed conversation keeps
-its job id, so it is one entry in Conversations for as long as it is kept. A
+its job id, so it is one entry in History for as long as it is kept. A
 child that died is restarted in its own folder the same way.
 
 **Saved conversations are capped per workflow.** `max_saved_conversations` in
@@ -2764,7 +2768,7 @@ each signed-in visitor across conversations. The design, with its reasons, is
 | Showing memory to a model as data, and the `# User memory` prompt section | `memory/framing.py` | gateway |
 | `MemoryGrant`: one user's folder, instructions and caps | `memory/grant.py` | root makes it, the gateway holds it |
 | The memory tools | `gateway/memory.py` | gateway |
-| Identity to user, the binding, the editor's requests, Forget user | `root/memory.py` | root |
+| Identity to user, the binding, the editor's requests, Forget visitor | `root/memory.py` | root |
 | Memory compaction | `root/compaction.py` | root |
 
 **Memory is never mounted.** It lives in `.semagentic/memory/`: `users.json`
@@ -2824,6 +2828,9 @@ and applies the setting to later registrations from existing conversations.
 **The worker describes the tools only to a session with a grant.** It also
 answers `memory_context`: the `# User memory` section of the system prompt,
 which holds the instructions, the profile framed as data, and tool guidance.
+For a live chat with an empty profile, it also frames recent facts from the
+same grant within the profile character budget. [The memory store](memory.md#4-the-store)
+describes how it selects those facts.
 The gateway writes it because the profile is in the memory folder, which the
 runtime cannot read. A session without a grant gets
 `gateway.worker.no_memory_grant`. A call to a memory tool without one gets
@@ -2920,7 +2927,7 @@ model and quotes the interactive task's prompt as read-only context before
 the operator's compaction instructions. The task's own tool lists are empty.
 Its grant supplies only that user's memory tools. It has no egress allowlist
 and publishes nothing. It runs for at most 30 minutes and appears in
-**Conversations** like a scheduled run.
+**History** like a scheduled run.
 
 **A live chat takes priority.** When `ConversationSupervisors` starts a
 conversation bound to a user, it calls `on_user_opened`. The callback
@@ -2933,7 +2940,7 @@ consecutive failures. Stopping the server stops the pass.
 
 ### Forgetting, reset and export
 
-**Forget user** blocks new bindings under the registry lock. A queued compaction task
+**Forget visitor** blocks new bindings under the registry lock. A queued compaction task
 claims its user before rechecking the registry. Root ends the user's chats,
 stops their consolidation, cancels publication of any pending build and
 removes their folder and registry entry. Only root can create a user folder.
@@ -2953,13 +2960,14 @@ Chat server's memory settings and no user data.
   changing the task's role. Only the third choice shows the four memory
   tools under **Actions allowed**. They stay out of `allowed_tools`.
 - **The Memory tab** combines an editable prompt with the memory limits,
-  compaction schedule, model picker and Users. The editor fills a blank
+  compaction schedule and model picker. The editor fills a blank
   prompt when the author selects the memory interaction. `memoryMark` and
   `memoryFlag` pulse for a blank prompt. Custom text remains editable
   on its own when the task cannot use memory. That view never requests user
   data. `get_channel` returns the settings and embedding model choices.
-- **The memory controls** use `set_channel_memory`,
-  `list_memory_users`, `get_user_memory`, `set_user_memory_profile`,
+- **System > Visitors** manages profiles and facts even while the workflow
+  is stopped. The task saves settings with `set_channel_memory`.
+  The Visitors page uses `list_memory_users`, `get_user_memory`, `set_user_memory_profile`,
   `delete_user_memory_fact` and `forget_user_memory`. Their replies carry
   users' emails, profiles and facts, so root sends them unlogged and keeps
   them out of the transcript. The page sends a profile it saves unlogged too.
@@ -4480,7 +4488,7 @@ semagentic/
                     credential files, unlocking from a file, --start, the status file
     sources.py      a client's source requests: list, upload, build an index
     memory.py       whose memory a message is, the binding to one task, the
-                    editor's memory requests, and Forget user
+                    editor's memory requests, and Forget visitor
     compaction.py   compact each user's memory and rebuild its index
   supervisor/       session lifecycle, launchers, gateway process, log writing
     server.py       the process: the accept loop, the gateway it owns, stopping

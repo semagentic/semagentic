@@ -216,14 +216,21 @@ class BuiltinChat:
             self.unpublish()
             raise EigenError(f"Cannot share chat: {error}", code="supervisor.builtin_chat.publish_failed") from error
 
-    def signin_link(self, account):
+    @staticmethod
+    def _account(account):
         if (not isinstance(account, str) or not account.strip() or len(account) > 120
                 or any(ord(c) < 32 or ord(c) == 127 for c in account)):
             raise EigenError("Enter a stable account ID of up to 120 characters.",
                              code="supervisor.builtin_chat.invalid_account")
+        return account.strip()
+
+    def signin_link(self, account):
         code = secrets.token_urlsafe(32)
-        self._command(account=account.strip(), code=code)
+        self._command(account=self._account(account), code=code)
         return (self.public_url or self.url) + "#signin=" + code
+
+    def revoke_signin(self, account):
+        self._command(revoke=self._account(account))
 
     def unpublish(self):
         was_shared = bool(self.origin)

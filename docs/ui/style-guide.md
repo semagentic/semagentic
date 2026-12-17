@@ -15,13 +15,14 @@ components and tokens. Keep page-specific CSS focused on layout.
 
 | Content | Pattern | Example |
 | --- | --- | --- |
-| Page title | `panelHeader` with the sidebar icon and a title, followed by optional actions | Channels, Conversations, Errors |
+| Page title | `panelHeader` with the sidebar icon and a title, followed by optional actions | Channels, History, Errors |
 | Short task property | `.prop-grid` containing `.prop-card`, an icon and `.prop-card-label`, then a full-width `.prop-input` | Agent model, Interaction, profile size |
 | Model choice | `modelPickerHtml` and `wireModelPicker` | Agent and Compaction model pickers share groups, recent models and the local model editor |
+| Editable choice | Keep the input, `.combobox-toggle` and `.combobox-options` in one positioned wrapper. Allow typing, arrow keys, Enter and Escape. | Visitor account and schedule time zone |
 | Prompt or instructions | `.field` with an icon, `.field-label` and `.field-textarea.auto-textarea` | System prompt and memory instructions |
-| Task collection | `.field-label` with the item count, a small refresh action at the end, then the items or a short empty state | Users |
+| System collection | `panelHeader` with a refresh action, then a section heading with the item count and a list or a short empty state | Visitors |
 | Channel or system preference | `.panel-hdr` and `.panel-card` with `.settings-row`, `.settings-key` and `.settings-val` | Channel settings |
-| Action | `.btn` for named actions, `.icon-btn` for familiar compact actions, `.link-btn` for a secondary choice | Run now, Refresh users, Use default |
+| Action | `.btn` for named actions, `.icon-btn` for familiar compact actions, `.link-btn` for a secondary choice | Run now, Refresh visitors, Use default |
 
 A setting inside a task belongs to the task layout even when the project
 stores its value. Keep the same labels and controls for the same action across
@@ -78,7 +79,10 @@ and status rows.
   settings** use labeled rows. The same input styles apply throughout.
   Stack the label above the value when the panel is narrower than 560px.
   Let long technical values wrap or scroll within their own control.
-- **Conversations and Errors** share the page heading and panel spacing.
+- **Visitors, History and Errors** share the page heading and panel spacing.
+  Group Visitors and History under System. Keep Errors under Workflow.
+  Keep visitor profiles and facts on Visitors. Use the same sign-in controls
+  there and in Chat server settings.
   Use keyboard-accessible list items for conversations and show error text
   that wraps. For **sign-in and dialogs**, keep primary and destructive
   actions distinct and allow buttons to wrap.

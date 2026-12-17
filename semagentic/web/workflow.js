@@ -383,7 +383,7 @@ const workflow = {
 
 /** What the page is showing: a task, or one of the workflow-level panels. */
 const view = {
-  panel: "task",     // "task" | "jobs" | "run" | "settings" | "allowlist" | "system" | "channels" | "channel" | "mcp" | "mcpServer"
+  panel: "task",     // "task" | "jobs" | "run" | "settings" | "allowlist" | "system" | "channels" | "channel" | "users" | "mcp" | "mcpServer"
   channel: null,     // which channel's settings, when panel is "channel"
   mcpServer: null,   // which MCP server's page, when panel is "mcpServer"
   taskId: null,      // which task, when panel is "task"
@@ -914,13 +914,13 @@ function selectTask(node, tab = "agent") {
   pendingDep = null;
   view.panel = "task";
   view.taskId = node;
-  if (tab === "memory") memoryPage.users = null;
   view.tab = tab;
   render();
 }
 
 function selectPanel(panel) {
   view.panel = panel;
+  if (panel === "users") loadMemoryUsers(true);
   render();
   if (panel === "settings" || panel === "channels" || panel === "channel") reloadChannelSettings();
   if (panel === "mcp" || panel === "mcpServer") loadMcpServers();
@@ -1436,6 +1436,26 @@ const WORKFLOW_PANELS = [
   { panel: "mcp", subpanel: "mcpServer", label: "MCP servers", icon: MCP_ICON },
 ];
 
+const SYSTEM_PANELS = [
+  { panel: "system", label: "Settings", icon: "adjustments" },
+  { panel: "users", label: "Visitors", icon: "user-check" },
+  { panel: "jobs", subpanel: "run", label: "History", icon: "history" },
+];
+
+function renderSidebarPanels(id, entries) {
+  const section = document.getElementById(id);
+  section.innerHTML = "";
+  for (const entry of entries) {
+    const row = document.createElement("div");
+    const active = view.panel === entry.panel || view.panel === entry.subpanel;
+    row.className = "sb-settings" + (active ? " active" : "");
+    row.innerHTML = icon(entry.icon) + esc(entry.label) + (entry.panel === "mcp" ? mcpReviewFlag() : "");
+    row.onclick = () => selectPanel(entry.panel);
+    section.append(row);
+  }
+  return section;
+}
+
 function renderSidebar() {
   const list = document.getElementById("sbList");
   list.innerHTML = "";
@@ -1470,26 +1490,8 @@ function renderSidebar() {
     list.append(empty);
   }
 
-  const panels = document.getElementById("sbWorkflow");
-  panels.innerHTML = "";
-
-  for (const entry of WORKFLOW_PANELS) {
-    const row = document.createElement("div");
-    const active = view.panel === entry.panel || view.panel === entry.subpanel;
-    row.className = "sb-settings" + (active ? " active" : "");
-    row.innerHTML = icon(entry.icon) + esc(entry.label) + (entry.panel === "mcp" ? mcpReviewFlag() : "");
-    row.onclick = () => selectPanel(entry.panel);
-    panels.append(row);
-  }
-
-  // Saved conversations stay visible when the server stops. The conversation
-  // panel offers Begin chat only while the server is active.
-  const jobsRow = document.createElement("div");
-  const jobsActive = view.panel === "jobs" || view.panel === "run";
-  jobsRow.className = "sb-settings" + (jobsActive ? " active" : "");
-  jobsRow.innerHTML = icon("subtask") + "Conversations";
-  jobsRow.onclick = () => selectPanel("jobs");
-  panels.append(jobsRow);
+  const panels = renderSidebarPanels("sbWorkflow", WORKFLOW_PANELS);
+  renderSidebarPanels("sbSystem", SYSTEM_PANELS);
 
   const errorCount = typeof workflowErrors === "function" ? workflowErrors().length : graphProblems.length;
   if (errorCount) {
@@ -1501,14 +1503,6 @@ function renderSidebar() {
     errorsRow.onclick = () => openWorkflowErrors();
     panels.append(errorsRow);
   }
-
-  const systemPanels = document.getElementById("sbSystem");
-  systemPanels.innerHTML = "";
-  const settingsRow = document.createElement("div");
-  settingsRow.className = "sb-settings" + (view.panel === "system" ? " active" : "");
-  settingsRow.innerHTML = icon("adjustments") + "Settings";
-  settingsRow.onclick = () => selectPanel("system");
-  systemPanels.append(settingsRow);
 
   const runBtn = document.getElementById("runBtn");
   if (runBtn) {
@@ -1599,13 +1593,14 @@ function drawDetail() {
   if (view.panel === "system") return renderSystemSettingsPanel(panel);
   if (view.panel === "channels") return renderChannelsPanel(panel);
   if (view.panel === "channel") return renderChannelPanel(panel, view.channel);
+  if (view.panel === "users") return renderUsersPanel(panel);
   if (view.panel === "mcp") return renderMcpPanel(panel);
   if (view.panel === "mcpServer") return renderMcpServerPanel(panel, view.mcpServer);
 
   const task = currentTask();
   if (!task) return renderNoTaskPanel(panel);
 
-  // A save or a users refresh redraws the whole task. Keep the current section in view.
+  // A save redraws the whole task. Keep the current section in view.
   const memoryScroll = view.tab === "memory" && panel.querySelector("#memoryInstructions")?.closest(".dt-body").scrollTop;
   const status = STATUS[task.status] || STATUS.ready;
   const codeLocked = Boolean(task.agent.code && (session.serverActive || session.serverTransition));
@@ -1717,7 +1712,6 @@ function drawDetail() {
     button.innerHTML = icon(tab.icon, mark ? "tab-mark" + (mark.pulse ? " pulsing" : "") : "") + esc(tab.label);
     if (mark) button.title = mark.title;
     button.onclick = () => {
-      if (tab.key === "memory" && view.tab !== "memory") memoryPage.users = null;
       view.tab = tab.key;
       renderDetail();
     };
@@ -2253,7 +2247,7 @@ function renderAgentTab(task) {
     '<div class="prop-card"><label class="prop-card-label" for="thinkingSelect">' + icon("brain") + " Thinking</label>" +
     '<div id="thinkingControls">' + thinkingControls(task) + "</div></div>" +
     interactionControl(task) +
-    '<div class="prop-card"><label class="prop-card-label" for="thinkingLevelSelect">' + icon("stairs") + " Thinking level</label>" +
+    '<div class="prop-card"><label class="prop-card-label" for="thinkingLevelSelect">' + icon("dashboard") + " Thinking level</label>" +
     '<div id="thinkingLevelControls">' + thinkingLevelControl(task) + "</div></div>" +
     "</div>" +
 
@@ -3582,9 +3576,9 @@ function scheduleCard(schedule, index) {
     'aria-autocomplete="list" aria-expanded="false" aria-controls="schZoneOptions' + index + '" ' +
     'aria-describedby="schZoneOffset' + index + '" ' +
     'autocomplete="off" spellcheck="false" value="' + esc(schedule.timezone) + '">' +
-    '<button class="schedule-zone-toggle" id="schZoneToggle' + index + '" type="button" tabindex="-1" ' +
+    '<button class="combobox-toggle" id="schZoneToggle' + index + '" type="button" tabindex="-1" ' +
     'aria-label="Choose time zone" aria-expanded="false" aria-controls="schZoneOptions' + index + '"></button>' +
-    '<span class="schedule-zone-options" id="schZoneOptions' + index + '" role="listbox" aria-label="Time zones" hidden></span>' +
+    '<span class="combobox-options" id="schZoneOptions' + index + '" role="listbox" aria-label="Time zones" hidden></span>' +
     "</span></span></div></div>" +
     '<details class="schedule-message" id="schMessageSection' + index + '"' + (schedule.message ? " open" : "") + '>' +
     '<summary>Message (optional)</summary>' +
@@ -3745,7 +3739,7 @@ function wireScheduleZone(schedule, index) {
     }
     list.innerHTML = (offsetProblem ? '<span class="schedule-zone-empty secrets-error" role="status">' + esc(offsetProblem) + "</span>" : "") +
       (matches.map((zone, position) =>
-      '<button class="schedule-zone-option" id="schZoneOption' + index + "-" + position + '" ' +
+      '<button class="combobox-option" id="schZoneOption' + index + "-" + position + '" ' +
       'type="button" role="option" tabindex="-1" data-zone="' + esc(zone) + '" ' +
       'title="' + esc(timeZoneOffsets.get(zone)?.problem || "Standard UTC offset") + '" ' +
       'aria-selected="' + (zone === schedule.timezone) + '">' + esc(timeZoneLabel(zone, offsetProblem)) + "</button>"
@@ -4144,13 +4138,33 @@ function sharingHtml(settings) {
   return '<div class="settings-row"><span class="settings-key">Visitor page</span>' +
     '<span class="settings-val"><button class="btn" id="chatOpen" type="button"' + disabled + '>Open chat</button></span></div>' +
     '<div class="settings-row"><span class="settings-key">Remote access</span><span class="settings-val chat-sharing">' +
-    control + '</span></div>' +
-    '<div class="settings-row"><span class="settings-key">Visitor sign-in</span><span class="settings-val chat-sharing">' +
-    '<input class="settings-input" id="chatAccount" aria-label="Stable account ID" maxlength="120" placeholder="Stable account ID"' + disabled + '>' +
+    control + '</span></div>' + visitorSigninHtml(settings);
+}
+
+function visitorSigninHtml(settings, users = []) {
+  const sharing = settings.running && settings.sharing;
+  const disabled = sharing ? "" : ' disabled title="Start the built-in chat server first"';
+  const accounts = users.filter(user => user.account_label);
+  const picker = sharing && accounts.length > 0;
+  return '<div class="settings-row"><label class="settings-key" for="chatAccount">Visitor sign-in</label>' +
+    '<span class="settings-val chat-sharing">' +
+    (picker ? '<span class="account-picker">' : "") +
+    '<input class="settings-input" id="chatAccount" aria-label="Stable account ID" maxlength="120" autocomplete="off" ' +
+    'placeholder="Stable account ID" spellcheck="false"' + disabled +
+    (picker ? ' role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="chatAccounts">' +
+      '<button class="combobox-toggle" id="chatAccountToggle" type="button" tabindex="-1" ' +
+      'aria-label="Choose visitor account" aria-expanded="false" aria-controls="chatAccounts"></button>' +
+      '<span class="combobox-options" id="chatAccounts" role="listbox" aria-label="Visitor accounts" hidden>' +
+      accounts.map((user, i) => '<button type="button" class="combobox-option" id="chatAccountOption' + i +
+        '" role="option" tabindex="-1">' + esc(user.account_label) + "</button>").join("") + "</span></span>" : ">") +
     '<button type="button" class="btn" id="chatSignin"' + disabled + '>Create sign-in link</button>' +
-    '<span class="panel-note">Verify the recipient first. Anyone with the link can access this account ' +
-    'and its memory. The link expires in 15 minutes or after one use.' + (url ? ' Uses the shared address.' : '') +
-    '</span><input class="settings-input mono" hidden readonly id="chatSigninLink" aria-label="Private sign-in link">' +
+    '<button type="button" class="btn" id="chatRevokeSignin"' + disabled + '>Revoke sign-in</button>' +
+    '<span class="panel-note">' + (sharing
+      ? 'The link is reusable for 24 hours. Anyone with it can access this account and its memory. A new link replaces the previous one. ' +
+        (sharing.public_url ? 'Uses the shared address.' : 'Uses the local editor address.')
+      : 'Start the built-in chat server to manage sign-in links.') + '</span>' +
+    '<span id="chatSigninStatus" role="status"></span>' +
+    '<input class="settings-input mono" hidden readonly id="chatSigninLink" aria-label="Private sign-in link">' +
     '<button type="button" id="chatCopySignin" class="btn" hidden>Copy sign-in link</button>' +
     '</span></div>';
 }
@@ -4249,7 +4263,7 @@ async function loadChannelSettings(channel) {
   } finally {
     info.loading = false;
     // A task's Interaction menu and Memory tab depend on the Chat server's settings.
-    if (["channel", "channels", "settings", "task", "jobs"].includes(view.panel)) render();
+    if (["channel", "channels", "settings", "task", "jobs", "users"].includes(view.panel)) render();
   }
 }
 
@@ -4270,23 +4284,134 @@ function reloadChannelSettings() {
   }
 }
 
+async function copyChatLink(button, field) {
+  try {
+    await navigator.clipboard.writeText(field.value);
+    button.textContent = "Copied";
+  } catch (_) { field.select(); }
+}
+
+/** Let the operator pick a saved account or enter a new ID verbatim. */
+function wireAccountPicker(input, toggle, list, changed) {
+  const options = Array.from(list.children);
+  let matches = [];
+  let active = -1;
+  function highlight(index) {
+    active = index;
+    const selected = matches[index];
+    for (const option of options) option.setAttribute("aria-selected", String(option === selected));
+    if (selected) {
+      input.setAttribute("aria-activedescendant", selected.id);
+      selected.scrollIntoView({ block: "nearest" });
+    } else input.removeAttribute("aria-activedescendant");
+  }
+  function show(query = "") {
+    matches = options.filter(option => {
+      option.hidden = !option.textContent.toLowerCase().includes(query);
+      return !option.hidden;
+    });
+    list.hidden = !matches.length;
+    input.setAttribute("aria-expanded", String(!list.hidden));
+    toggle.setAttribute("aria-expanded", String(!list.hidden));
+    highlight(-1);
+  }
+  function close() {
+    list.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  }
+  function choose(option) {
+    input.value = option.textContent;
+    changed();
+    close();
+  }
+  input.onclick = () => { if (list.hidden) show(); };
+  input.oninput = () => { changed(); show(input.value.trim().toLowerCase()); };
+  input.onblur = close;
+  input.onkeydown = event => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (list.hidden) show();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      highlight(active < 0 ? (step > 0 ? 0 : matches.length - 1) : (active + step + matches.length) % matches.length);
+    } else if (event.key === "Enter" && !list.hidden && active >= 0) {
+      event.preventDefault();
+      choose(matches[active]);
+    } else if (event.key === "Escape" && !list.hidden) {
+      event.preventDefault();
+      close();
+    }
+  };
+  toggle.onpointerdown = event => event.preventDefault();
+  toggle.onclick = () => {
+    input.focus();
+    if (list.hidden) show();
+    else close();
+  };
+  list.onpointerdown = event => event.preventDefault();
+  list.onclick = event => {
+    const option = event.target.closest('[role="option"]');
+    if (option) choose(option);
+  };
+}
+
+function wireVisitorSignin() {
+  const node = (id) => document.getElementById(id);
+  const account = node("chatAccount");
+  if (!account || account.disabled) return;
+  const create = node("chatSignin");
+  const revoke = node("chatRevokeSignin");
+  const field = node("chatSigninLink");
+  const copy = node("chatCopySignin");
+  const status = node("chatSigninStatus");
+  function clear() {
+    field.value = status.textContent = "";
+    field.hidden = copy.hidden = true;
+    copy.textContent = "Copy sign-in link";
+  }
+  async function change(revoking) {
+    const id = account.value.trim();
+    if (!id) return account.focus();
+    if (revoking && !await confirmByTyping({
+      title: "Revoke sign-in",
+      body: "Disable the sign-in link for <b>" + esc(id) + "</b> and sign them out on all devices. Their saved memory stays intact.",
+      word: "revoke", action: "Revoke sign-in",
+    })) return;
+    clear();
+    account.disabled = create.disabled = revoke.disabled = true;
+    try {
+      const result = await session.conn.request(revoking ? "revoke_chat_signin" : "chat_signin",
+        { channel: MEMORY_CHANNEL, account: id }, true);
+      if (revoking) {
+        status.className = "panel-note";
+        status.textContent = "Sign-in revoked for " + id + ".";
+      } else {
+        field.value = new URL(result.url, window.location.origin).href;
+        field.hidden = copy.hidden = false;
+        field.select();
+      }
+    } catch (error) {
+      status.className = "secrets-error";
+      status.textContent = errorText(error);
+    } finally {
+      account.disabled = create.disabled = revoke.disabled = false;
+    }
+  }
+  const options = node("chatAccounts");
+  if (options?.childElementCount) wireAccountPicker(account, node("chatAccountToggle"), options, clear);
+  else account.oninput = clear;
+  create.onclick = () => change(false);
+  revoke.onclick = () => change(true);
+  copy.onclick = () => copyChatLink(copy, field);
+}
+
 function wireHosting(info) {
   const node = (id) => document.getElementById(id);
   async function change(button, method, params) {
     button.disabled = true;
     try {
       const result = await session.conn.request(method, { channel: MEMORY_CHANNEL, ...params });
-      if (method === "chat_signin") {
-        const field = node("chatSigninLink");
-        if (field) {
-          node("chatCopySignin").hidden = false;
-          node("chatCopySignin").textContent = "Copy sign-in link";
-          field.hidden = false;
-          field.value = new URL(result.url, window.location.origin).href;
-          field.select();
-        }
-        return;
-      }
       info.settings = result;
       info.error = "";
       channelInvite = null;
@@ -4301,21 +4426,10 @@ function wireHosting(info) {
   const open = node("chatOpen");
   if (!open || open.disabled) return;
   open.onclick = openVisitorChat;
-  node("chatAccount").oninput = () => {
-    node("chatSigninLink").value = "";
-    node("chatSigninLink").hidden = node("chatCopySignin").hidden = true;
-  };
-  node("chatSignin").onclick = (e) => change(e.target, "chat_signin", { account: node("chatAccount").value });
-  const copyLink = async (button, field) => {
-    try {
-      await navigator.clipboard.writeText(field.value);
-      button.textContent = "Copied";
-    } catch (_) { field.select(); }
-  };
-  node("chatCopySignin").onclick = (e) => copyLink(e.target, node("chatSigninLink"));
+  wireVisitorSignin();
   if (info.settings.sharing?.public_url) {
     node("chatStopSharing").onclick = (e) => change(e.target, "unpublish_chat", {});
-    node("chatCopyLink").onclick = (e) => copyLink(e.target, node("chatPublicUrl"));
+    node("chatCopyLink").onclick = (e) => copyChatLink(e.target, node("chatPublicUrl"));
   } else {
     node("chatShareMode").onchange = (e) => {
       node("chatProxyFields").hidden = e.target.value !== "proxy";
@@ -4428,11 +4542,10 @@ const COMPACTION_OUTCOMES = {
   missed: "Last pass missed",
 };
 
-/** The interactive task's Memory tab: the users root listed
- * (null until it answers), the user opened and their memory, the profile as
- * typed and not yet saved (null for none), the fact filter, and the last error. */
+/** Task settings and the Visitors panel have independent errors. */
 function newMemoryPage() {
-  return { users: null, loading: false, savingInteraction: false, open: "", detail: null, profile: null, filter: "", error: "" };
+  return { users: null, loading: false, open: "", detail: null, profile: null, filter: "", error: "",
+    savingInteraction: false, settingsError: "" };
 }
 const memoryPage = newMemoryPage();
 
@@ -4459,7 +4572,7 @@ function compactionScheduleForFile(schedule) {
 }
 
 function memoryErrorHtml() {
-  const error = memoryPage.error || channelInfo(MEMORY_CHANNEL).error;
+  const error = memoryPage.settingsError || channelInfo(MEMORY_CHANNEL).error;
   return error ? '<p class="secrets-error" id="memoryError" role="alert">' + esc(error) + "</p>" : "";
 }
 
@@ -4492,11 +4605,7 @@ function memorySettingsHtml(task) {
     icon("player-play") + ' Run now</button></div><div class="panel-note" id="compactionStatus">' + compactionStatusHtml() + "</div></div></div>" +
     '<div class="field"><label class="field-label" for="compactionInstructions">' + icon("file-text") + " Compaction instructions (optional)</label>" +
     '<textarea class="field-textarea auto-textarea" id="compactionInstructions" spellcheck="false" ' +
-    'placeholder="Describe which facts to merge, keep or remove.">' + esc(compaction.instructions || "") + "</textarea></div>" +
-    '<div class="field-label">' + icon("user-check") + " Users" + (memoryPage.users ? " (" + memoryPage.users.length + ")" : "") +
-    '<button class="icon-btn" id="memoryUsersRefresh" type="button" title="Refresh users" aria-label="Refresh users">' +
-    icon("refresh") + "</button></div>" +
-    '<div class="prop-card">' + memoryUsersHtml() + "</div>";
+    'placeholder="Describe which facts to merge, keep or remove.">' + esc(compaction.instructions || "") + "</textarea></div>";
 }
 
 function compactionScheduleHtml(schedule, option) {
@@ -4551,9 +4660,33 @@ function paintCompactionStatus() {
   wireCompactionStatus();
 }
 
+function renderUsersPanel(panel) {
+  if (memoryPage.users === null && !memoryPage.error) loadMemoryUsers();
+  const scroll = panel.querySelector("#usersBody")?.scrollTop;
+  const account = panel.querySelector("#usersBody #chatAccount")?.value;
+  const settings = channelInfo(MEMORY_CHANNEL).settings;
+  const builtin = workflow.input === MEMORY_CHANNEL && settings?.builtin;
+  const refresh = '<button class="icon-btn" id="memoryUsersRefresh" type="button" title="Refresh visitors" aria-label="Refresh visitors"' +
+    (memoryPage.loading ? " disabled" : "") + ">" + icon("refresh") + "</button>";
+  const count = memoryPage.users ? " (" + memoryPage.users.length + ")" : "";
+  panel.innerHTML = panelHeader("user-check", "Visitors", refresh) +
+    '<div class="dt-body" id="usersBody">' +
+    (builtin ? '<div class="panel-card channel-settings">' + visitorSigninHtml(settings, memoryPage.users || []) + '</div>' : "") +
+    '<div class="panel-hdr">Visitor memory' + count + "</div>" +
+    (memoryPage.error ? '<p class="secrets-error" role="alert">' + esc(memoryPage.error) + "</p>" : "") +
+    '<div class="panel-card">' + memoryUsersHtml() + "</div></div>";
+  if (workflow.input === MEMORY_CHANNEL) ensureChannelSettings(MEMORY_CHANNEL);
+  if (builtin) {
+    if (account) document.getElementById("chatAccount").value = account;
+    wireVisitorSignin();
+  }
+  wireMemoryUsers();
+  if (scroll) panel.querySelector("#usersBody").scrollTop = scroll;
+}
+
 function memoryUsersHtml() {
-  if (memoryPage.users === null) return '<div class="empty" style="padding:6px 0">Loading…</div>';
-  if (!memoryPage.users.length) return '<div class="empty" style="padding:6px 0">No users yet.</div>';
+  if (memoryPage.users === null) return memoryPage.error ? "" : '<div class="empty">Loading…</div>';
+  if (!memoryPage.users.length) return '<div class="empty">Visitors appear here after they chat while signed in with memory enabled.</div>';
   return memoryPage.users.map((user) => {
     const open = memoryPage.open === user.user_id;
     return '<div class="memory-user"><button class="memory-user-row" type="button" data-memory-user="' + esc(user.user_id) +
@@ -4564,10 +4697,10 @@ function memoryUsersHtml() {
   }).join("");
 }
 
-/** The opened user's profile and facts, and Forget user. */
+/** The opened user's profile and facts, and Forget visitor. */
 function memoryUserHtml() {
   const detail = memoryPage.detail;
-  if (!detail) return '<div class="memory-user-detail empty">Loading…</div>';
+  if (!detail) return memoryPage.error ? "" : '<div class="memory-user-detail empty">Loading…</div>';
   return '<div class="memory-user-detail">' +
     (detail.profileChanged ? '<div class="field"><div class="field-label">Current saved profile</div>' +
       '<div class="memory-fact-text">' + esc(detail.profile || "(Empty)") + "</div></div>" : "") +
@@ -4584,7 +4717,7 @@ function memoryUserHtml() {
       ? '<div class="panel-note">' + icon("alert-triangle") + " Could not read: " + esc(detail.unreadable.join(", ")) + "</div>"
       : "") +
     "</div>" +
-    '<button class="btn danger" id="memoryForget" type="button">' + icon("trash") + " Forget user</button></div>";
+    '<button class="btn danger" id="memoryForget" type="button">' + icon("trash") + " Forget visitor</button></div>";
 }
 
 function memoryFactHtml(fact) {
@@ -4605,13 +4738,13 @@ function memoryFactShown(search) {
 }
 
 /** Send `method` to root, and keep what went wrong to show. Null when it failed. */
-async function memoryRequest(method, params) {
+async function memoryRequest(method, params, errorField = "error") {
   try {
     const result = await session.conn.request(method, params);
-    memoryPage.error = "";
+    memoryPage[errorField] = "";
     return result;
   } catch (error) {
-    memoryPage.error = errorText(error);
+    memoryPage[errorField] = errorText(error);
     return null;
   }
 }
@@ -4619,10 +4752,7 @@ async function memoryRequest(method, params) {
 /** Write the changed fields together with the rest of the project's memory settings. */
 async function writeMemorySettings(change) {
   const memory = channelInfo(MEMORY_CHANNEL).settings.memory;
-  const listing = await memoryRequest("set_channel_memory", { memory: { ...memory, ...change } });
-  if (!listing) return false;
-  memoryPage.users = listing.users;
-  return true;
+  return Boolean(await memoryRequest("set_channel_memory", { memory: { ...memory, ...change } }, "settingsError"));
 }
 
 async function saveMemorySettings(change) {
@@ -4640,13 +4770,31 @@ function saveCompactionSchedule(change) {
   return saveCompactionSettings({ schedule: compactionScheduleForFile(schedule) });
 }
 
-async function loadMemoryUsers() {
+async function loadMemoryUsers(refreshOpen = false) {
   if (memoryPage.loading || !session.conn) return;
   memoryPage.loading = true;
   const listing = await memoryRequest("list_memory_users", {});
+  if (listing) {
+    memoryPage.users = listing.users;
+    const userId = memoryPage.open;
+    if (!listing.users.some(user => user.user_id === userId)) {
+      Object.assign(memoryPage, { open: "", detail: null, profile: null, filter: "" });
+    } else if (refreshOpen) {
+      const opened = memoryPage.detail;
+      const detail = await memoryRequest("get_user_memory", { user_id: userId });
+      if (detail && memoryPage.open === userId && memoryPage.detail === opened) {
+        // A draft must still be saved against the revision it was based on.
+        if (opened && memoryPage.profile !== null) {
+          opened.facts = detail.facts;
+          opened.unreadable = detail.unreadable;
+        } else {
+          memoryPage.detail = detail;
+        }
+      }
+    }
+  }
   memoryPage.loading = false;
-  if (listing) memoryPage.users = listing.users;
-  render();
+  if (view.panel === "users") render();
 }
 
 async function openMemoryUser(userId) {
@@ -4687,7 +4835,6 @@ async function saveMemoryProfile(userId, profile) {
 
 function wireMemorySettings(task) {
   const byId = (id) => document.getElementById(id);
-  if (memoryPage.users === null && !memoryPage.error) loadMemoryUsers();
   byId("memoryEmbedding").onchange = (event) => saveMemorySettings({ embedding: event.target.value });
   byId("memoryMaxProfile").onchange = (event) => saveMemorySettings({ max_profile_chars: parseCount(event.target.value) });
   byId("memoryMaxFacts").onchange = (event) => saveMemorySettings({ max_facts: parseCount(event.target.value) });
@@ -4696,16 +4843,15 @@ function wireMemorySettings(task) {
   instructions.oninput = () => resizeFieldTextarea(instructions);
   instructions.onchange = () => saveCompactionSettings({ instructions: instructions.value });
   wireCompactionSchedule(task);
-  wireMemoryUsers();
   byId("compactionRun").onclick = async () => {
     // The pass reads the saved memory prompt and the Agent model from the workflow.
     try {
       await saveWorkflow(session.conn);
     } catch (error) {
-      memoryPage.error = errorText(error);
+      memoryPage.settingsError = errorText(error);
       return render();
     }
-    const result = await memoryRequest("run_schedule_now", { name: COMPACTION_SCHEDULE });
+    const result = await memoryRequest("run_schedule_now", { name: COMPACTION_SCHEDULE }, "settingsError");
     if (result) setState("idle", result.started ? "Memory compaction started" : "Memory compaction is already running");   // in app.js
     render();
   };
@@ -4744,11 +4890,7 @@ function wireCompactionSchedule(task) {
 
 function wireMemoryUsers() {
   const byId = (id) => document.getElementById(id);
-  byId("memoryUsersRefresh").onclick = () => {
-    memoryPage.users = null;
-    memoryPage.error = "";
-    loadMemoryUsers();
-  };
+  byId("memoryUsersRefresh").onclick = () => loadMemoryUsers(true);
   document.querySelectorAll("[data-memory-user]").forEach((row) => {
     row.onclick = () => openMemoryUser(row.dataset.memoryUser);
   });
@@ -4782,10 +4924,11 @@ function wireMemoryUsers() {
   });
   byId("memoryForget").onclick = async () => {
     const sure = await confirmByTyping({   // in app.js
-      title: "Forget user",
-      body: "Ends this user's open chats, then deletes their profile and facts. There is no going back.",
+      title: "Forget visitor",
+      body: "Ends this visitor's open chats and permanently deletes their profile and facts." +
+        (memoryPage.detail.user?.account_label ? " Use Revoke sign-in separately to disable their link." : ""),
       word: "forget",
-      action: "Forget user",
+      action: "Forget visitor",
     });
     if (!sure) return;
     const listing = await memoryRequest("forget_user_memory", { user_id: userId });
