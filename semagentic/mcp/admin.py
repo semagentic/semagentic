@@ -25,7 +25,7 @@ from ..runtime.errors import EigenError
 from ..supervisor.runner import mint_session_token
 from ..supervisor.workspace import read_graph, withdraw_tools
 from .spec import McpServerSpec, split_tool_name, tool_name
-from .apps import app_context
+from .apps import MAPBOX_ENDPOINT, app_context
 from .store import (
     approve_server,
     approved_tools,
@@ -181,13 +181,14 @@ class McpAdmin:
             "approved": approved is not None and approved["hash"] == fingerprint,
         }
 
-    def read_app(self, app: dict, rid) -> dict:
-        """Fetch a conversation's app without granting arbitrary resource access."""
+    def _app_server(self, app: dict, visitor: bool) -> McpServerSpec:
         tool, fingerprint = app.get("tool"), app.get("hash")
         parts = split_tool_name(tool)
         spec = read_server(parts[0]) if parts is not None else None
         if spec is None or not isinstance(fingerprint, str):
             raise EigenError("the interactive map's server is unavailable", code="mcp.admin.interactive_map_server_unavailable")
+        if visitor and (spec.url != MAPBOX_ENDPOINT or parts[1] != "render_map_tool"):
+            raise EigenError("Only the hosted Mapbox viewer is supported.", code="mcp.admin.visitor_map_source")
         approved = approved_tools(spec)
         if (
             approved is None or approved["hash"] != fingerprint
@@ -195,6 +196,11 @@ class McpAdmin:
         ):
             raise EigenError("the interactive map's approval changed; regenerate the map", code="mcp.admin.interactive_map_approval_changed")
         self._check_egress(spec)
+        return spec
+
+    def read_app(self, app: dict, rid, *, visitor: bool = False) -> dict:
+        """Fetch a conversation's app without granting arbitrary resource access."""
+        spec = self._app_server(app, visitor)
         session_id = f"mcp-app/{secrets.token_hex(8)}"
         proxy_url = ""
         if self.proxy is not None:
@@ -202,7 +208,12 @@ class McpAdmin:
             self.proxy.register_session(session_id, token, allowlist=[spec.host])
             proxy_url = self.proxy.gateway_proxy_url(session_id, token)
         try:
-            return self.gateway.read_mcp_app(spec, tool, fingerprint, rid, proxy=proxy_url)
+            document = self.gateway.read_mcp_app(spec, app["tool"], app["hash"], rid, proxy=proxy_url,
+                                                 **({"visitor": True} if visitor else {}))
+            if visitor:
+                # An operator may withdraw approval during the resource fetch.
+                self._app_server(app, visitor)
+            return document
         finally:
             if self.proxy is not None:
                 self.proxy.end_session(session_id)

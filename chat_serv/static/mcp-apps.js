@@ -1,4 +1,4 @@
-/* Read-only Mapbox MCP Apps host. Executable documents never enter the dashboard DOM. */
+/* Shared read-only Mapbox MCP Apps host. Viewer documents run only inside sandboxed frames. */
 "use strict";
 
 (function (global) {
@@ -111,14 +111,7 @@
         const resource = await loadDocument(app, load);
         if (opening !== generation || !outer.isConnected) return;
         frame = document.createElement("iframe");
-        frame.title = "Interactive Mapbox map";
-        frame.setAttribute("sandbox", "allow-scripts");
-        frame.setAttribute("referrerpolicy", "no-referrer");
-        frame.setAttribute("allow", "fullscreen");
-        removeBridge = bridge(frame, app, status);
-        // The first policy applies even if the untrusted document declares another.
-        frame.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="' +
-          CSP + '">' + resource.html;
+        removeBridge = mount(frame, app, resource.html, status);
         outer.append(frame);
         button.textContent = "Close interactive map";
       } catch (error) {
@@ -132,9 +125,34 @@
     return outer;
   }
 
+  function mount(frame, app, html, status) {
+    frame.title = "Interactive Mapbox map";
+    frame.setAttribute("sandbox", "allow-scripts");
+    frame.setAttribute("referrerpolicy", "no-referrer");
+    frame.setAttribute("allow", "fullscreen");
+    const disconnect = bridge(frame, app, status);
+    frame.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="' + CSP + '">' + html;
+    return disconnect;
+  }
+
   function bridge(frame, app, status) {
     let initialized = false;
     let closed = false;
+    const fullscreen = document.fullscreenEnabled && typeof frame.requestFullscreen === "function";
+    let modes = ["inline"];
+    const mode = () => document.fullscreenElement === frame ? "fullscreen" : "inline";
+    function changed() {
+      if (initialized) notify("ui/notifications/host-context-changed", { displayMode: mode() });
+    }
+    async function display(id, requested) {
+      // Browser activation is required to enter fullscreen. Denials leave the actual mode unchanged.
+      try {
+        if (requested === "fullscreen" && modes.includes(requested) && !document.fullscreenElement &&
+            navigator.userActivation?.isActive) await frame.requestFullscreen();
+        if (requested === "inline" && mode() === "fullscreen") await document.exitFullscreen();
+      } catch { /* Report the browser's current mode. */ }
+      send({ id, result: { mode: mode() } });
+    }
     const timer = setTimeout(() => {
       status.textContent = "The map application did not initialize. Close it and try again.";
     }, 20000);
@@ -154,18 +172,23 @@
       if (method === "ui/initialize" && request) {
         if (params.protocolVersion !== PROTOCOL) { fail("Unsupported MCP Apps protocol version."); return; }
         initialized = true;
+        const offered = params.appCapabilities?.availableDisplayModes;
+        modes = fullscreen && (!offered || (Array.isArray(offered) && offered.includes("fullscreen")))
+          ? ["inline", "fullscreen"] : ["inline"];
         clearTimeout(timer);
         status.textContent = "";
         send({ id, result: {
           protocolVersion: PROTOCOL,
           hostInfo: { name: "semagentic", version: "0.1" },
           hostCapabilities: { serverResources: {} },
-          hostContext: { displayMode: "inline", availableDisplayModes: ["inline"] },
+          hostContext: { displayMode: mode(), availableDisplayModes: modes },
         } });
       } else if (!initialized) {
         fail("Initialize the map application first.");
       } else if (method === "ui/notifications/initialized") {
         notify("ui/notifications/tool-result", toolResult(app.result));
+      } else if (method === "ui/request-display-mode" && request) {
+        display(id, params.mode);
       } else if (method === "resources/read" && request) {
         if (typeof params.uri !== "string" || !Object.hasOwn(app.resources || {}, params.uri)) {
           fail("This resource is not in the saved map. Regenerate the map to obtain fresh data.");
@@ -184,14 +207,17 @@
       }
     }
     global.addEventListener("message", receive);
+    if (fullscreen) document.addEventListener("fullscreenchange", changed);
     return () => {
       closed = true;
       clearTimeout(timer);
       global.removeEventListener("message", receive);
+      if (fullscreen) document.removeEventListener("fullscreenchange", changed);
     };
   }
 
   global.mcpApps = {
+    mount,
     panel,
     clear() {
       for (const close of [...active]) close();

@@ -9,11 +9,30 @@ import re
 from ..runtime.errors import ToolError
 
 MAPBOX_APP_URI = "ui://mapbox/map-app/index.html"
+MAPBOX_ENDPOINT = "https://mcp.mapbox.com/mcp"
 APP_MIME_TYPE = "text/html;profile=mcp-app"
 MAX_APP_BYTES = 1024 * 1024
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 MAX_RESOURCES = 16
 _REF = re.compile(r"mapbox://[^\s<>\"\\]+")
+_PUBLIC_TOKEN = re.compile(r"pk\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+_PRIVATE_TOKEN = re.compile(r"\b(?:sk|tk)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+
+
+def visitor_data(data: dict, credential: str, public: str = "") -> dict:
+    """Keep the server credential out of visitor results, resources and HTML."""
+    encoded = json.dumps(data)
+    if public:
+        if len(public) > 512 or public == credential or not _PUBLIC_TOKEN.fullmatch(public):
+            raise ToolError("MAPBOX_PUBLIC_TOKEN must be a separate public Mapbox token")
+        if _PUBLIC_TOKEN.search(encoded):
+            encoded, count = _PUBLIC_TOKEN.subn(public, encoded, count=65)
+            if count > 64 or len(encoded) > MAX_SNAPSHOT_BYTES:
+                raise ToolError("Mapbox returned too many embedded tokens or too much data")
+            data = json.loads(encoded)
+    if (credential and json.dumps(credential)[1:-1] in encoded) or _PRIVATE_TOKEN.search(encoded):
+        raise ToolError("Mapbox returned a server credential. Configure a separate MAPBOX_PUBLIC_TOKEN")
+    return data
 
 
 def app_context(server: dict, fingerprint: str) -> str:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import select
@@ -131,6 +132,14 @@ class BuiltinChat:
             preview = local
         if preview is None or not self.running:
             return http_response("404 Not Found", "Start the built-in chat server and open chat again.")
+        host = request.header("host")
+        visitor = "chat-" + preview.prefix.split("/")[-1] + ".localhost"
+        local_host = re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?", host)
+        if local_host and request.method == "GET" and request.path == preview.url:
+            location = "http://" + visitor + (local_host[1] or "") + preview.url
+            return http_response("303 See Other", "", headers=(("Location", location),))
+        if host.partition(":")[0] != visitor:
+            return http_response("403 Forbidden", "Open chat from a local editor port or use a shared visitor link.")
         return preview.response(request, reader)
 
     def _command(self, **options):
@@ -146,7 +155,7 @@ class BuiltinChat:
         raise EigenError("The built-in chat server did not respond. Check Docker and the server log.",
                          code="supervisor.builtin_chat.no_response")
 
-    def start(self, *, require_signin=False):
+    def start(self, *, require_signin=False, interactive_maps=False):
         if self.running:
             return
         self.close()
@@ -174,7 +183,7 @@ class BuiltinChat:
                 "-v", f"{package}:/app/chat_serv:ro", "-v", f"{data}:/data:rw",
                 "--name", container, *sockets, AGENT_RUNTIME_IMAGE, "python", "-m", "chat_serv.builtin",
             ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
-            self._command(prefix=self.prefix, require_signin=require_signin)
+            self._command(prefix=self.prefix, require_signin=require_signin, interactive_maps=interactive_maps)
             if desktop:
                 for endpoint in ("visitor", "public", "relay"):
                     self.bridges.append(_DesktopSocket(links, container, endpoint))

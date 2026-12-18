@@ -268,6 +268,14 @@ test("built-in chat options offer visitor sign-in only with memory enabled", () 
   assert.match(html(), /Local only[\s\S]*Remote access[\s\S]*Visitor sign-in[\s\S]*Create sign-in link/);
   assert.match(html(), /reusable for 24 hours/);
   assert.doesNotMatch(html(), /id="launchLocal"|Start sharing|Custom HTTPS domain/);
+  assert.doesNotMatch(html(), /\/invite CODE/);
+  run('settings.admission = "invited";');
+  for (const memory of [true, false]) {
+    for (const url of ["", "https://example.test/chat/project/"]) {
+      run(`settings.memory.enabled = ${memory}; settings.sharing.public_url = ${JSON.stringify(url)};`);
+      assert.match(html(), /Create invite[\s\S]*\/invite CODE/);
+    }
+  }
 });
 
 test("changing hosting clears the invite from the previous chat server", async () => {
@@ -345,6 +353,11 @@ test("the chat server channel's settings ask for its address and leave out the r
   assert.match(html, /id="channelMaxOpen"[^>]*value="100"/);
   assert.match(run('channelGuideHtml("chat_server")'), /Set up this channel/);
   assert.doesNotMatch(html, /id="channelRendering"|Remote access|Visitor sign-in|chatOpen/);
+  run('Object.assign(channelInfo("chat_server").settings, {builtin: true, rendering: "html", running: true})');
+  const managed = run('renderChannelSettings("chat_server")');
+  assert.match(managed, /id="channelRendering" disabled/);
+  assert.match(managed, /value="html" selected/);
+  assert.doesNotMatch(managed, /id="channelServiceUrl"/);
   assert.match(html, /<code>\/invite K7P2QX9M<\/code>/);
 
   run(`channelInfo("telegram").settings = {token_present: true, running: false, admission: "invited",

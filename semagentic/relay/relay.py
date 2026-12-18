@@ -85,6 +85,7 @@ class Relay:
         self.emit = emit
         self.log = log
         self._plugins: dict[str, ChannelPlugin] = {}
+        self.content = None
         self._stopping: dict[str, threading.Event] = {}
 
     def locked(self) -> bool:
@@ -139,6 +140,9 @@ class Relay:
                 plugin.start(ctx)
                 self._plugins[key] = plugin
                 self._stopping[key] = stopping
+                if spec.builtin and spec.rendering == "html":
+                    from .content import ContentRelay
+                    self.content = ContentRelay(chat_socket, self.emit, stopping)
             except EigenError as e:
                 if not e.recoverable:
                     raise
@@ -162,6 +166,7 @@ class Relay:
     def close(self) -> None:
         for event in self._stopping.values():
             event.set()
+        self.content = None
         for plugin in self._plugins.values():
             plugin.stop()
         self._plugins.clear()

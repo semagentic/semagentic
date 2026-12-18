@@ -57,6 +57,9 @@ def main() -> int:
                                 chat_socket=frame.get("chat_socket") or "")
             elif kind == "send":
                 relay.send(OutboundMessage.from_wire(frame))
+            elif kind == "content_response":
+                if relay.content is not None:
+                    relay.content.answer(frame)
             elif kind == "stop":
                 relay.close()
                 _emit({"type": "stopped"})

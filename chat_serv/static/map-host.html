@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Map viewer</title>
+<style>body { margin: 0 } iframe { display: block; border: 0; width: 100%; height: 100dvh !important }</style>
+<body>
+<script>/* BRIDGE */</script>
+<script>
+  function connect(event) {
+    if (parent === window || event.source !== parent || event.origin !== new URL(location.href).origin ||
+        event.data !== "map" || !event.ports[0]) return;
+    removeEventListener("message", connect);
+    const port = event.ports[0];
+    port.onmessage = ({ data }) => {
+      port.onmessage = null;
+      const frame = document.createElement("iframe");
+      const disconnect = mcpApps.mount(frame, data, data.html, {
+        set textContent(text) { port.postMessage({ status: text }); },
+      });
+      document.body.append(frame);
+      addEventListener("pagehide", disconnect, { once: true });
+    };
+    port.postMessage("ready");
+  }
+  addEventListener("message", connect);
+</script>
+</body>
+</html>

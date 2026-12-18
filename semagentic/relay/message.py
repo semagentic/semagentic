@@ -88,6 +88,8 @@ class OutboundMessage:
     # Sent after the text, each as a photo. Root reads them from the
     # conversation's folder, so the relay holds no folder of its own.
     images: Tuple[OutboundImage, ...] = field(default_factory=tuple)
+    # References issued by root for this built-in chat's published maps.
+    maps: Tuple[str, ...] = ()
 
     def to_wire(self) -> dict:
         return {
@@ -98,13 +100,16 @@ class OutboundMessage:
             "text": self.text,
             "reply_to": self.reply_to,
             "images": [image.to_wire() for image in self.images],
+            **({"maps": list(self.maps)} if self.maps else {}),
         }
 
     @classmethod
     def from_wire(cls, data: dict) -> "OutboundMessage":
         images = data.get("images")
+        maps = data.get("maps")
         return cls(
             id=str(data.get("id") or ""),
+            maps=tuple(key for key in maps if isinstance(key, str)) if isinstance(maps, list) else (),
             channel=str(data.get("channel") or ""),
             conversation=str(data.get("conversation") or ""),
             text=str(data.get("text") or ""),

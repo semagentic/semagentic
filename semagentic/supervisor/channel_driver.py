@@ -59,6 +59,12 @@ def admit(
         return AdmissionResult(Admission.IGNORE, "duplicate message")
     seen.mark(message)
     if spec.admission != ADMIT_ANYONE and message.sender not in spec.allow_from:
+        if spec.builtin:
+            return AdmissionResult(
+                Admission.REFUSE,
+                "This chat requires an invitation. Ask the host for a code, send `/invite CODE` here "
+                "with that code, then resend your message.",
+            )
         return AdmissionResult(Admission.REFUSE, "sender is not allowed")
     if len(message.text) > channel_message_max_chars:
         return AdmissionResult(Admission.REFUSE, "message is too long")

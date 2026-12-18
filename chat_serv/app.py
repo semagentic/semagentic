@@ -152,11 +152,14 @@ _REASONS = {
     200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
     405: "Method Not Allowed",
     409: "Conflict", 413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error",
+    503: "Service Unavailable",
 }
 
 
 class ChatServer:
     """The WSGI application."""
+
+    interactive_maps = False
 
     def __init__(self, config: Config, store: Optional[Store] = None):
         prefix = "/" + config.prefix.strip("/") if config.prefix.strip("/") else ""
@@ -338,7 +341,17 @@ class ChatServer:
         in_reply_to = body.get("in_reply_to")
         if in_reply_to is not None and (not isinstance(in_reply_to, str) or not _MESSAGE_ID.fullmatch(in_reply_to)):
             raise HttpError(400, "in_reply_to must be a message id", "bad_in_reply_to")
-        if "image" in body:
+        content_id = None
+        if "content" in body:
+            content = body["content"]
+            if (not self.interactive_maps or "image" in body or "text" in body
+                    or not isinstance(content, dict) or content.get("type") != "mapbox"
+                    or not isinstance(content.get("id"), str)
+                    or not re.fullmatch(r"m_[a-f0-9]{32}", content["id"])):
+                raise HttpError(400, "Unsupported chat content.", "bad_content")
+            content_id = content["id"]
+            text, image = "Interactive Mapbox map", None
+        elif "image" in body:
             if body.get("text", "") != "":
                 raise HttpError(400, "a reply is text or one image, not both", "text_and_image")
             text, image = "", _image(body["image"])
@@ -350,7 +363,7 @@ class ChatServer:
                 raise HttpError(413, f"a reply may be at most {MAX_REPLY_CHARS} characters", "text_too_long")
         if not self.store.chat_exists(chat):
             raise HttpError(404, "the chat server has no such chat", "unknown_chat")
-        message_id = self.store.add_reply(reply_id, chat, text, image,
+        message_id = self.store.add_reply(reply_id, chat, text, image, content_id=content_id,
                                           in_reply_to=int(in_reply_to) if in_reply_to is not None else None)
         if message_id is None:
             raise HttpError(409, "this chat has ended", "chat_ended")
@@ -553,6 +566,8 @@ def _item(row: Row) -> dict:
     if row.image_type:
         # The page loads the image from api/visitor/images/<id>.
         item["image"] = {"alt": row.alt}
+    if row.content_id:
+        item["content"] = {"type": "mapbox", "id": row.content_id}
     return item
 
 

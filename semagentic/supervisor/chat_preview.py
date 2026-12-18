@@ -9,17 +9,13 @@ import secrets
 from http import HTTPStatus
 from typing import IO
 
-from chat_serv.app import IMAGE_TYPES, MAX_BODY_BYTES, MAX_REPLY_BODY_BYTES, STATIC_DIR, _cookie_value
+from chat_serv.app import IMAGE_TYPES, MAX_BODY_BYTES, MAX_REPLY_BODY_BYTES, _cookie_value
+from chat_serv.assets import FILES, asset
 
 from ..relay.channel_http import ChatSocket
 from .httprequest import HttpRequest, http_response
 
 
-# Only installed files can supply active content on the editor origin.
-_FILES = {
-    "/": ("chat.html", "text/html; charset=utf-8"),
-    "/semagentic-chat.js": ("semagentic-chat.js", "text/javascript; charset=utf-8"),
-}
 _HEADERS = (
     ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"),
     ("X-Content-Type-Options", "nosniff"),
@@ -52,9 +48,9 @@ class ChatPreview:
         if not hmac.compare_digest(access.encode(), self.access.encode()):
             return http_response("403 Forbidden", "Open chat from the Semagentic editor to continue.")
         route = request.path[len(self.prefix):]
-        if request.method == "GET" and route in _FILES:
-            name, mime = _FILES[route]
-            return http_response("200 OK", (STATIC_DIR / name).read_bytes(), mime, headers=_HEADERS)
+        if request.method == "GET" and route in FILES:
+            body, mime, headers = asset(route)
+            return http_response("200 OK", body, mime, headers=headers)
         if not route.startswith("/api/visitor/") or request.method not in ("GET", "POST"):
             return http_response("404 Not Found", "Unknown chat request.")
 
@@ -91,7 +87,7 @@ class ChatPreview:
 
     def _answer(self, response: http.client.HTTPResponse) -> bytes:
         # The container controls neither scripts nor arbitrary HTTP headers
-        # on the editor's origin. Only visitor data and scoped cookies cross.
+        # on the preview origin. Only visitor data and scoped cookies cross.
         mime = response.headers.get_content_type()
         if mime not in ("application/json", *IMAGE_TYPES):
             return http_response("502 Bad Gateway", "Unexpected chat response.")

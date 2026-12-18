@@ -4,11 +4,12 @@ from pathlib import Path
 
 import pytest
 
+from semagentic.web.dashboard import asset_for
+
 
 @pytest.fixture
 def editor():
     playwright = pytest.importorskip("playwright.sync_api", reason="optional browser verification")
-    web = Path(__file__).resolve().parents[1] / "semagentic/web"
     with playwright.sync_playwright() as p:
         if not Path(p.chromium.executable_path).is_file():
             pytest.skip("optional Chromium browser is not installed")
@@ -17,11 +18,10 @@ def editor():
 
             def serve_asset(route):
                 name = route.request.url.rsplit("/", 1)[-1] or "index.html"
+                body, mime = asset_for("/" + name)
                 if name == "app.js":
-                    app = (web / name).read_text(encoding="utf-8")
-                    route.fulfill(body=app.removesuffix("enterApp();\n"), content_type="text/javascript")
-                else:
-                    route.fulfill(path=web / name)
+                    body = body.removesuffix(b"enterApp();\n")
+                route.fulfill(body=body, content_type=mime)
 
             page.route("http://editor.test/**", serve_asset)
             page.goto("http://editor.test/")

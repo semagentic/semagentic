@@ -111,10 +111,16 @@ and status rows.
   actions distinct and allow buttons to wrap.
 - **Visitor chat and the demo page** ship independently of the editor.
   Match the editor's surfaces, message colors, spacing and font stacks
-  within the chat script's shadow root. Follow the device theme and use
+  within the chat script's shadow root. Default to the device theme and use
   system fonts when Inter or JetBrains Mono is unavailable. Preserve
   `data-color` overrides. The widget must work without requesting any
   assets from the editor or changing styles on the host website.
+  On the standalone page, place **Chat settings** with the copy and sign-out
+  actions. Use labelled selects in a native modal, with immediate preview,
+  **Reset settings** and **Done**. Keep map controls in the message, outside
+  the frame. Show the Mapbox connection notice before opening a map. Leave
+  route text readable when the viewer closes or fails. Wrap actions at narrow
+  widths and keep the input and **End this chat** reachable.
 
 ## Verify a change
 

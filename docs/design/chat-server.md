@@ -55,15 +55,19 @@ The parent closes the control pipe to shut down the server.
 
 **Editor preview.** The editor receives an unlogged launch path. The
 browser resolves it against the editor's origin, including any local port
-assigned by SSH or VS Code. The listener exchanges the launch secret for
-a project-scoped, HTTP-only cookie and redirects to a clean URL. The
+assigned by SSH or VS Code. For a loopback editor address the listener
+redirects the launch path to `chat-<project>.localhost` on that port.
+The visitor host serves only the matching preview and rejects editor
+assets and upgrades. Only there does the listener exchange the launch
+secret for a project-scoped, HTTP-only cookie and redirect to a clean URL. The
 visitor's chat cookie has its own lifetime. Shared sign-in links use the
 public HTTPS address. When memory is on, root starts the built-in server
 with `require_signin`. The server checks for a valid session before
 reading a chat, accepting a message, serving an image or ending a chat.
 
 With memory off, **Open chat** under **Local only** uses a sibling path
-ending in `-local/` with its own launch and chat cookies. The preview maps
+ending in `-local/` on a separate `chat-<project>-local.localhost` host
+with its own launch and chat cookies. The preview maps
 requests back to the project's visitor API and omits sign-in cookies in
 both directions.
 This keeps anonymous chat separate from local visitor sign-in sessions.
@@ -104,6 +108,49 @@ accepts local codes and the public socket accepts remote codes. Issuing a
 new link replaces the previous code for the account across both connections.
 Both use the same built-in account and memory. [Memory §3](memory.md#3-identity)
 covers session and account boundaries. Invites still govern admission.
+Root checks the built-in chat ID against the allowlist on each message.
+A signed-in account can have multiple chat IDs. A refused visitor can
+redeem an invite in that same chat and resend their message without a
+restart. Only the new message reaches the workflow.
+
+**Visitor client.** Both visitor listeners use the exact asset list and
+policies in `chat_serv/assets.py`. The standalone page loads the shared
+Markdown, message, keyboard and polling code in `semagentic-chat.js` with
+`data-core`. Its entry point is `visitor.js`. It exchanges sign-in codes,
+handles account changes across tabs and mounts content handlers according
+to the session response's `capabilities`. The browser stores only validated
+display preferences in a versioned local storage entry scoped by origin,
+project path and a digest of the account ID or the guest profile. Storage
+failure leaves in-memory preferences usable.
+
+**Interactive maps.** Built-in hosting with `rendering: html` advertises
+`interactive_maps: true` on the session endpoint. A map is one private
+relay reply carrying `content` with `type: "mapbox"` and an opaque
+`id` of the form `m_<32 lowercase hex digits>`. It follows the text and
+uses the same `in_reply_to` guard as images. The server stores the unique
+ID and fallback text. Listings return both. The browser never supplies
+a resource URI, tool name, node or job ID to the server.
+
+1. Root records up to four gateway-verified render results for the interactive
+   task in a turn. Its next open `output` publishes them. An unfinished
+   turn, an internal task result or a result without a reply publishes nothing.
+2. Opening a map requests `GET api/visitor/content/<id>` with the protocol
+   header and chat cookies. The server verifies identity, ownership and
+   absence of a later end marker before and after the read. The in-memory
+   queue holds at most four pending requests for up to 28 seconds, with
+   limits of 12 opens per chat and 60 per project per minute.
+3. On the private socket the relay polls `GET /relay/content` independently
+   of the durable cursor. It returns a result by `POST /relay/content`.
+   Request nonce, chat and content ID must all match. Neither path exists
+   on the public listener. Root checks current admission and the publication
+   in the active or suspended conversation, then checks again after fetching
+   the viewer through the [approved gateway grant](designs.md).
+4. Only the HTML document, render result and saved resources travel back
+   in the transient reply. The viewer runs in a nested opaque iframe.
+   The installed `map-host.html` accepts a private message port from its
+   parent on the visitor origin. Only this host has the Mapbox CSP.
+   The chat page keeps its self-only policy. Closing a map, ending the
+   chat or leaving the session removes the frame and cancels pending loads.
 
 The rest of this document describes external deployment and the common
 visitor and relay protocol. The HTTPS provider rules apply to external
@@ -927,8 +974,8 @@ In `relay/spec.py`:
   checks stand in the way: starting the server refuses a chat server channel with no
   address (`channel_problems`), root registers no proxy grant for a channel
   with no hosts (`_relay_proxies`), and the plugin's `start` refuses too.
-- Its `rendering` is always `static`, because the chat page shows no HTML. The
-  spec refuses `html` for this channel.
+- External hosting requires `rendering: static`. Switching from built-in
+  hosting resets the mode to static.
 - `ChannelSpec` gains `max_open_chats` ([The cap on open chats](#the-cap-on-open-chats)).
 
 In `secrets.py`, `CHAT_SERVER_TOKEN` joins `SECRET_NAMES`. The relay reads it from
@@ -1103,9 +1150,8 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
 
 ## What this does not do
 
-- **Interactive maps.** A map tool's static image is sent like any other
-  image. The interactive viewer is not: it is Mapbox's own code, which would
-  then run on the store's site, carrying the owner's Mapbox token.
+- **Interactive maps on store websites.** The external widget accepts static
+  images. Only the installed built-in visitor page hosts the Mapbox viewer.
 - **Approvals in the chat.** Approvals go to the owner, never to a visitor
   (§9.1).
 - **Stores on site builders.** Their owners cannot run server code. Someone

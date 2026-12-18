@@ -18,7 +18,11 @@ changed is refused for the rest of the session, and the user reviews it again.
 from __future__ import annotations
 
 import threading
+import time
+from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -27,13 +31,29 @@ from ..memory.grant import MemoryGrant
 from ..runtime.errors import EigenError, GatewaySessionError, ToolError
 from ..runtime.types import ToolResultContent
 from .client import McpClient, result_content
-from .apps import MAPBOX_APP_URI, app_context, app_document, app_metadata, snapshot
+from .apps import MAPBOX_APP_URI, MAPBOX_ENDPOINT, app_context, app_document, app_metadata, snapshot, visitor_data
 from .spec import McpServerSpec, normalize_tools, split_tool_name, tool_name, tools_hash
 
 MCP_RESULT_MAX_BYTES = 100 * 1024
 
 # Reads the value of the custom secret with this name, or "" when none is stored.
 SecretReader = Callable[[str], str]
+
+# A gateway serves one project. Recreating a sandbox must not reset its budget.
+_visitor_calls = deque()
+_visitor_lock = threading.Lock()
+
+
+def _charge_visitor(chat: str, name: str) -> None:
+    render = name in ("render_map_tool", "static_map_image_tool")
+    with _visitor_lock:
+        now = time.monotonic()
+        while _visitor_calls and _visitor_calls[0][0] <= now - 60:
+            _visitor_calls.popleft()
+        calls = [image for _, owner, image in _visitor_calls if owner == chat]
+        if len(_visitor_calls) >= 240 or len(calls) >= 40 or (render and sum(calls) >= 8):
+            raise ToolError("Visitor tool limit reached. Wait a minute before requesting another map")
+        _visitor_calls.append((now, chat, render))
 
 
 @dataclass(frozen=True)
@@ -119,11 +139,14 @@ class SessionGrant:
         # The one user's memory this session reads and writes, when root bound
         # it to that user. Only root's registration over the control pipe sets it.
         self.memory = memory
+        self.visitor = ""
+        self.visitor_viewer = False
         # The profile this session last saw in its prompt or through an update.
         self.profile_revision = ""
         # The compaction task pages through these ids even when its own edits change the sort order.
         self.memory_fact_ids: Optional[List[str]] = None
         self._clients: Dict[str, McpClient] = {}
+        self._map_credentials: Dict[str, str] = {}
         self._refused: Dict[str, str] = {}
         # One call at a time for the whole grant: a client matches a reply to
         # the request it last sent.
@@ -137,6 +160,8 @@ class SessionGrant:
         if not isinstance(data, dict):
             raise GatewaySessionError("register_session: 'tools' must be an object", code="mcp.tools.register_session_tools_must")
         grant = cls(allowed=_names(data.get("allowed")), disallowed=_names(data.get("disallowed")))
+        grant.visitor = data.get("visitor", "")
+        grant.visitor_viewer = data.get("visitor_viewer") is True
         servers = data.get("mcp_servers")
         servers = [] if servers is None else servers
         if not isinstance(servers, list):
@@ -214,38 +239,62 @@ class SessionGrant:
             for tool in self.tools.values()
         ]
 
+    @contextmanager
+    def _client(self, server: McpServerSpec, read_secret: SecretReader):
+        """Check Mapbox replies and errors against the key used by this MCP session."""
+        if server.url != MAPBOX_ENDPOINT or not (self.visitor or self.visitor_viewer):
+            yield self._verified_client(server, read_secret), lambda data: data
+            return
+        credential = read_secret(server.secret) if server.secret else ""
+        if self._map_credentials.get(server.name) != credential:
+            self._clients.pop(server.name, None)
+            self._map_credentials[server.name] = credential
+        clean = partial(visitor_data, credential=credential, public=read_secret("MAPBOX_PUBLIC_TOKEN"))
+        try:
+            yield self._verified_client(server, lambda name: credential), clean
+        except ToolError as error:
+            visitor_data({"error": str(error)}, credential)
+            raise
+
     def call(self, name: str, arguments: dict, read_secret: SecretReader) -> ToolResultContent:
         """Call the MCP tool ``name`` and return its text, and any images it returned."""
         tool = self.tools.get(name)
         if tool is None:
             raise ToolError(f"unknown tool: {name}")
-        with self._lock:
-            client = self._verified_client(tool.server, read_secret)
-            result = client.call_tool(tool.remote_name, arguments)
+        if self.visitor:
+            _charge_visitor(self.visitor, tool.remote_name)
+        with self._lock, self._client(tool.server, read_secret) as (client, clean):
+            result = clean(client.call_tool(tool.remote_name, arguments))
             content = result_content(tool.server.name, result, MCP_RESULT_MAX_BYTES)
             if (tool.metadata or {}).get("ui", {}).get("resourceUri") == MAPBOX_APP_URI:
                 try:
+                    if self.visitor and (tool.server.url != MAPBOX_ENDPOINT or tool.remote_name != "render_map_tool"):
+                        raise ToolError("Only the hosted Mapbox viewer is available to visitors")
+                    saved = clean(snapshot(client, result))
                     content.app = {
                         "tool": name, "hash": self._hashes[tool.server.name],
                         "context": app_context(tool.server.to_dict(), self._hashes[tool.server.name]),
-                        "uri": MAPBOX_APP_URI, **snapshot(client, result),
+                        "uri": MAPBOX_APP_URI, **saved,
                     }
                 except ToolError as error:
                     # The tool succeeded, but its interactive result did not.
-                    content.app = {"error": str(error)}
+                    content.app = clean({"error": str(error)})
             return content
 
     def read_app(self, name: str, fingerprint: str, read_secret: SecretReader) -> dict:
         """Read only the UI resource of a currently approved, granted tool."""
         tool = self.tools.get(name)
+        if self.visitor or (self.visitor_viewer and (
+            not tool or tool.server.url != MAPBOX_ENDPOINT or tool.remote_name != "render_map_tool"
+        )):
+            raise ToolError("Visitor maps require a hosted Mapbox viewer grant")
         if (
             tool is None or self._hashes.get(tool.server.name) != fingerprint
             or (tool.metadata or {}).get("ui", {}).get("resourceUri") != MAPBOX_APP_URI
         ):
             raise ToolError("this interactive map's tool is no longer approved; review it and regenerate the map")
-        with self._lock:
-            client = self._verified_client(tool.server, read_secret)
-            return app_document(client.read_resource(MAPBOX_APP_URI))
+        with self._lock, self._client(tool.server, read_secret) as (client, clean):
+            return app_document(clean(client.read_resource(MAPBOX_APP_URI)))
 
     def _verified_client(self, server: McpServerSpec, read_secret: SecretReader) -> McpClient:
         """A client for ``server``, once its live tools match the approved fingerprint."""

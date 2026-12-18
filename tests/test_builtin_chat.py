@@ -35,7 +35,7 @@ from semagentic.supervisor.httprequest import HttpRequest
 from semagentic.supervisor.transport import SupervisorListener
 from semagentic.supervisor.channel_store import (
     ensure_channel, read_channel_state, read_chats, record_chat, set_channel_service_url,
-    set_chat_hosting, write_channel_state,
+    set_channel_rendering, set_chat_hosting, write_channel_state,
 )
 from test_memory_flow import declare
 from test_root_conversations import FakeProcess
@@ -44,10 +44,14 @@ from test_session_lifetime import _Server, _close
 
 def test_external_and_builtin_keep_separate_queues_and_event_subscribers():
     assert ensure_channel("chat_server").builtin
+    assert set_channel_rendering("chat_server", "html").rendering == "html"
     record_chat("chat_server", "~local", "local")
     write_channel_state("chat_server", {"cursor": "15"})
     set_channel_service_url("chat_server", "https://shop.example/chat/api")
     assert not ensure_channel("chat_server").builtin
+    assert ensure_channel("chat_server").rendering == "static"
+    with pytest.raises(EigenError, match="static"):
+        set_channel_rendering("chat_server", "html")
     assert not read_chats("chat_server")
     assert not read_channel_state("chat_server")
     write_channel_state("chat_server", {"cursor": "7"})
@@ -55,7 +59,9 @@ def test_external_and_builtin_keep_separate_queues_and_event_subscribers():
     assert not local.provider_hosts
     assert read_channel_state("chat_server") == {"cursor": "15"}
     assert read_chats("chat_server")[0]["conversation"] == "~local"
+    set_channel_rendering("chat_server", "html")
     assert set_chat_hosting(False).provider_hosts == ("shop.example",)
+    assert ensure_channel("chat_server").rendering == "static"
     assert read_channel_state("chat_server") == {"cursor": "7"}
 
 
@@ -416,14 +422,8 @@ def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch
         chat.close()
 
 
-@pytest.mark.parametrize("desktop", [False, True] if hasattr(os, "O_PATH") and not builtin_chat._desktop_sockets() else [True])
-def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, monkeypatch, desktop, capsys):
-    monkeypatch.setattr(builtin_chat, "_desktop_sockets", lambda: desktop)
-    playwright = pytest.importorskip("playwright.sync_api")
-    declare()
-    other = resolve_user("ana", "", "external")
-    FakeProcess.instances = []
-
+@pytest.fixture
+def local_relay(monkeypatch):
     class LocalRelay(RelayProcess):
         def __init__(self, **kwargs):
             # Real child process and wire protocol, without opening the developer's keychain.
@@ -439,6 +439,16 @@ raise SystemExit(__main__.main())
     monkeypatch.setattr(server, "RelayProcess", LocalRelay)
     monkeypatch.setattr(server, "ConversationSupervisors",
                         lambda **kwargs: ConversationSupervisors(process_factory=FakeProcess, **kwargs))
+
+
+@pytest.mark.parametrize("desktop", [False, True] if hasattr(os, "O_PATH") and not builtin_chat._desktop_sockets() else [True])
+def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, monkeypatch, desktop, capsys, local_relay):
+    monkeypatch.setattr(builtin_chat, "_desktop_sockets", lambda: desktop)
+    playwright = pytest.importorskip("playwright.sync_api")
+    declare()
+    other = resolve_user("ana", "", "external")
+    FakeProcess.instances = []
+
     with playwright.sync_playwright() as api:
         if not Path(api.chromium.executable_path).exists():
             pytest.skip("Chromium is not installed")
@@ -546,3 +556,166 @@ raise SystemExit(__main__.main())
         finally:
             srv.stop()
         assert "[relay] chat_server: cannot reach built-in chat server" not in capsys.readouterr().err
+
+
+def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay):
+    from semagentic.graph.workflow_config import write_workflow
+    from semagentic.mcp.apps import MAPBOX_APP_URI, app_context
+    from semagentic.mcp.spec import normalize_tools, tools_hash
+    from semagentic.mcp.store import approve_server, write_server
+    from semagentic.root.project_file import load_project_file
+    from semagentic.supervisor.channel_store import create_invite, set_channel_admission
+    from semagentic.supervisor.workspace import graph_file
+    from test_mcp_apps import MAP_TOOL, REF
+    from test_supervisor_transport import FakeGateway
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    project = load_project_file(Path(__file__).parents[1] / "playbook/map_nav.yaml")
+    write_workflow(project.graph, graph_file())
+    settings = project.channels["chat_server"]
+    assert settings.builtin and settings.admission == "invited" and settings.rendering == "html"
+    set_channel_admission("chat_server", settings.admission)
+    set_channel_rendering("chat_server", settings.rendering)
+    code, _ = create_invite("chat_server")
+    spec, = project.mcp_servers
+    write_server(spec)
+    tools, _ = normalize_tools("mapbox", [MAP_TOOL])
+    approve_server(spec, tools)
+    fingerprint = tools_hash(tools)
+    tool = "mcp__mapbox__render_map_tool"
+    app = {"tool": tool, "hash": fingerprint, "uri": MAPBOX_APP_URI,
+           "context": app_context(spec.to_dict(), fingerprint), "result": {"marker": "route"},
+           "resources": {REF: {"contents": [{"uri": REF, "mimeType": "text/geo", "text": "route"}]}}}
+    viewer = """<!doctype html><body>Waiting<script>
+parent.postMessage({jsonrpc:'2.0',id:1,method:'ui/initialize',params:{protocolVersion:'2026-01-26'}}, '*');
+addEventListener('message',e=>{
+  if (e.data.id===1 && e.data.result) {
+    parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*');
+  }
+  if (e.data.method==='ui/notifications/tool-result') {
+    parent.postMessage({jsonrpc:'2.0',id:2,method:'resources/read',params:{uri:'mapbox://temp/route'}},'*');
+  }
+  if (e.data.id===2 && e.data.result.contents[0].text==='route') {
+    parent.postMessage({jsonrpc:'2.0',id:3,method:'tools/call',params:{}},'*');
+  }
+  if (e.data.id===3 && e.data.error) {
+    let isolated=false;
+    try { top.document.body; } catch { isolated=true; }
+    document.body.textContent = 'resource=ok tools=denied isolated=' + isolated + ' fullscreen=' + document.fullscreenEnabled;
+    const toggle = document.createElement('button');
+    toggle.textContent = 'Fullscreen';
+    toggle.onclick = () => parent.postMessage({jsonrpc:'2.0',id:4,method:'ui/request-display-mode',
+      params:{mode:toggle.textContent === 'Fullscreen' ? 'fullscreen' : 'inline'}},'*');
+    document.body.append(toggle);
+  }
+  if (e.data.id===4) {
+    document.querySelector('button').textContent = e.data.result.mode === 'fullscreen' ? 'Exit' : 'Fullscreen';
+  }
+});
+</script>"""
+    reads = []
+
+    def read(self, source, name, approval, rid, *, visitor, proxy):
+        reads.append((source, name, approval, visitor))
+        return {"html": viewer}
+
+    monkeypatch.setattr(FakeGateway, "read_mcp_app", read, raising=False)
+    FakeProcess.instances = []
+    with playwright.sync_playwright() as api:
+        if not Path(api.chromium.executable_path).exists():
+            pytest.skip("Chromium is not installed")
+        srv = _Server(monkeypatch)
+        try:
+            tab = srv.tab()
+
+            def command(method, params):
+                tab.send_json({"id": 1, "method": method, "params": params})
+                for _ in range(40):
+                    reply = tab.read_json()
+                    if reply["type"] in ("result", "error"):
+                        assert reply.get("ok"), reply
+                        return reply.get("result")
+                pytest.fail(method)
+
+            command("start_server", {})
+            url = command("open_chat", {"channel": "chat_server"})["url"]
+            origin = f"http://127.0.0.1:{srv.listener.port}"
+            with api.chromium.launch() as browser:
+                page = browser.new_page()
+                page.set_default_timeout(10000)
+                page.goto(origin + url)
+                assert urlsplit(page.url).hostname.endswith(".localhost")
+                assert page.evaluate("fetch('/').then(r => r.status)") == 404
+                page.get_by_role("button", name="Chat settings").click()
+                page.get_by_label("Appearance").select_option("dark")
+                page.get_by_label("Text size").select_option("large")
+                page.get_by_label("Enter key").select_option("newline")
+                page.get_by_role("button", name="Done").click()
+                page.reload()
+                message = page.get_by_role("textbox", name="Message")
+                page.get_by_role("button", name="Chat settings").click()
+                assert page.get_by_label("Appearance").input_value() == "dark"
+                assert page.get_by_label("Text size").input_value() == "large"
+                page.get_by_role("button", name="Done").click()
+                message.fill("hey")
+                page.get_by_label("Send message").click()
+                page.get_by_text("This chat requires an invitation.", exact=False).wait_for()
+                page.get_by_text("/invite CODE", exact=True).wait_for()
+                assert not FakeProcess.instances
+                message.fill("/invite " + code)
+                message.press("Enter")
+                assert message.input_value().endswith("\n")
+                page.get_by_label("Send message").click()
+                page.get_by_text("You're connected.", exact=False).wait_for()
+                message.fill("Directions from A to B")
+                page.get_by_label("Send message").click()
+                page.get_by_text("Working on your request.").wait_for()
+                child, = FakeProcess.instances
+
+                def publish(event):
+                    child.on_event({"type": "workflow_event", "event": {
+                        "type": "event", "event": {"node": "navigator", **event}}})
+
+                publish({"type": "tool_result", "name": tool, "id": "call", "app": app})
+                publish({"type": "output", "output": {"node": "navigator", "port": "output", "text": "12 miles"}})
+                button = page.get_by_role("button", name="Open interactive map")
+                button.wait_for()
+                assert reads == []
+                history = page.evaluate("""fetch('api/visitor/chat', {headers: {'Semagentic-Chat-Server': '0.1.0'}})
+                    .then(r => r.json())""")
+                assert "mapbox://" not in json.dumps(history)
+                key = history["items"][-1]["content"]["id"]
+                lookup = """key => fetch('api/visitor/content/' + key,
+                    {headers: {'Semagentic-Chat-Server': '0.1.0'}}).then(r => r.status)"""
+                other = browser.new_page()
+                other.goto(origin + url)
+                assert other.evaluate(lookup, key) == 404
+                other.close()
+                button.click()
+                view = page.frame_locator("iframe").frame_locator("iframe")
+                view.get_by_text("resource=ok tools=denied isolated=true fullscreen=true").wait_for()
+                view.get_by_role("button", name="Fullscreen").click()
+                view.get_by_role("button", name="Exit").click()
+                view.get_by_role("button", name="Fullscreen").wait_for()
+                assert reads == [(spec, tool, fingerprint, True)]
+                page.get_by_role("button", name="Expand").click()
+                page.get_by_role("button", name="Collapse").click()
+                page.get_by_role("button", name="Close interactive map").click()
+                assert not page.locator("iframe").count()
+                page.reload()
+                button.click()
+                view.get_by_text("resource=ok", exact=False).wait_for()
+                page.set_viewport_size({"width": 360, "height": 640})
+                assert page.locator("iframe").bounding_box()["width"] <= 344
+                page.get_by_role("button", name="Chat settings").click()
+                page.get_by_role("button", name="Reset settings").click()
+                assert page.get_by_label("Enter key").input_value() == "send"
+                page.get_by_role("button", name="Done").click()
+                page.get_by_role("button", name="End this chat").click()
+                page.locator("iframe").wait_for(state="detached")
+                assert page.evaluate(lookup, key) == 404
+                assert len(reads) == 2
+            command("stop_server", {})
+            _close(tab)
+        finally:
+            srv.stop()

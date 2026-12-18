@@ -1365,10 +1365,10 @@ the connection. Ollama loads the model on demand.
 
 ## Chat server
 
-Choose **Chat server** to give visitors a separate page for text and images.
-They don't need access to the editor. For [voice calls](#voice-calls),
-[tool approvals](#tool-permissions), or [interactive maps](#interactive-maps-from-mcp-servers),
-use the editor's **Chat** channel.
+Choose **Chat server** to give visitors a separate page for text, images
+and optional [interactive Mapbox maps](#interactive-maps-from-mcp-servers).
+They don't need access to the editor. [Voice calls](#voice-calls) use the
+editor's **Chat** channel. [Tool approvals](#tool-permissions) stay with the operator.
 
 - **[Built-in hosting](#built-in-hosting)** runs with Semagentic. Try the
   visitor page on your computer or share it temporarily with someone else.
@@ -1417,8 +1417,10 @@ personal sign-in link.
 | Let someone try it on another device | Click **…** and then **Start sharing**. Send the [shared link](#sharing-a-visitor-page). | Choose **Remote access** and create a private sign-in link for that visitor. |
 | Open it again from the sidebar | **Open chat** always opens a local anonymous chat, even while sharing. | **Open chat** uses the last available link for the selected connection. If there isn't one, it opens the options. |
 
-**Local only** uses the address and port you used to reach the editor,
-including a port forwarded through SSH or VS Code Remote. A `localhost`
+**Local only** opens a project-specific `chat-….localhost` address on the
+editor port, including a port forwarded through SSH or VS Code Remote.
+Open the editor through `127.0.0.1`, `localhost` or `[::1]` for local chat.
+The visitor page has its own cookies and browser storage. A `localhost`
 link opened on a phone points to the phone itself. Use **Remote access**
 to test from the phone.
 
@@ -1512,7 +1514,9 @@ that address later loses the code.
 
 An **invite** controls who may use the workflow. A **sign-in link**
 identifies whose memory to use. With **Invited users only** and memory
-enabled, a new visitor needs both.
+enabled, a new visitor needs both. The invite admits the current browser
+chat. A different browser can need another invite for the same account.
+**End this chat** keeps admission in the same browser chat.
 
 1. Open **Workflow > Channels > Chat server** and set **Who can use
    this bot** to **Invited users only**.
@@ -1542,8 +1546,16 @@ this browser.
 
 ![Full visitor page with green circles around the account ID alex at the upper left, Sign out and the clipboard icon at the upper right, and End this chat below the message box.](images/chat_visitor.jpg)
 
-Press **Enter** or click the up-arrow button to send a message.
-Press **Shift+Enter** to start a new line.
+By default, **Enter** sends a message and **Shift+Enter** starts a new line.
+Use the sliders icon for **Chat settings**. Choose appearance, text size,
+spacing and whether **Enter** sends or starts a new line. The up-arrow
+button always sends. On interactive channels you can choose map size and
+whether new maps open automatically in the visible tab. Reopening a chat
+leaves saved maps closed. **Reset settings** restores the defaults.
+
+Preferences stay in this browser for this address, project and account or
+guest profile. A different sharing address or local port has its own settings.
+Changing them leaves the workflow and other visitors' settings alone.
 
 **End this chat** clears the conversation. The next message starts a
 new one. The visitor stays signed in and keeps their saved memory.
@@ -1572,6 +1584,7 @@ memory leaves chat history intact.
 | The sidebar opens a local chat while sharing | With memory off, this is the shortcut's usual behavior. Click **…** and use **Open chat** beside the shared address. |
 | The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **…** for the current address. If sharing stopped, create and send a fresh remote link. |
 | The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
+| The page says “sender is not allowed” or asks for an invitation | Have the host [create an invite](#inviting-visitors). Send `/invite CODE` with that code in the same visitor tab. After “You're connected,” resend the original message. The server can keep running. |
 | The sign-in link is invalid or expired | Check the account and connection. Create a new link for the same ID if the old one expired, was replaced or was revoked. |
 | The agent doesn't recall a detail | Check the account ID in the page header and look for a saved fact or profile under [System > Visitors](#managing-visitors). This row appears only after the project has stored visitor memory. |
 
@@ -1622,8 +1635,7 @@ address.
   site with `?chat_invite=CODE` added to its address.
 - Replies are sent as text and images. The bubble shows simple Markdown
   formatting, and each image under the text. A map tool's image is sent like
-  any other; interactive maps are not shown, so the channel's rendering is
-  always static.
+  any other. The external website bubble always uses static rendering.
 - An image is PNG, JPEG, WebP or GIF, up to 10 MiB. The website's web server
   must let requests of about 14 MiB through to the chat server; the chat
   server's README says how.
@@ -2853,11 +2865,38 @@ A mapping MCP server such as Mapbox can return an interactive map as a tool
 result. Add the server under **Workflow > MCP servers**, review and approve
 its tools, and grant the task its map-rendering tool. See [Adding a server](#adding-a-server).
 
-In browser conversations and retained task tests, compatible results show
+In visitor chats with interactive rendering, editor conversations and retained task tests, compatible results show
 **Open interactive map**. For example, Mapbox returns maps through
 `render_map_tool`. Select **Open interactive map** to pan and zoom in the
 read-only viewer, and **Close interactive map** when you're done. Use static
 image attachments to share maps on external channels.
+
+**Try the [map navigator playbook](../../playbook/map_nav.yaml)**
+
+Import the playbook, configure its model and store the hosted Mapbox MCP
+credential as `MAPBOX_API_KEY` under **Manage secrets > Custom**. Review
+and approve the Mapbox tools, including the viewer metadata. For visitor
+use, configure a separate public `pk.` token as the custom secret
+`MAPBOX_PUBLIC_TOKEN`. Semagentic substitutes this token for public tokens
+in the hosted viewer. If the viewer echoes the server credential, the
+gateway refuses delivery unless it can safely substitute a distinct public
+token. A private or temporary token cannot serve as the public token.
+
+1. Check **Workflow > Channels > Chat server**. The playbook selects
+   **Built-in**, **Interactive** and **Invited users only**.
+2. **Create invite**, **Start server**, then **Open chat**. Send the
+   displayed `/invite CODE` command once, even for a local test.
+3. Ask for driving directions between two places. Respond to any approval
+   prompts in the editor. Open the map to explore the route. **Expand**
+   gives the map more room. If a map has expired or fails to load, ask
+   for a new route or a static image.
+
+The built-in page can display the approved `render_map_tool` from the
+[hosted Mapbox MCP server](https://docs.mapbox.com/location-ai/mcp-servers/mcp-server/).
+Visitors can inspect and reuse a browser token. Use a dedicated token
+with minimal public scopes and monitor usage. The viewer sends no page
+referrer, so [URL-restricted tokens](https://docs.mapbox.com/accounts/guides/tokens/)
+may return 403. Invites and server limits cannot cap direct browser usage.
 
 ![Browser conversation with an interactive Mapbox driving route from the San Francisco Ferry Building to the Palace of Fine Arts](images/map_navigator_chat.jpg)
 
@@ -2877,8 +2916,10 @@ These browser requests bypass the agent's egress proxy.
 
 ### Static images
 
-**Rendering mode** under each external channel chooses **Static images**
-(default) or **HTML**. The **Chat** channel uses HTML and has no setting.
+**Rendering mode** defaults to **Static** on new Chat server configurations.
+Stop the server to select **Interactive** for built-in hosting. Switching
+to external hosting restores **Static**. The editor's **Chat** channel
+uses interactive rendering and has no setting.
 The choice is added to task instructions when a runtime starts; restart
 existing chats/tests to apply a change.
 

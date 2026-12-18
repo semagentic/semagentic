@@ -46,7 +46,7 @@ function host() {
     clearTimeout: (id) => timers.delete(id),
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../semagentic/web/messages.js"), "utf8"), context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../semagentic/web/mcp-apps.js"), "utf8"), context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../chat_serv/static/mcp-apps.js"), "utf8"), context);
   return {
     ...context.mcpApps, listeners, timers,
     message(frame, method, params = {}, id = 1, source = frame.contentWindow, origin = "null") {

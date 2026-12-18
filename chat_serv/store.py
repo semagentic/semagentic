@@ -88,6 +88,7 @@ class Row:
     # message read for the relay. Empty for a visitor who was not logged in.
     account: str = ""
     email: str = ""
+    content_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -119,8 +120,13 @@ class Store:
         with self._write_lock:
             self._db().executescript(SCHEMA)
         with self._write() as db:
-            if not any(column[1] == "ended" for column in db.execute("PRAGMA table_info(messages)")):
+            columns = {column[1] for column in db.execute("PRAGMA table_info(messages)")}
+            if "ended" not in columns:
                 db.execute("ALTER TABLE messages ADD COLUMN ended INTEGER NOT NULL DEFAULT 0")
+            if "content_id" not in columns:
+                db.execute("ALTER TABLE messages ADD COLUMN content_id TEXT")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_by_content ON messages(content_id) "
+                       "WHERE content_id IS NOT NULL")
             visitor_columns = {column[1] for column in db.execute("PRAGMA table_info(visitors)")}
             for column in ("account", "email"):
                 if column not in visitor_columns:
@@ -216,7 +222,7 @@ class Store:
 
     def add_reply(self, reply_id: str, chat: str, text: str,
                   image: Optional[Tuple[str, bytes, str]] = None, *,
-                  in_reply_to: Optional[int] = None) -> Optional[int]:
+                  in_reply_to: Optional[int] = None, content_id: Optional[str] = None) -> Optional[int]:
         """Write a reply, find it by ``reply_id``, or return ``None`` for an ended chat.
 
         ``image`` is ``(type, bytes, what it shows)``, for a reply that is an image.
@@ -238,10 +244,17 @@ class Store:
             ).fetchone():
                 return None
             cursor = db.execute(
-                "INSERT INTO messages (chat, direction, text, reply_id, created_at, image_type, image, alt) "
-                "VALUES (?, 'out', ?, ?, ?, ?, ?, ?)",
-                (chat, text, reply_id, _now(), image_type, data, alt))
+                "INSERT INTO messages (chat, direction, text, reply_id, created_at, image_type, image, alt, content_id) "
+                "VALUES (?, 'out', ?, ?, ?, ?, ?, ?, ?)",
+                (chat, text, reply_id, _now(), image_type, data, alt, content_id))
             return int(cursor.lastrowid)
+
+    def owns_content(self, chat: str, content_id: str) -> bool:
+        """End markers invalidate prior publications even when the browser keeps its cookie."""
+        return self._db().execute(
+            "SELECT 1 FROM messages m WHERE content_id=? AND chat=? AND direction='out' "
+            "AND NOT EXISTS (SELECT 1 FROM messages WHERE chat=m.chat AND ended AND id>m.id)",
+            (content_id, chat)).fetchone() is not None
 
     def image(self, chat: str, message_id: int) -> Optional[Tuple[str, bytes]]:
         """The type and bytes of an image reply in ``chat``, or ``None`` if the chat has no such image."""
@@ -306,8 +319,9 @@ class Store:
 
     def _rows(self, where: str, params: tuple) -> List[Row]:
         # Never the image's bytes: a listing names an image, and the page loads it apart.
-        query = "SELECT id, chat, direction, name, text, created_at, image_type, alt, ended FROM messages " + where
-        return [Row(*row[:-1], ended=bool(row[-1])) for row in self._db().execute(query, params)]
+        query = ("SELECT id, chat, direction, name, text, created_at, image_type, alt, ended, content_id "
+                 "FROM messages " + where)
+        return [Row(*row[:8], ended=bool(row[8]), content_id=row[9] or "") for row in self._db().execute(query, params)]
 
     def _db(self) -> sqlite3.Connection:
         db = getattr(self._local, "db", None)

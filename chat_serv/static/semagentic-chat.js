@@ -188,6 +188,14 @@
 
   /* -- the bubble --------------------------------------------------------- */
 
+  const DARK_THEME = `
+        --surface-0: #121211; --surface-1: #1a1a19; --surface-2: #222221;
+        --border: rgba(255,255,255,.10); --border-strong: rgba(255,255,255,.20);
+        --text-primary: #e8e8e4; --text-secondary: #bdbdb7; --text-danger: #f09595;
+        --text-accent: #85b7eb; --bg-accent: #0c447c; --accent: #378add;
+        --text-muted: #92928c; --text-success: #97c459; --text-warning: #ef9f27; --bg-danger: #791f1f;
+        --accent-hover: #5ea0e4; --ghost-hover: rgba(255,255,255,.065);
+`;
   const STYLE = `
     :host {
       all: initial;
@@ -202,15 +210,9 @@
       --accent-hover: #1b5fa8; --ghost-hover: rgba(0,0,0,.05); --on-accent: #fff; --radius: 8px;
     }
     @media (prefers-color-scheme: dark) {
-      :host {
-        --surface-0: #121211; --surface-1: #1a1a19; --surface-2: #222221;
-        --border: rgba(255,255,255,.10); --border-strong: rgba(255,255,255,.20);
-        --text-primary: #e8e8e4; --text-secondary: #bdbdb7; --text-danger: #f09595;
-        --text-accent: #85b7eb; --bg-accent: #0c447c; --accent: #378add;
-        --text-muted: #92928c; --text-success: #97c459; --text-warning: #ef9f27; --bg-danger: #791f1f;
-        --accent-hover: #5ea0e4; --ghost-hover: rgba(255,255,255,.065);
-      }
+      :host(:not([data-theme="light"])) { ${DARK_THEME} }
     }
+    :host([data-theme="dark"]) { ${DARK_THEME} }
     *, *::before, *::after { box-sizing: border-box; }
     [hidden] { display: none !important; }
     .bubble { position: fixed; bottom: 20px; width: 56px; height: 56px; border-radius: 50%;
@@ -280,59 +282,6 @@
     }
   `;
 
-  // The standalone page follows the editor's conversation view without loading editor assets.
-  const PAGE_STYLE = `
-    :host { position: fixed; inset: 0; background: var(--surface-0); }
-    .panel { --inset: 18px; inset: 0; margin-inline: auto; width: min(1200px, 100% - 48px);
-      height: 100dvh; background: var(--surface-2); border-block: none; border-radius: 0;
-      box-shadow: none; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
-    header { flex: none; padding: 12px var(--inset); gap: 10px; border-bottom-width: .5px; }
-    header > svg { font-size: 17px; color: var(--text-muted); }
-    h2 { flex: 1; font-size: 19px; line-height: 25px; }
-    .copy { display: flex; align-items: center; background: none; border: 0; border-radius: 5px;
-      font-size: 17px; color: var(--text-muted); padding: 4px; cursor: pointer; }
-    header .copy:hover:not(:disabled) { background: var(--ghost-hover); color: var(--text-accent); }
-    :host([data-custom-color]) header svg { color: var(--on-accent); }
-    .log, form, footer, .status { margin-inline: var(--inset); }
-    .log { padding: 26px 12px 12px; gap: 10px; scrollbar-width: thin; }
-    .msg { flex: none; }
-    .msg-label { margin-bottom: 4px; color: var(--text-accent); font: 600 12px/1.3 var(--font-mono); }
-    .agent p, .agent ul, .agent ol, .agent pre { margin-bottom: 10px; }
-    .agent li { margin: 3px 0; }
-    .agent pre, .agent code { background: var(--surface-1); border: .5px solid var(--border); }
-    .agent pre { padding: 10px 12px; }
-    .agent code { font-size: 13.5px; border-radius: 4px; padding: 1px 5px; }
-    .agent pre code { border: 0; padding: 0; }
-    .agent a { color: var(--text-accent); }
-    .agent img { margin: 6px 0; border: 1px solid var(--border); border-radius: 6px; }
-    .status { overflow-wrap: anywhere; }
-    form, footer { flex: none; gap: 6px; align-items: flex-end; border-top: .5px solid var(--border); }
-    textarea { min-height: 40px; max-height: min(30dvh, 200px); overflow-y: auto; border-width: .5px; }
-    textarea:focus { outline: none; border-color: var(--text-accent); }
-    .send { display: flex; align-items: center; justify-content: center; flex: none;
-      width: 32px; height: 32px; padding: 0; margin-bottom: 4px; border-radius: 50%; font-size: 17px; }
-    :host(:not([data-custom-color])) .send:hover:not(:disabled) { background: var(--accent-hover); }
-    footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding: 7px 12px; }
-    .chat-state { display: flex; align-items: center; gap: 7px; color: var(--text-muted);
-      font: 13px var(--font-mono); }
-    .chat-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--text-success); }
-    .chat-state.busy::before { background: var(--text-warning); }
-    footer .end { display: flex; align-items: center; gap: 5px; padding: 5px 10px; font: 14px var(--font-sans);
-      color: var(--text-danger); background: var(--bg-danger); border: .5px solid transparent; }
-    footer .end svg { font-size: 16px; }
-    footer .end:hover:not(:disabled) { border-color: var(--text-danger); }
-    @media (max-width: 540px) {
-      .panel { width: calc(100% - 16px); }
-    }
-    @media (max-width: 540px), (max-height: 440px) {
-      .panel { --inset: 8px; padding-bottom: env(safe-area-inset-bottom); }
-      header { padding: 10px 14px; }
-      .log { padding: 16px 6px 10px; }
-      form, footer { padding-inline: 6px; }
-      textarea { font-size: 16px; }
-    }
-  `;
-
   function start() {
     const script = document.currentScript;
     if (!script) return;
@@ -353,7 +302,6 @@
       color: script.dataset.color && CSS.supports("color", script.dataset.color) ? script.dataset.color : "",
       side: script.dataset.side === "left" ? "left" : "right",
       identity: script.dataset.identity || "",
-      standalone: script.dataset.standalone !== undefined,
     };
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => mount(options));
     else mount(options);
@@ -368,6 +316,7 @@
 
   // Tabler outline paths from semagentic/web/icons.js (MIT, see NOTICE.md).
   const icons = {
+    settings: "M4 6h16 M4 12h16 M4 18h16 M8 4v4 M16 10v4 M10 16v4",
     chat: "M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 " +
       "11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1",
     send: "M12 5v14 M18 11l-6 -6l-6 6",
@@ -389,7 +338,21 @@
     return svg;
   }
 
+  class ProtocolError extends Error {
+    static fromReply(reply, status) {
+      const error = new ProtocolError(reply.error || "HTTP " + status);
+      error.status = status;
+      error.code = reply.code;
+      return error;
+    }
+  }
+
+  function errorText(error) {
+    return error instanceof ProtocolError ? error.message : "Cannot reach the chat server. Please try again.";
+  }
+
   function mount(options) {
+    const page = options.page;
     const host = element("div", { "data-semagentic-chat": "" });
     if (options.color) {
       host.style.setProperty("--accent", options.color);
@@ -398,10 +361,10 @@
     document.body.appendChild(host);
     const root = host.attachShadow({ mode: "open" });
     const sheet = new CSSStyleSheet();
-    sheet.replaceSync(options.standalone ? STYLE + PAGE_STYLE : STYLE);
+    sheet.replaceSync(page ? page.style(STYLE) : STYLE);
     root.adoptedStyleSheets = [sheet];
 
-    if (options.standalone) host.setAttribute("data-standalone", "");
+    if (page) host.setAttribute("data-standalone", "");
     const bubble = element("button", {
       class: "bubble " + options.side, type: "button", "aria-label": "Open chat",
       "aria-expanded": "false", "aria-controls": "semagentic-chat-panel",
@@ -411,7 +374,7 @@
     bubble.appendChild(dot);
 
     const panel = element("section", {
-      class: options.standalone ? "panel" : "panel " + options.side, id: "semagentic-chat-panel", role: "dialog",
+      class: page ? "panel" : "panel " + options.side, id: "semagentic-chat-panel", role: "dialog",
       "aria-label": options.title, hidden: "",
     });
     const header = element("header");
@@ -420,15 +383,15 @@
     const actions = element("div", { class: "actions" });
     const end = element("button", { class: "end", type: "button", disabled: "" });
     const close = element("button", { class: "close", type: "button", "aria-label": "Hide chat" }, "×");
-    header.append(options.standalone ? icon("chat") : resize, element("h2", {}, options.title), actions);
+    header.append(page ? icon("chat") : resize, element("h2", {}, options.title), actions);
     const log = element("div", { class: "log", role: "log", "aria-live": "polite" });
     const greeting = options.greeting ? element("p", { class: "greeting" }, options.greeting) : null;
     if (greeting) log.appendChild(greeting);
     const status = element("p", { class: "status", role: "status", hidden: "" });
     const form = element("form");
     const input = element("textarea", {
-      rows: options.standalone ? "1" : "2", maxlength: String(MAX_MESSAGE_CHARS),
-      placeholder: options.standalone ? "Type a message…" : "Type a message", "aria-label": "Message",
+      rows: page ? "1" : "2", maxlength: String(MAX_MESSAGE_CHARS),
+      placeholder: page ? "Type a message…" : "Type a message", "aria-label": "Message",
     });
     const send = element("button", { class: "send", type: "submit" });
     form.append(input, send);
@@ -436,7 +399,7 @@
     const chatState = element("span", { class: "chat-state busy", role: "status" }, "connecting");
     const copy = element("button", { class: "copy", type: "button", hidden: "" });
     let copyTimer;
-    if (options.standalone) {
+    if (page) {
       copyIcon("copy", "Copy text to clipboard");
       actions.append(copy);
       send.setAttribute("aria-label", "Send message");
@@ -492,7 +455,7 @@
     }
 
     function resizeInput() {
-      if (!options.standalone) return;
+      if (!page) return;
       input.style.height = "auto";
       input.style.height = input.scrollHeight + input.offsetHeight - input.clientHeight + "px";
     }
@@ -506,6 +469,7 @@
     async function copyConversation() {
       const lines = Array.from(log.querySelectorAll(".msg"), (message) => {
         if (message.classList.contains("visitor")) return "You\n" + message.innerText;
+        if (message.classList.contains("map")) return "Assistant\n[Interactive map]";
         const image = message.querySelector("img");
         return image ? "Assistant\n" + (image.alt || "[Image]") : message.innerText;
       });
@@ -522,13 +486,19 @@
     // Polling stops: every request would be refused until the page is reloaded.
     function askToReload() {
       state.refused = true;
+      if (page) {
+        stopPoll();
+        clearChat();
+        input.value = "";
+        input.disabled = send.disabled = true;
+      }
       say("Please reload the page to keep chatting.");
     }
 
     function updateButtons() {
-      send.disabled = state.busy;
+      send.disabled = state.busy || state.refused;
       end.disabled = state.busy || !state.active;
-      if (options.standalone) {
+      if (page) {
         const label = state.busy ? "working" : !state.loaded ? "connecting" : state.active ? "waiting" : "new";
         if (chatState.textContent !== label) chatState.textContent = label;
         chatState.classList.toggle("busy", state.busy || !state.loaded);
@@ -536,6 +506,7 @@
     }
 
     function clearChat() {
+      if (page) page.clear();
       log.replaceChildren(...(greeting ? [greeting] : []));
       dot.hidden = true;
       copy.hidden = true;
@@ -552,8 +523,11 @@
         credentials: "same-origin", cache: "no-store", signal,
       });
       const answer = await response.json().catch(() => ({}));
-      if (!response.ok) throw Object.assign(new Error(answer.error || "HTTP " + response.status),
-        { status: response.status, code: answer.code });
+      if (!response.ok) {
+        const error = ProtocolError.fromReply(answer, response.status);
+        if (page && state.open && (response.status === 403 || REFUSED_NOTE.has(error.code))) askToReload();
+        throw error;
+      }
       return answer;
     }
 
@@ -564,7 +538,7 @@
       state.active = true;
       const fromAgent = item.from === "agent";
       const message = element("div", { class: "msg " + (fromAgent ? "agent" : "visitor") });
-      if (options.standalone && fromAgent) message.appendChild(element("div", { class: "msg-label" }, "Assistant"));
+      if (page && fromAgent) message.appendChild(element("div", { class: "msg-label" }, "Assistant"));
       const image = fromAgent && item.image ? imagePath(options.api, item.id) : null;
       if (image) {
         const alt = String(item.image.alt || "");
@@ -574,6 +548,7 @@
       } else if (fromAgent) message.append(...renderMarkdown(document, item.text));
       else message.textContent = String(item.text || "");
       log.appendChild(message);
+      if (page && fromAgent) page.render(message, item.content, state.loaded);
       copy.hidden = false;
       log.scrollTop = log.scrollHeight;
       if (fromAgent && state.loaded && !state.open) dot.hidden = false;
@@ -674,10 +649,10 @@
     close.addEventListener("click", () => { setOpen(false); bubble.focus(); });
     end.addEventListener("click", endChat);
     panel.addEventListener("keydown", (event) => {
-      if (!options.standalone && event.key === "Escape") { setOpen(false); bubble.focus(); }
+      if (!page && event.key === "Escape") { setOpen(false); bubble.focus(); }
     });
     input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); }
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && (!page || page.sendOnEnter())) { event.preventDefault(); form.requestSubmit(); }
     });
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -689,40 +664,16 @@
         resizeInput();
       }
     });
-    document.addEventListener("visibilitychange", () => poll());
+    document.addEventListener("visibilitychange", () => { if (state.loaded || state.open) poll(); });
 
-    if (options.standalone) {
-      // Opening a shared link on the current chat page changes only the fragment.
-      window.addEventListener("hashchange", () => {
-        if (new URLSearchParams(location.hash.slice(1)).get("signin")) location.reload();
-      });
-      const link = new URL(location.href);
-      const signin = new URLSearchParams(link.hash.slice(1)).get("signin");
-      if (signin) history.replaceState(null, "", link.pathname + link.search);
-      const session = signin ? request("POST", "/visitor/session", { code: signin })
-                             : request("GET", "/visitor/session");
-      session.then(({ account }) => {
-        if (account) {
-          header.querySelector("h2").textContent = account;
-          const logout = element("button", { type: "button", class: "end" }, "Sign out");
-          logout.onclick = async () => {
-            try {
-              await request("POST", "/visitor/session", { code: "" });
-              location.reload();
-            } catch (error) { say(error.message); }
-          };
-          actions.prepend(logout);
-        }
-        begin();
-      }).catch((error) => {
+    if (page) {
+      page.start({ host, root, actions, header, request, say, resizeInput }).then(begin).catch((error) => {
         state.refused = true;
         panel.hidden = false;
         input.disabled = send.disabled = true;
-        say(error.message);
+        say(errorText(error));
       });
-      return;
-    }
-    begin();
+    } else begin();
 
     function begin() {
       const url = new URL(location.href);
@@ -736,10 +687,12 @@
           return;
         }
       }
-      if (options.standalone) setOpen(true);
+      if (page) setOpen(true);
       else poll();
     }
   }
 
-  start();
+  if (document.currentScript?.dataset.core !== undefined) {
+    window.chatClient = { mount, element, icon, errorText };
+  } else start();
 })();

@@ -527,11 +527,12 @@ def test_an_address_the_relay_cannot_use_is_refused(url, code):
     assert raised.value.code == code
 
 
-def test_only_the_web_chat_takes_an_address_and_it_shows_no_interactive_visuals():
+def test_only_the_web_chat_takes_an_address_and_only_builtin_chat_can_show_maps():
     with pytest.raises(EigenError):
         ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN", "service_url": ADDRESS})
     with pytest.raises(EigenError):
         _spec(rendering="html")
+    assert _spec(rendering="html", builtin=True).rendering == "html"
 
 
 @pytest.mark.parametrize("value", [-1, 1001, 0.0, 2.5, "10", True, False, None])

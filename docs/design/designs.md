@@ -125,7 +125,9 @@ characters a URL carries unescaped.
 
 **Local chat uses the editor port.** The browser resolves the built-in
 chat launch path against its current origin so a single SSH forward works
-even if the client port changes. The listener serves `/chat/` requests on
+even if the client port changes. A redirect to a project-specific
+`*.localhost` hostname gives the visitor page its own origin. The
+listener rejects editor assets and upgrades there and serves `/chat/` requests on
 bounded worker threads so a visitor's long poll cannot hold up the editor.
 [Chat preview](chat-server.md#built-in-hosting) serves the packaged page
 and script, and forwards visitor data to a dedicated socket. Public sharing
@@ -310,9 +312,8 @@ the chat server channel below.
 
 **How a conversation shows visuals is a channel setting, and it reaches the model
 through the system prompt.** Some tools return the same map or chart two ways:
-an interactive HTML view, or a static image. A chat service shows images and not
-HTML, so the choice belongs to where the user reads the conversation, not to the
-workflow's author. `ChannelSpec.rendering` is `html` or `static`, and starts at
+an interactive HTML view, or a static image. `ChannelSpec.rendering` is
+`html` or `static`, and starts at
 `static`. The browser, a workflow whose input is `local`, is always `html` and
 has no setting. Its read-only MCP Apps host supports Mapbox; other visuals use
 static images. `rendering_for_input()` in `supervisor/channel_store.py` answers for
@@ -374,14 +375,32 @@ gateway grant. The gateway verifies the live tool fingerprint. This works
 after the producing node has ended. HTML responses are at most 1 MiB and are
 unlogged on both gateway and browser transports, because the HTML can contain
 a Mapbox public browser token. No app HTML is stored in workspaces or on disk.
-The browser caches up to eight app documents for five minutes, keyed by
+The editor caches up to eight app documents for five minutes, keyed by
 tool and server/approval context, and clears them when redrawing the conversation.
+
+The [built-in visitor page](chat-server.md#built-in-hosting) loads each
+published map afresh by opaque ID through the private relay. Only the
+hosted `https://mcp.mapbox.com/mcp` server's `render_map_tool` can supply
+that viewer. Root and the gateway both check this restriction. A visitor
+task's grant cannot fetch app documents. Root registers a separate
+short-lived viewer grant over the control pipe. The gateway checks viewer
+HTML and hosted results for literal server credentials and private Mapbox
+tokens. A configured `MAPBOX_PUBLIC_TOKEN` must be a distinct public token.
+Only the gateway reads the custom secrets. The editor and visitor host
+share the read-only bridge in `chat_serv/static/mcp-apps.js`.
+
+Root binds interactive visitor grants to the built-in chat ID. The
+gateway counts MCP calls across these grants in a sliding minute, with
+limits of 40 calls per chat, eight render or static image calls per chat,
+and 240 total per project. Replacing a sandbox preserves the counts.
+The gateway process owns this state. Browser tile requests bypass it.
 
 The app lives in an opaque-origin iframe with `sandbox="allow-scripts"`, no
 same-origin privilege, and a host-supplied CSP allowing only Mapbox's API and
 events origins, inline application code/styles and blob workers. It gets no
 editor token. The bridge accepts messages only from that iframe, supports
-MCP Apps initialization, tool-result delivery, bounded resizing, and reads
+MCP Apps initialization, tool-result delivery, bounded resizing, user-activated
+fullscreen requests and reads
 of the saved resource snapshot. Tool calls, navigation and other requests are
 refused. Closing a panel or leaving the conversation removes its frame and
 message listener. Browser tile/API traffic is outside the container's egress
@@ -990,9 +1009,9 @@ follow its text, each posted as a reply of its own with its own `reply_id`, so
 one request carries at most one image of root's ten-MiB limit. The plugin
 sends only the types in `IMAGE_EXTENSIONS`, checked again because the chat server
 serves the image under the type it is told, and cuts `alt` to 1,000
-characters. The page shows images and no interactive visuals, so
-`check_channel_rendering` holds the chat server channel's rendering at `static`, and the
-model is steered to a map tool's static image.
+characters. `check_channel_rendering` restricts external Chat server
+hosting to `static`. Built-in hosting can also deliver typed Mapbox
+references when the operator selects interactive rendering.
 
 **Max concurrent chats** sets `ChannelSpec.max_open_chats` to a whole number
 from 1 to 1,000. All relay channels share `DEFAULT_MAX_OPEN_CHATS` (100).

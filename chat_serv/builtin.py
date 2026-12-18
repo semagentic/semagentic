@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import socket
 import socketserver
 import sys
 import threading
 import time
-from pathlib import Path
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
-from .app import ChatServer, Config, HttpError, Identity, VERSION_HEADER, _body, _cookie_value, _json
+from .app import (
+    ChatServer, Config, HttpError, Identity, MAX_REPLY_BODY_BYTES, PROTOCOL_VERSION, VERSION_HEADER,
+    _body, _cookie_value, _json, protocol_major,
+)
+from .assets import FILES, asset
+from .content import ContentRequests
 from .store import Store, _hash
 
 LINK_SECONDS = 86400
@@ -80,6 +85,22 @@ class BuiltinServer(ChatServer):
     public = ""
     require_signin = False
 
+    def __init__(self, config, store, *, interactive_maps=False):
+        super().__init__(config, store)
+        self.interactive_maps = interactive_maps
+        self.content = ContentRequests()
+
+    def _session(self, account, headers):
+        return _json(200, {"account": account, "capabilities": {
+            "images": True, "interactive_maps": self.interactive_maps,
+        }}, headers)
+
+    def _content_owner(self, environ, key):
+        chat, _ = self._visitor_chat(environ, self._identity(environ))
+        if not chat or not self.store.owns_content(chat, key):
+            raise HttpError(404, "Map unavailable.", "not_found")
+        return chat
+
     def _session_cookie(self, token):
         return ("Set-Cookie", f"semagentic_session={token}; Path={self.prefix}/; "
                 f"Max-Age={SESSION_SECONDS if token else 0}; Secure; HttpOnly; SameSite=Strict")
@@ -109,12 +130,36 @@ class BuiltinServer(ChatServer):
         return super()._visitor_image(environ, message_id)
 
     def _route(self, environ):
+        path = environ["PATH_INFO"].removeprefix(self.prefix + "/api/")
+        method = environ["REQUEST_METHOD"]
+        content = self.interactive_maps and (path == "relay/content" or path.startswith("visitor/content/"))
+        if path == "visitor/session" or content:
+            if protocol_major(environ.get(VERSION_HEADER, "")) != protocol_major(PROTOCOL_VERSION):
+                raise HttpError(400, "Incompatible chat version.", "incompatible_version")
+        if content:
+            if path == "relay/content":
+                self._check_token(environ)
+                if method == "GET":
+                    return _json(200, self.content.take())
+                if method == "POST":
+                    self.content.complete(_body(environ, MAX_REPLY_BODY_BYTES))
+                    return _json(200, {})
+            key = path.removeprefix("visitor/content/")
+            if method != "GET" or not re.fullmatch(r"m_[0-9a-f]{32}", key):
+                raise HttpError(404, "Map unavailable.", "not_found")
+            self.store.delete_old_now_and_then()
+            owner = self._content_owner(environ, key)
+            result = self.content.load(owner, key)
+            # A chat can end, or its account be revoked, during a slow read.
+            if self._content_owner(environ, key) != owner:
+                raise HttpError(404, "Map unavailable.", "not_found")
+            return _json(200, result)
         if environ["PATH_INFO"] == self.prefix + "/api/visitor/session" and environ.get(VERSION_HEADER):
             old = _cookie_value(environ.get("HTTP_COOKIE", ""), "semagentic_session")
             if environ["REQUEST_METHOD"] == "GET":
                 account = self.store.account(old) if old else ""
                 self._check_signin(account)
-                return _json(200, {"account": account}, [self._session_cookie("")] if old and not account else [])
+                return self._session(account, [self._session_cookie("")] if old and not account else [])
             if environ["REQUEST_METHOD"] == "POST":
                 code = _body(environ, 512).get("code")
                 if not isinstance(code, str):
@@ -126,7 +171,7 @@ class BuiltinServer(ChatServer):
                 identity = Identity(self.store.account(token)) if token else Identity()
                 _, headers = self._visitor_chat(environ, identity)
                 headers.append(self._session_cookie(token))
-                return _json(200, {"account": identity.account}, headers)
+                return self._session(identity.account, headers)
         return super()._route(environ)
 
 
@@ -165,7 +210,6 @@ def preview_app(app: BuiltinServer):
 def public_app(app: BuiltinServer):
     """The temporary tunnel exposes only the visitor page and API."""
     prefix = app.prefix
-    page = Path(__file__).with_name("static").joinpath("chat.html").read_bytes()
 
     def visitor(env, respond):
         # WSGI may append Content-Length to the header list for this response.
@@ -183,10 +227,12 @@ def public_app(app: BuiltinServer):
         if env["REQUEST_METHOD"] == "POST" and origin != expected:
             respond("403 Forbidden", headers)
             return []
-        if env["REQUEST_METHOD"] == "GET" and path == prefix + "/":
-            respond("200 OK", headers + [("Content-Type", "text/html; charset=utf-8")])
-            return [page]
-        if path != prefix + "/semagentic-chat.js" and not path.startswith(prefix + "/api/visitor/"):
+        if env["REQUEST_METHOD"] == "GET" and path.startswith(prefix) and path[len(prefix):] in FILES:
+            body, mime, policy = asset(path[len(prefix):])
+            respond("200 OK", [("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
+                               ("Content-Type", mime), *policy])
+            return [body]
+        if not path.startswith(prefix + "/api/visitor/"):
             respond("404 Not Found", headers)
             return []
         # Only the public socket accepts remote sign-in codes.
@@ -218,7 +264,8 @@ def relay_app(app: ChatServer):
 def main():
     options = json.loads(sys.stdin.readline())
     store = BuiltinStore("/data/chats.sqlite3")
-    app = BuiltinServer(Config(database=store.path, prefix=options["prefix"]), store)
+    app = BuiltinServer(Config(database=store.path, prefix=options["prefix"]), store,
+                        interactive_maps=options.get("interactive_maps", False))
     app.require_signin = options["require_signin"]
     with (_Server("/links/relay.sock", _Handler) as relay,
           _Server("/links/visitor.sock", _Handler) as visitor,

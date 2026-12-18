@@ -294,7 +294,7 @@ class ChannelSpec:
         rendering = data.get("rendering") or RENDER_STATIC
         if rendering not in RENDERINGS:
             raise EigenError(f"channel {channel}: rendering must be one of {', '.join(RENDERINGS)}", code="relay.spec.channel_rendering_must")
-        check_channel_rendering(channel, rendering)
+        check_channel_rendering(channel, rendering, builtin=builtin)
         max_open_chats = stored_max_open_chats(data)
         app_secret_key = data.get("app_secret_key", "")
         memory = MemoryConfig.from_data(data.get("memory"), f"channel {channel}: memory")
@@ -409,10 +409,10 @@ def service_hosts(url: str) -> Tuple[str, ...]:
     return (urlsplit(url).hostname or "",) if url else ()
 
 
-def check_channel_rendering(channel: str, rendering: str) -> None:
-    """Refuse interactive visuals where the channel can show none. A chat server channel's page shows text and images."""
-    if channel == CHAT_SERVER and rendering != RENDER_STATIC:
-        raise EigenError("the chat server channel shows text and images, not interactive visuals, so its rendering is static",
+def check_channel_rendering(channel: str, rendering: str, *, builtin: bool) -> None:
+    """Only the installed visitor client can display interactive maps."""
+    if channel == CHAT_SERVER and not builtin and rendering != RENDER_STATIC:
+        raise EigenError("external chat server hosting requires static rendering",
                          code="relay.spec.chat_server_rendering")
 
 

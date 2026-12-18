@@ -376,7 +376,7 @@ def test_real_browser_iframe_handshake_and_isolation():
                 content_type="text/html", body="<!doctype html><body></body>",
             ))
             page.goto(editor_url)
-            page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "semagentic/web/mcp-apps.js"))
+            page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "chat_serv/static/mcp-apps.js"))
             page.evaluate("""html => {
               document.body.append(mcpApps.panel({
                 tool:'map',context:'server',uri:'ui://mapbox/map-app/index.html',
