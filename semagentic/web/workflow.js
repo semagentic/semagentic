@@ -4164,10 +4164,12 @@ function chatOptionsHtml(settings) {
     ? chatLinkHtml(sharing.public_url) + stopSharingHtml()
     : `<button type="button" class="btn" id="launchPublish"${disabled}>Start sharing</button>` +
       '<span class="panel-note">Temporary Cloudflare tunnel for public testing. Requires cloudflared.' + invite + '</span>';
-  const remote = `<div class="settings-row${sharing?.public_url ? "" : " chat-choice"}"><span class="settings-key">Remote access</span>` +
+  const remote = `<div class="settings-row${sharing?.public_url ? "" : " chat-choice"}" role="group" aria-labelledby="launchRemoteLabel">` +
+    '<span class="settings-key" id="launchRemoteLabel">Remote access</span>' +
     '<span class="settings-val chat-sharing">' + control + '</span></div>';
-  return '<div class="settings-row chat-choice"><span class="settings-key">Local only</span>' +
-    `<span class="settings-val chat-sharing"><button type="button" class="btn success" id="launchLocal"${disabled}>Local chat</button></span></div>` +
+  return '<div class="settings-row chat-choice" role="group" aria-labelledby="launchLocalLabel">' +
+    '<span class="settings-key" id="launchLocalLabel">Local only</span>' +
+    `<span class="settings-val chat-sharing"><button type="button" class="btn success" id="launchLocal"${disabled}>Open chat</button></span></div>` +
     remote;
 }
 

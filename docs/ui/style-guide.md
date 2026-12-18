@@ -85,7 +85,7 @@ and status rows.
   light green **Open chat …** split button with white text above **Stop server**.
   The ellipsis always opens the chat options. With
   memory off, the main action opens anonymous local chat even during
-  sharing. Pair **Local only** with **Local chat** and **Remote access**
+  sharing. Pair **Local only** with **Open chat** and **Remote access**
   with **Start sharing** in the dialog. With memory on, use the same two
   rows as radio choices above a single visitor sign-in form. Default to
   **Local only**. Show the delay notice only for **Remote access**. Keep

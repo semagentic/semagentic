@@ -418,8 +418,8 @@ tunnel invalidates the cached remote link and leaves local links intact.
 The editor loads visitor accounts when opening the dialog with memory on.
 Channel settings handle hosting, admission, invitations and chat limits.
 
-With memory off, the shortcut and **Local chat** open an
-anonymous local preview. Only **Start sharing** starts a tunnel in this mode.
+With memory off, the sidebar shortcut and **Open chat** beside **Local only**
+open an anonymous local preview. Only **Start sharing** starts a tunnel in this mode.
 
 For channels that require stored credentials, the operator enters them
 through the keychain secret dialog.

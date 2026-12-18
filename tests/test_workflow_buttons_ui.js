@@ -262,12 +262,12 @@ test("built-in chat options offer visitor sign-in only with memory enabled", () 
   const run = editor();
   run('const settings = {builtin: true, running: true, sharing: {}, admission: "anyone", memory: {enabled: false}};');
   const html = () => run("chatOptionsHtml(settings)");
-  assert.match(html(), /Local chat[\s\S]*Start sharing/);
+  assert.match(html(), /Local only[\s\S]*Open chat[\s\S]*Remote access[\s\S]*Start sharing/);
   assert.doesNotMatch(html(), /Visitor sign-in|Create sign-in link/);
   run('settings.memory.enabled = true;');
   assert.match(html(), /Local only[\s\S]*Remote access[\s\S]*Visitor sign-in[\s\S]*Create sign-in link/);
   assert.match(html(), /reusable for 24 hours/);
-  assert.doesNotMatch(html(), /Local chat|Start sharing|Custom HTTPS domain/);
+  assert.doesNotMatch(html(), /id="launchLocal"|Start sharing|Custom HTTPS domain/);
 });
 
 test("changing hosting clears the invite from the previous chat server", async () => {

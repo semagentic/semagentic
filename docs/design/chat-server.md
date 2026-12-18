@@ -62,9 +62,10 @@ public HTTPS address. When memory is on, root starts the built-in server
 with `require_signin`. The server checks for a valid session before
 reading a chat, accepting a message, serving an image or ending a chat.
 
-With memory off, **Local chat** uses a sibling path ending in `-local/`
-with its own launch and chat cookies. The preview maps requests back to
-the project's visitor API and omits sign-in cookies in both directions.
+With memory off, **Open chat** under **Local only** uses a sibling path
+ending in `-local/` with its own launch and chat cookies. The preview maps
+requests back to the project's visitor API and omits sign-in cookies in
+both directions.
 This keeps anonymous chat separate from local visitor sign-in sessions.
 
 The listener checks the host and requires a matching origin on writes.
