@@ -653,7 +653,7 @@ class Root:
                 if channel != CHAT_SERVER or not spec or not spec.builtin or not chat or not chat.running:
                     raise EigenError("Start the built-in chat server first.", code="root.server.chat_not_running")
                 if method == "publish_chat":
-                    chat.publish(params.get("mode"), params.get("origin"), params.get("port"))
+                    chat.publish(params.get("mode"))
                 elif method == "unpublish_chat":
                     chat.unpublish()
                 elif method == "revoke_chat_signin":
@@ -661,7 +661,10 @@ class Root:
                     self.dispatcher.send_result(rid, {})
                     return
                 else:
-                    url = chat.signin_link(params.get("account")) if method == "chat_signin" else chat.url
+                    if method == "chat_signin":
+                        url = chat.signin_link(params.get("account"), connection=params.get("connection"))
+                    else:
+                        url = chat.url
                     self.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True,
                                            "result": {"url": url}}, record=False)
                     return
@@ -1577,7 +1580,7 @@ def serve_clients(
             channel_driver.specs = {}
         use_builtin = bool(specs and specs[0].builtin)
         if use_builtin:
-            builtin_chat.start()
+            builtin_chat.start(require_signin=specs[0].memory.enabled)
         try:
             relay_channels = _configure_relay(relay, proxy, relay_tokens, active=server_active,
                                               chat_socket=builtin_chat.relay_socket if use_builtin else "")
@@ -1656,8 +1659,10 @@ def serve_clients(
             return
         try:
             graph = read_graph()
-            if graph.settings.input == CHAT_SERVER and ensure_channel(CHAT_SERVER).builtin:
-                builtin_chat.start()
+            if graph.settings.input == CHAT_SERVER:
+                chat = ensure_channel(CHAT_SERVER)
+                if chat.builtin:
+                    builtin_chat.start(require_signin=chat.memory.enabled)
             prepare_workflow_code(graph)
             arm_schedules()
         except EigenError as e:

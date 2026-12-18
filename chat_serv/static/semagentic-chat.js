@@ -37,7 +37,7 @@
   const INVITE_CODE = /^[A-Za-z0-9]{4,32}$/;
   // The chat server's answers that refuse the page's sign-in note. Only a
   // page the store's server renders again carries a new one.
-  const REFUSED_NOTE = new Set(["identity_refused", "identity_expired", "no_identity_secret"]);
+  const REFUSED_NOTE = new Set(["identity_refused", "identity_expired", "no_identity_secret", "signin_required"]);
 
   /* -- Markdown, built as elements ---------------------------------------- */
 
@@ -715,6 +715,7 @@
         }
         begin();
       }).catch((error) => {
+        state.refused = true;
         panel.hidden = false;
         input.disabled = send.disabled = true;
         say(error.message);

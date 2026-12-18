@@ -56,8 +56,8 @@ class _Listener(socketserver.ThreadingTCPServer):
     request_queue_size = 64
     allow_reuse_address = True
 
-    def __init__(self, path, port=0):
-        super().__init__(("127.0.0.1", port), _Forward)
+    def __init__(self, path):
+        super().__init__(("127.0.0.1", 0), _Forward)
         self.path = path
         self.port = self.server_address[1]
         self.closed = threading.Event()
@@ -111,7 +111,7 @@ class BuiltinChat:
 
     def __init__(self):
         self.process = self.links = self.remote = self.tunnel = None
-        self.preview = None
+        self.preview = self.local_preview = None
         self.bridges = []
         self.prefix = self.origin = self.relay_socket = ""
 
@@ -121,10 +121,14 @@ class BuiltinChat:
 
     @property
     def url(self):
-        return self.preview.url if self.preview else ""
+        preview = self.local_preview or self.preview
+        return preview.url if preview else ""
 
     def visitor_response(self, request, reader):
         preview = self.preview
+        local = self.local_preview
+        if local and request.path.startswith(local.prefix + "/"):
+            preview = local
         if preview is None or not self.running:
             return http_response("404 Not Found", "Start the built-in chat server and open chat again.")
         return preview.response(request, reader)
@@ -142,7 +146,7 @@ class BuiltinChat:
         raise EigenError("The built-in chat server did not respond. Check Docker and the server log.",
                          code="supervisor.builtin_chat.no_response")
 
-    def start(self):
+    def start(self, *, require_signin=False):
         if self.running:
             return
         self.close()
@@ -170,11 +174,14 @@ class BuiltinChat:
                 "-v", f"{package}:/app/chat_serv:ro", "-v", f"{data}:/data:rw",
                 "--name", container, *sockets, AGENT_RUNTIME_IMAGE, "python", "-m", "chat_serv.builtin",
             ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
-            self._command(prefix=self.prefix)
+            self._command(prefix=self.prefix, require_signin=require_signin)
             if desktop:
                 for endpoint in ("visitor", "public", "relay"):
                     self.bridges.append(_DesktopSocket(links, container, endpoint))
-            self.preview = ChatPreview(self.prefix, str(links / "visitor.sock"))
+            socket_path = str(links / "visitor.sock")
+            self.preview = ChatPreview(self.prefix, socket_path)
+            if not require_signin:
+                self.local_preview = ChatPreview(self.prefix, socket_path, anonymous=True)
         except EigenError:
             self.close()
             raise
@@ -194,22 +201,19 @@ class BuiltinChat:
     def public_url(self):
         return self.origin + self.prefix + "/" if self.origin and self.running else ""
 
-    def publish(self, mode, address, port):
+    def publish(self, mode):
         if self.remote or not self.running:
             raise EigenError("Start a local chat server and stop any existing sharing first.",
                              code="supervisor.builtin_chat.cannot_publish")
-        if mode not in ("temporary", "proxy") or (mode == "proxy" and (
-                not isinstance(address, str) or type(port) is not int or not 1024 <= port <= 65535)):
-            raise EigenError("Choose a tunnel or an HTTPS origin and a port from 1024 to 65535.",
+        if mode != "temporary":
+            raise EigenError("Built-in chat sharing requires a temporary Cloudflare tunnel.",
                              code="supervisor.builtin_chat.invalid_publish")
         try:
-            self.remote = _Listener(Path(self.links.name) / "public.sock", port if mode == "proxy" else 0)
-            if mode == "temporary":
-                installed = Path.home() / "cloudflared"
-                program = shutil.which("cloudflared") or (str(installed) if installed.is_file() else "")
-                self.tunnel = open_tunnel(self.remote.port, program)
-                address = self.tunnel.url
-            origin = check_public_url(address)
+            self.remote = _Listener(Path(self.links.name) / "public.sock")
+            installed = Path.home() / "cloudflared"
+            program = shutil.which("cloudflared") or (str(installed) if installed.is_file() else "")
+            self.tunnel = open_tunnel(self.remote.port, program)
+            origin = check_public_url(self.tunnel.url)
             self._command(origin=origin)
             self.origin = origin
         except (ValueError, OSError, TunnelError, EigenError) as error:
@@ -224,10 +228,19 @@ class BuiltinChat:
                              code="supervisor.builtin_chat.invalid_account")
         return account.strip()
 
-    def signin_link(self, account):
+    def signin_link(self, account, *, connection=None):
+        if connection not in (None, "local", "remote"):
+            raise EigenError("Choose Local only or Remote access for visitor sign-in.",
+                             code="supervisor.builtin_chat.invalid_connection")
+        # Channel settings follow the current sharing state. The launch dialog
+        # can request an editor link even while a public tunnel is running.
+        public = "" if connection == "local" else self.status()["public_url"]
+        if connection == "remote" and not public:
+            raise EigenError("Remote access has stopped. Reopen chat options to create a new link.",
+                             code="supervisor.builtin_chat.sharing_stopped")
         code = secrets.token_urlsafe(32)
-        self._command(account=self._account(account), code=code)
-        return (self.public_url or self.url) + "#signin=" + code
+        self._command(account=self._account(account), code=code, remote=bool(public))
+        return (public or self.preview.url) + "#signin=" + code
 
     def revoke_signin(self, account):
         self._command(revoke=self._account(account))
@@ -247,7 +260,7 @@ class BuiltinChat:
     def close(self):
         self.origin = ""
         self.unpublish()
-        self.preview = None
+        self.preview = self.local_preview = None
         for bridge in self.bridges:
             bridge.shutdown()
             bridge.server_close()

@@ -3109,14 +3109,12 @@ function renderJobQueue(panel) {
           takesCalls ? "No calls yet." :
             "No chats yet.") + '</div>';
 
-  const actions =
-    (workflow.input === MEMORY_CHANNEL && session.serverActive && channelInfo(MEMORY_CHANNEL).settings?.builtin ?
-      '<button class="btn success" id="chatOpen">' + icon("message-circle") + ' Open chat</button>' : "") +
-    (workflow.input === LOCAL_INPUT && session.serverActive ?
-      (takesCalls
-        ? '<button class="btn success" id="beginCall" title="Start a new call">' + icon("phone") + " Call</button>"
-        : '<button class="btn success" id="beginChat" title="Start a new conversation">' +
-          icon("plus") + " Begin chat</button>") : "");
+  const actions = workflow.input === LOCAL_INPUT && session.serverActive
+    ? (takesCalls
+      ? '<button class="btn success" id="beginCall" title="Start a new call">' + icon("phone") + " Call</button>"
+      : '<button class="btn success" id="beginChat" title="Start a new conversation">' +
+        icon("plus") + " Begin chat</button>")
+    : "";
   panel.innerHTML =
     panelHeader("history", "History", actions) +
     '<div class="dt-body">' +
@@ -3129,11 +3127,6 @@ function renderJobQueue(panel) {
       view.jobId = row.dataset.jobId;
       render();
     };
-  }
-  if (workflow.input === MEMORY_CHANNEL && session.serverActive) {
-    ensureChannelSettings(MEMORY_CHANNEL);
-    const open = el("chatOpen");
-    if (open) open.onclick = openVisitorChat;
   }
   const callBtn = el("beginCall");
   if (callBtn) callBtn.onclick = () => beginCall();

@@ -30,11 +30,14 @@ _COOKIES = ("semagentic_session", "semagentic_chat")
 class ChatPreview:
     """One workflow start, with its own launch capability and visitor socket."""
 
-    def __init__(self, prefix: str, socket_path: str):
-        self.prefix = prefix
+    def __init__(self, prefix: str, socket_path: str, *, anonymous: bool = False):
+        # Separate cookie paths keep local chat independent of signed-in tabs.
+        self.server_prefix = prefix
+        self.prefix = prefix + "-local" if anonymous else prefix
+        self.cookies = ("semagentic_chat",) if anonymous else _COOKIES
         self.socket_path = socket_path
         self.access = secrets.token_urlsafe(32)
-        self.url = f"{prefix}/open/{self.access}"
+        self.url = f"{self.prefix}/open/{self.access}"
 
     def response(self, request: HttpRequest, reader: IO[bytes]) -> bytes:
         if not request.path.startswith(self.prefix + "/"):
@@ -60,7 +63,7 @@ class ChatPreview:
         headers = {"Content-Type": "application/json",
                    "Semagentic-Chat-Server": request.header("semagentic-chat-server")}
         pairs = []
-        for name in _COOKIES:
+        for name in self.cookies:
             value = _cookie_value(cookies, name)
             if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
                 pairs.append(f"{name}={value}")
@@ -78,7 +81,8 @@ class ChatPreview:
 
         connection = ChatSocket(self.socket_path, timeout=35)
         try:
-            connection.request(request.method, request.target, body, headers)
+            target = self.server_prefix + request.target[len(self.prefix):]
+            connection.request(request.method, target, body, headers)
             return self._answer(connection.getresponse())
         except (OSError, ValueError, http.client.HTTPException):
             return http_response("502 Bad Gateway", "Cannot reach the built-in chat server.")
@@ -98,7 +102,7 @@ class ChatPreview:
         for cookie in response.headers.get_all("Set-Cookie", []):
             name, _, value = cookie.split(";", 1)[0].partition("=")
             age = re.search(r"; Max-Age=([0-9]{1,9})(?:;|$)", cookie)
-            if name in _COOKIES and re.fullmatch(r"[A-Za-z0-9_-]{0,128}", value) and age:
+            if name in self.cookies and re.fullmatch(r"[A-Za-z0-9_-]{0,128}", value) and age:
                 same_site = "Strict" if name == "semagentic_session" else "Lax"
                 headers.append(("Set-Cookie", f"{name}={value}; Path={self.prefix}/; Max-Age={age[1]}; "
                                f"HttpOnly; Secure; SameSite={same_site}"))

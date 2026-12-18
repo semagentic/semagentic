@@ -80,7 +80,24 @@ and status rows.
 - **Schedule and Test** use the task label style. Keep timing controls and
   actions together where space permits. Use monospace for test data and
   the sans-serif face for a conversation.
-- **Workflow settings, Allowed hosts, Channels, MCP servers and System
+- **Sidebar server controls** use a full-width blue button for **Start server**
+  and **Stop server**. For a running built-in Chat server, place a full-width
+  light green **Open chat …** split button with white text above **Stop server**.
+  The ellipsis always opens the chat options. With
+  memory off, the main action opens anonymous local chat even during
+  sharing. Pair **Local only** with **Local chat** and **Remote access**
+  with **Start sharing** in the dialog. With memory on, use the same two
+  rows as radio choices above a single visitor sign-in form. Default to
+  **Local only**. Show the delay notice only for **Remote access**. Keep
+  **Stop sharing** visible while a tunnel is active. Highlight **Create
+  sign-in link** in green until a link is available for the selected
+  connection, then highlight **Open chat**. The sidebar's main action opens
+  that link or, if none is valid, the same dialog as the ellipsis. Pair
+  **Open chat** with a neutral **Copy link** button. Give **Stop sharing**
+  its own line under **Remote access**. For an anonymous shared link,
+  align its left edge with the URL field above it. Keep sharing and
+  sign-in controls in this dialog only.
+- **Workflow settings, Channels, MCP servers, Allowed hosts and System
   settings** use labeled rows. The same input styles apply throughout.
   Stack the label above the value when the panel is narrower than 560px.
   Let long technical values wrap or scroll within their own control.
@@ -88,8 +105,7 @@ and status rows.
   Group Visitors and History under System. Show Visitors only when the project
   has a saved fact or a nonempty profile. Keep Errors under Workflow.
   Visitors shows editable profiles and read-only facts. Keep the trash icon
-  for the entire visitor beside the fact count. Put visitor sign-in controls
-  in the built-in Chat server settings.
+  for the entire visitor beside the fact count.
   Use keyboard-accessible list items for conversations and show error text
   that wraps. For **sign-in and dialogs**, keep primary and destructive
   actions distinct and allow buttons to wrap.

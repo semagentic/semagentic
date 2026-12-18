@@ -42,17 +42,18 @@ class BuiltinStore(Store):
         with self._write() as db:
             db.execute("DELETE FROM logins WHERE expires<=?", (time.time(),))
 
-    def issue(self, account, code):
+    def issue(self, account, code, *, remote=False):
         with self._write() as db:
-            db.execute("DELETE FROM logins WHERE expires <= ? OR (kind IN ('link','reusable') AND account=?)",
+            db.execute("DELETE FROM logins WHERE expires <= ? OR (kind != 'session' AND account=?)",
                        (time.time(), account))
-            db.execute("INSERT INTO logins VALUES (?, ?, 'reusable', ?)",
-                       (_hash(code), account, time.time() + LINK_SECONDS))
+            db.execute("INSERT INTO logins VALUES (?, ?, ?, ?)",
+                       (_hash(code), account, "remote" if remote else "local", time.time() + LINK_SECONDS))
 
-    def redeem(self, code):
+    def redeem(self, code, *, remote=False):
         with self._write() as db:
-            row = db.execute("SELECT account, kind FROM logins WHERE digest=? AND kind IN ('link','reusable') AND expires>?",
-                             (_hash(code), time.time())).fetchone()
+            row = db.execute("SELECT account, kind FROM logins WHERE digest=? "
+                             "AND kind IN ('link','reusable',?) AND expires>?",
+                             (_hash(code), "remote" if remote else "local", time.time())).fetchone()
             if not row:
                 raise HttpError(403, "This sign-in link is invalid or expired. Ask for a new link.", "invalid_signin")
             if row[1] == "link":  # A code issued for one use keeps that restriction.
@@ -77,17 +78,21 @@ class BuiltinStore(Store):
 
 class BuiltinServer(ChatServer):
     public = ""
+    require_signin = False
 
     def _session_cookie(self, token):
         return ("Set-Cookie", f"semagentic_session={token}; Path={self.prefix}/; "
                 f"Max-Age={SESSION_SECONDS if token else 0}; Secure; HttpOnly; SameSite=Strict")
 
+    def _check_signin(self, account):
+        if self.require_signin and not account:
+            raise HttpError(403, "Open your visitor sign-in link to start this chat.", "signin_required")
+
     def _identity(self, environ):
         token = _cookie_value(environ.get("HTTP_COOKIE", ""), "semagentic_session")
-        if not token:
-            return Identity()
-        account = self.store.account(token)
-        if not account:
+        account = self.store.account(token) if token else ""
+        self._check_signin(account)
+        if token and not account:
             raise HttpError(403, "This session has ended. Reload the page.", "identity_expired")
         return Identity(account)
 
@@ -108,12 +113,13 @@ class BuiltinServer(ChatServer):
             old = _cookie_value(environ.get("HTTP_COOKIE", ""), "semagentic_session")
             if environ["REQUEST_METHOD"] == "GET":
                 account = self.store.account(old) if old else ""
+                self._check_signin(account)
                 return _json(200, {"account": account}, [self._session_cookie("")] if old and not account else [])
             if environ["REQUEST_METHOD"] == "POST":
                 code = _body(environ, 512).get("code")
                 if not isinstance(code, str):
                     raise HttpError(400, "A sign-in code is required.", "signin_code")
-                token = self.store.redeem(code) if code else ""
+                token = self.store.redeem(code, remote=environ.get("semagentic.remote", False)) if code else ""
                 if old:
                     self.store.revoke(old)
                 # A change of account ends the old chat, including any outstanding memory binding.
@@ -157,7 +163,7 @@ def preview_app(app: BuiltinServer):
 
 
 def public_app(app: BuiltinServer):
-    """The optional HTTPS site exposes only the visitor page and API."""
+    """The temporary tunnel exposes only the visitor page and API."""
     prefix = app.prefix
     page = Path(__file__).with_name("static").joinpath("chat.html").read_bytes()
 
@@ -183,7 +189,9 @@ def public_app(app: BuiltinServer):
         if path != prefix + "/semagentic-chat.js" and not path.startswith(prefix + "/api/visitor/"):
             respond("404 Not Found", headers)
             return []
-        # cloudflared or the operator's reverse proxy sets the last hop.
+        # Only the public socket accepts remote sign-in codes.
+        env["semagentic.remote"] = True
+        # cloudflared sets the last hop.
         address = env.get("HTTP_X_FORWARDED_FOR", "").split(",")[-1].strip()
         if address:
             env["REMOTE_ADDR"] = address[:64]
@@ -211,6 +219,7 @@ def main():
     options = json.loads(sys.stdin.readline())
     store = BuiltinStore("/data/chats.sqlite3")
     app = BuiltinServer(Config(database=store.path, prefix=options["prefix"]), store)
+    app.require_signin = options["require_signin"]
     with (_Server("/links/relay.sock", _Handler) as relay,
           _Server("/links/visitor.sock", _Handler) as visitor,
           _Server("/links/public.sock", _Handler) as public):
@@ -226,7 +235,7 @@ def main():
             if "revoke" in command:
                 store.revoke_account(command["revoke"])
             elif "account" in command:
-                store.issue(command["account"], command["code"])
+                store.issue(command["account"], command["code"], remote=command.get("remote", bool(app.public)))
             else:
                 app.public = command["origin"]
             print("ready", flush=True)

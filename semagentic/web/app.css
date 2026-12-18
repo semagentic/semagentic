@@ -82,6 +82,8 @@
   --bg-danger: #791f1f;
   --fill-accent: #378add;
   --fill-accent-hover: #5ea0e4;
+  --fill-success: #54b566;
+  --fill-success-hover: #46a558;
   --fill-ghost-hover: rgba(255, 255, 255, 0.065);
   --on-accent: #ffffff;
   /* The four that are not a surface, a text or a fill, and were the only
@@ -125,6 +127,8 @@
      text on a white page is a button whose label is hard to read. */
   --fill-accent: #2573c7;
   --fill-accent-hover: #1b5fa8;
+  --fill-success: #45a658;
+  --fill-success-hover: #378c49;
   --fill-ghost-hover: rgba(0, 0, 0, 0.05);
   --on-accent: #ffffff;
   --scrollbar-thumb: rgba(0, 0, 0, 0.22);
@@ -237,6 +241,12 @@ body {
   min-height: 0;
 }
 
+.sb-nav {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
 .sb-section {
   padding: 10px 10px 4px;
   font-size: 13px;
@@ -252,6 +262,9 @@ body {
   overflow-y: auto;
   min-height: 0;
 }
+
+/* Keep one task visible when the navigation above the server controls scrolls. */
+.sb-nav .sb-list { min-height: 37px; }
 
 .sb-item {
   padding: 7px 12px;
@@ -350,20 +363,45 @@ body {
 
 .sb-spacer { flex: 1; min-height: 8px; }
 
-.run-btn {
-  margin: 8px 12px 12px;
-  padding: 7px 0;
-  background: var(--fill-accent);
-  color: var(--on-accent);
-  border: none;
-  border-radius: var(--radius);
-  font-size: 15px;
-  font-family: var(--font-sans);
-  cursor: pointer;
+.sb-server {
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
+  flex: none;
+  gap: 6px;
+  margin: 6px 12px 12px;
+}
+
+.sb-server .btn.primary {
+  padding: 6px 0;
   gap: 5px;
+  font-size: 15px;
+}
+
+.sb-server .btn.primary .ic { font-size: 17px; }
+
+.chat-launch { display: flex; }
+
+.chat-launch .btn.success,
+.chat-options .btn.success {
+  background: var(--fill-success);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.chat-launch .btn.success { padding: 6px 8px; }
+.chat-launch .btn:first-child { flex: 1; border-radius: var(--radius) 0 0 var(--radius); }
+.chat-launch .btn:last-child {
+  border-radius: 0 var(--radius) var(--radius) 0;
+  border-left: 1px solid color-mix(in srgb, var(--on-accent) 50%, transparent);
+}
+.chat-launch .btn:focus-visible { z-index: 1; }
+.chat-launch .btn.success:hover:not(:disabled),
+.chat-options .btn.success:hover:not(:disabled) {
+  background: var(--fill-success-hover);
+  border-color: transparent;
+}
+.chat-launch .btn:last-child:hover:not(:disabled) {
+  border-left-color: var(--on-accent);
 }
 
 /* Beside the run button and quieter than it: saving is the ordinary act and
@@ -403,11 +441,6 @@ body {
 
 .sb-save[data-kind="ok"] { color: var(--text-success); }
 .run-problem { padding: 8px 12px; margin-bottom: 8px; font-size: 13px; line-height: 1.45; color: var(--text-secondary); overflow-wrap: anywhere; }
-
-.run-btn { margin-top: 6px; }
-.run-btn .ic { font-size: 17px; }
-.run-btn:hover:not(:disabled) { background: var(--fill-accent-hover); }
-.run-btn:disabled { opacity: 0.45; cursor: default; }
 
 /* The connection shows itself in the chat and nowhere else. Everything else on
    this page is the workflow being authored, which is true whether or not a
@@ -1287,7 +1320,7 @@ select.settings-input { width: auto; }
 .channel-guide code { font-family: var(--font-mono); font-size: 13px; color: var(--text-primary); }
 .channel-settings #chatHosting { width: 120px; }
 .channel-settings .settings-row:not(.channel-participants) .panel-note { display: block; margin-top: 5px; }
-.channel-settings .chat-sharing, #chatProxyFields {
+.channel-settings .chat-sharing {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1295,13 +1328,12 @@ select.settings-input { width: auto; }
 }
 .channel-settings .settings-row:not(.channel-participants) .chat-sharing .panel-note { margin: 0; }
 .channel-settings .chat-sharing input.settings-input { width: auto; flex: 1 1 240px; }
-.channel-settings .chat-sharing .panel-note, #chatProxyFields { flex-basis: 100%; }
-.channel-settings .chat-sharing #chatPort { flex: 0 1 100px; }
-.channel-settings .chat-sharing > #chatAccount, .account-picker { max-width: min(100%, 420px); }
+.channel-settings .chat-sharing .panel-note { flex-basis: 100%; }
+.channel-settings .chat-sharing > .chat-account, .account-picker { max-width: min(100%, 420px); }
 .account-picker { position: relative; display: flex; flex: 1 1 240px; min-width: 0; }
-.account-picker #chatAccount { min-width: 0; padding-right: 30px; }
-#chatSigninStatus:empty { display: none; }
-#chatSigninStatus { overflow-wrap: anywhere; }
+.account-picker .chat-account { min-width: 0; padding-right: 30px; }
+.chat-sharing [role="status"]:empty { display: none; }
+.chat-sharing [role="status"] { overflow-wrap: anywhere; }
 .channel-status .settings-val { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .channel-participants .settings-input { max-width: 320px; }
 .channel-participants .settings-val > .panel-note { display: inline-block; margin-left: 8px; }
@@ -2173,6 +2205,40 @@ select.settings-input { width: auto; }
   padding: 6px 9px;
 }
 .confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
+.chat-options {
+  max-width: 680px;
+  max-height: 100%;
+  overflow-y: auto;
+}
+.chat-options .confirm-title { display: flex; align-items: center; justify-content: space-between; }
+.chat-options .settings-row { flex-direction: column; align-items: stretch; padding: 14px 0; gap: 8px; }
+.chat-options .settings-key { width: auto; font-size: 14px; font-weight: 500; color: var(--text-primary); }
+.chat-options .settings-row.chat-choice { flex-direction: row; align-items: flex-start; }
+.chat-options .chat-choice .settings-key { width: 108px; min-height: 26px; }
+.chat-options .chat-connections { border-bottom: 0.5px solid var(--border); }
+.chat-options .chat-connections .settings-key { width: 140px; gap: 8px; cursor: pointer; }
+.chat-options .chat-connections input[type="radio"] { margin: 0; }
+.chat-options .chat-connections .chat-sharing { min-height: 26px; }
+.chat-options .chat-link {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  min-width: 0;
+  gap: 8px;
+  align-items: flex-start;
+  justify-content: flex-end;
+}
+.chat-options .chat-link-actions { display: grid; grid-template-columns: auto auto; gap: 8px; }
+.chat-options #launchCopyLink { min-width: 6.5em; }
+.chat-options .chat-stop { flex-basis: 100%; }
+@media (width < 520px) {
+  .chat-options .chat-connections .chat-choice { flex-direction: column; gap: 2px; }
+  .chat-options .chat-connections .chat-sharing { padding-left: 21px; }
+}
+.chat-options .settings-input { min-width: 0; max-width: 100%; }
+.chat-options .combobox-options { top: auto; bottom: calc(100% + 4px); max-height: 144px; }
+.chat-options [role="alert"]:empty { display: none; }
 
 /* The one button in this dialog that does something, coloured like every other
    destructive control on the page. Disabled until the word is typed, which is

@@ -23,30 +23,14 @@ design and planned features, see
   - [Thinking](#thinking)
   - [The known models list](#the-known-models-list)
   - [Local models on vLLM and Ollama](#local-models-on-vllm-and-ollama)
-- [Searching documents](#searching-documents)
-  - [Retrieval-augmented generation (RAG)](#retrieval-augmented-generation-rag)
-  - [Building and managing an index](#building-and-managing-an-index)
-  - [How DocumentSearch uses the index](#how-documentsearch-uses-the-index)
-- [Tasks with functional code](#tasks-with-functional-code)
-  - [Upload Python files](#upload-python-files)
-  - [Register and test a tool](#register-and-test-a-tool)
-  - [Save, run, and remove tools](#save-run-and-remove-tools)
-- [Voice calls](#voice-calls)
-  - [Voice models](#voice-models)
-  - [What happens during a call](#what-happens-during-a-call)
-  - [Testing a voice task](#testing-a-voice-task)
-  - [Outside a call](#outside-a-call)
-  - [What is sent to the voice model's provider](#what-is-sent-to-the-voice-models-provider)
-- [Channels](#channels)
-  - [Admission and invites](#admission-and-invites)
-  - [Telegram](#telegram)
-  - [Discord](#discord)
-  - [Slack](#slack)
-  - [Relay destinations](#relay-destinations)
 - [Chat server](#chat-server)
   - [Built-in hosting](#built-in-hosting)
+  - [Local and remote access](#local-and-remote-access)
   - [Sharing a visitor page](#sharing-a-visitor-page)
   - [Visitor sign-in](#visitor-sign-in)
+  - [Inviting visitors](#inviting-visitors)
+  - [Using the visitor page](#using-the-visitor-page)
+  - [Troubleshooting visitor links](#troubleshooting-visitor-links)
   - [External hosting](#external-hosting)
   - [Putting the chat on your website](#putting-the-chat-on-your-website)
 - [Memory](#memory)
@@ -58,6 +42,26 @@ design and planned features, see
   - [Managing visitors](#managing-visitors)
   - [Compaction](#compaction)
   - [Where memory is kept](#where-memory-is-kept)
+- [Voice calls](#voice-calls)
+  - [Voice models](#voice-models)
+  - [What happens during a call](#what-happens-during-a-call)
+  - [Testing a voice task](#testing-a-voice-task)
+  - [Outside a call](#outside-a-call)
+  - [What is sent to the voice model's provider](#what-is-sent-to-the-voice-models-provider)
+- [Searching documents](#searching-documents)
+  - [Retrieval-augmented generation (RAG)](#retrieval-augmented-generation-rag)
+  - [Building and managing an index](#building-and-managing-an-index)
+  - [How DocumentSearch uses the index](#how-documentsearch-uses-the-index)
+- [Tasks with functional code](#tasks-with-functional-code)
+  - [Upload Python files](#upload-python-files)
+  - [Register and test a tool](#register-and-test-a-tool)
+  - [Save, run, and remove tools](#save-run-and-remove-tools)
+- [Channels](#channels)
+  - [Admission and invites](#admission-and-invites)
+  - [Telegram](#telegram)
+  - [Discord](#discord)
+  - [Slack](#slack)
+  - [Relay destinations](#relay-destinations)
 - [Secrets](#secrets)
   - [API keys](#api-keys)
   - [Where secrets are stored](#where-secrets-are-stored)
@@ -606,8 +610,10 @@ Press **Start server** to start the channel server that runs the workflow.
 The server handles conversations on the selected channel and runs scheduled
 tasks when they are due. With **Chat** selected, open **System > History** and
 click **Begin chat**, or click **Call** for a voice workflow. With built-in
-**Chat server** hosting, click **Open chat**. For Telegram,
-Discord, or Slack, send a message to the configured bot or app.
+**Chat server** hosting, use **Open chat** above **Stop server** in the
+sidebar. Click the **…** part of the button for
+[local and remote access](#local-and-remote-access). For Telegram, Discord,
+or Slack, send a message to the configured bot or app.
 
 ### The graph
 
@@ -769,11 +775,14 @@ and scheduled runs. **Start server** keeps your current page and task tab
 open. You can open History at any time, including while the server is
 stopped, to read saved transcripts.
 
+![History with a waiting visitor chat and saved chats showing their status, date and time. The Open chat split button sits above Stop server in the sidebar.](images/chat_history.jpg)
+
 When the server is running and **Chat** is the selected channel, click **Begin
 chat** and type a prompt. Press Enter to send or Shift+Enter to add a line break.
 If the workflow opens with a voice task, use **Call**. See [Voice calls](#voice-calls).
-For the built-in **Chat server**, click **Open chat** to start or continue a
-visitor conversation in a separate tab. The editor shows the transcript.
+For the built-in **Chat server**, click **Open chat** in the sidebar to start
+or continue a [visitor conversation](#using-the-visitor-page) in a separate
+tab. Use **History** to inspect what the workflow did during that chat.
 On an external channel, start or continue the chat in that service and open its
 read-only transcript in the editor.
 
@@ -1223,608 +1232,216 @@ model label. For a custom `base_url`, use the Ollama server's address, such as
 With Ollama running, send a message from **Test → Chat** on the task to verify
 the connection. Ollama loads the model on demand.
 
-## Searching documents
-
-A task's documents live in folders under `docs/<task-name>/` on the host.
-Build an index for a folder so the task can retrieve passages from its
-documents through `DocumentSearch`.
-
-### Retrieval-augmented generation (RAG)
-
-Retrieval-augmented generation (RAG) pairs a search system with a language
-model. A typical setup splits documents into passages and indexes them ahead
-of time. When a question arrives, the search system retrieves relevant
-passages and gives them to the model as context for its answer.
-
-If a customer asks how long they have to return a purchase, the search can
-find the store's refund policy. The model can answer with the deadline in
-the policy and cite the passage so the customer can verify it.
-
-### Building and managing an index
-
-A task's **Documents** tab opens on **Files**. Expand a folder and select a
-document to read it. The viewer fills the available pane and shows raw
-text by default. Use the Markdown
-icon at the top right of a `.md` or `.markdown` file to switch between formatted
-preview and raw text. `.txt` files open as plain text. Drag the divider to
-widen the file tree, or focus it and use the left and right arrow keys.
-
-![Documents tab with a folder expanded and a plain-text essay selected in the file viewer](images/paulg_rag.jpg)
-
-- **Add document folder** selects a folder and preserves its relative paths.
-  **Add document files** selects multiple files and puts them at the top level
-  of the destination folder. Both accept Markdown and plain text (`.md`,
-  `.markdown`, `.txt`) up to 4 MiB per file and skip hidden files and folders.
-  The upload card suggests a name based on the selected folder, or `documents`
-  for individual files. You can change the name before uploading. Folder
-  names follow the same rules as task names. Uploading lists the document
-  folder on the task in `workflow.yaml`. Uploading to an existing folder adds
-  documents and replaces files with the same path.
-- The trash button at the upper right of **Files** deletes a document folder
-  and its index. If several folders can be deleted, choose one before confirming.
-
-Open **Index** to make a folder's documents searchable and see its index status.
-
-- **Build index** pulses green when an uploaded folder is ready for its first
-  build. Choose **Keyword search** or **Keyword
-  and vector search** in the list beside it. Vector search also finds a
-  passage that means what the query means without sharing its words. For a
-  folder's first index, the editor defaults to vector search with the first
-  embedding model in the list when available. Vector search shows the embedding
-  model and **Manage secrets** below the search controls. The model menu is
-  grouped by provider, with the same cost marks as the **Agent** tab's model menu.
-  The build runs in the background, and you can keep working in the editor.
-  The index card shows **Building…** until it is done, then **Index complete**.
-  The sidebar shows a pulsing database icon when a document folder needs an
-  index or a build is in progress. The **Documents** and **Index** tab icons pulse too.
-  Opening another task's **Documents** tab stops polling the first task's build.
-- **Remove index** deletes the index and keeps the files.
-
-For vector search, **Build index** and **Rebuild index** choose a strategy
-automatically from the number of passages and the embedding dimensions. Small
-and medium indexes use exact vector search. Large indexes use HNSW, which speeds
-up retrieval and can miss some passages that an exact vector search would return.
-The gateway loads medium and large vector indexes into memory on the first search.
-Previously built indexes continue to work and pick up automatic selection on the
-next rebuild.
-
-The **Documents** tab also lists folders you copy into `docs/<task-name>/`
-that follow the naming rules.
-
-**Vector search needs the embedding model's API key.** The models offered are
-the embedding entries in the project's [known models list](#the-known-models-list).
-The shipped list has OpenAI `text-embedding-3-small` and `text-embedding-3-large`,
-which use `OPENAI_API_KEY`. If the key is missing, the index card shows a
-message and disables **Build index**. Store the key with **Manage secrets**
-beside the model. Building sends the documents' text to that provider.
-
-**Nothing rebuilds on its own.** An index is shown as **Index out of date**
-when a document was added to the folder, changed, or removed after the build,
-or when you chose a different search for it. Press **Rebuild index** to index
-every file again.
-
-**A build that fails leaves the last index in use.** The index card shows what
-went wrong, and **Rebuild index** tries again. The editor disables deleting
-the document folder and removing its index while a build is in progress.
-If you quit `semagentic serve` during a build, reopen the editor and start
-the build again.
-
-**The workflow lists each document folder by name.** In hand-authored YAML,
-use the task's `sources` field to list the names of folders directly under
-`docs/<task-name>/`.
-
-```yaml
-sources:
-  - name: docs
-    index:
-      embedding: openai/text-embedding-3-small   # vector search
-  - name: faq
-    index: {}                                    # keyword search
-```
-
-**The server needs the workflow's documents and required indexes.** A listed
-folder with no documents or a missing required index blocks **Start server**.
-The task is marked in the sidebar, and its **Documents** tab's icon turns
-green. Click the mark to open **Documents**, then use **Upload files** under
-**Files** to restore missing documents or **Build index** under **Index** to
-make them searchable. The server can start with an out-of-date index.
-
-After `init --from` a [project ZIP](#the-project-file), the restored files are
-ready to index. Upload any missing documents under **Documents → Files** or
-copy them into the required folder under `docs/<task-name>/` before running.
-
-Indexes are kept in `.semagentic/index/`. They are not versioned with the
-project, and a reset deletes them. Build them again in a project you cloned.
-
-### How DocumentSearch uses the index
-
-When **Index complete** appears, the folder's passages are ready to search.
-The editor automatically grants `DocumentSearch` to a task with an index. A
-chat or test that was already running when the task's first index was built
-gets the tool the next time it starts. In hand-authored YAML, include
-`DocumentSearch` if you set `allowed_tools` for that task and keep it out of
-`disallowed_tools`.
-
-1. **The task asks for passages.** It sends a `query` with words or a question
-   to look up. It can name one indexed `folder` or omit that field to
-   search all its indexed folders.
-2. **The gateway searches the completed index.** A keyword index matches
-   terms from the query. For a keyword-and-vector index, the gateway also
-   sends the query to the embedding model used during the build. It compares
-   the resulting query vector with the stored passage vectors and combines
-   those matches with the keyword results. If the embedding request fails, the
-   tool still searches that folder by keyword and reports the failure.
-3. **The model gets the passages as additional context.** Semagentic adds the
-   `DocumentSearch` result to the conversation. The next request to the model
-   includes the returned passages alongside the original question and the
-   search query. Each passage includes its text, relative file path, and line
-   range, such as `docs/guide.md lines 12-40`. The model can use that text to
-   answer the question, cite the document, or search again for missing details.
-   The tool returns up to five passages by default. The model can request up
-   to ten with `max_results`.
-
-The documents and index files are stored on the machine running
-`semagentic serve`, outside the task's isolated workspace. The gateway runs
-`DocumentSearch` outside the task's container and searches the index on the
-task's behalf. The agent inside the container accesses the indexed documents
-only through the passages and citation details the tool returns, which it
-passes to the model as context.
-
-Searches continue to use the last completed index while a rebuild is running.
-Edits to the documents show up in searches once the rebuild completes.
-
-To guide the task, add a line to its prompt such as “For questions about
-returns, search the `docs` folder with `DocumentSearch` and cite the file and
-line numbers in your answer.”
-
-## Tasks with functional code
-
-Use **Code** to give an agent a Python function it can call. Semagentic runs the
-function inside that task's sandbox and exposes it as a tool such as
-`CodeTool__prove`. The task receives the grant when you register the function.
-
-### Upload Python files
-
-Open **Code → Files** on an authored task. **Add code files** opens a file picker
-where you can select multiple `.py` files. They go at the top level of the
-task's code and replace any files there with matching names. **Add code folder**
-imports Python files and preserves their relative paths. Folder names that start
-with a dot are excluded. Upload Markdown and plain-text documents under
-**Documents → Files**. Editing Python in an older code bundle preserves any
-Markdown stored there.
-
-Choose **Upload** on the selection card to read the files, or **Cancel** to
-discard the selection. The Code tab icon pulses while files are read. The task's
-code can contain up to 128 files and 512 KiB of UTF-8 text. Select a file in the
-tree to edit it with Python syntax highlighting. Drag the divider to widen
-the file tree, or focus it and use the left and right arrow keys.
-
-![Code Files view with the prove function open in prove_tool.py and the Tool registration tab beside Files](images/provetool.jpg)
-
-### Register and test a tool
-
-For a small tool you can try, save the following as `math_tools.py` and upload
-it under **Code → Files**.
-
-```python
-def add_numbers(a: int, b: int) -> dict[str, int]:
-    return {"sum": a + b}
-```
-
-1. Open **Tool registration** and choose `math_tools.py` in **Python file**.
-2. Enter `add_numbers` as the **Function name** and
-   `Calculate the sum of two integers.` as the **Tool description**.
-3. Leave **Call style** on **Named arguments**. Use **Add input** to add
-   `a` and `b`, both with **Type** set to **Integer** and **Required** checked.
-4. On an interactive task with a system prompt, open **Test → Chat** and
-   ask it to add 2 and 3 using the registered tool. If **Tool's permission**
-   is set to **Ask**, approve the call. The trace shows `CodeTool__add_numbers`
-   returning `{"sum": 5}`.
-
-Use the Python parameter names for **Named arguments**. Leave **Required**
-unchecked when a parameter has a default. For a function such as
-`def check(arguments):` that reads its inputs from a single dictionary, choose
-**One arguments dictionary** and register the dictionary keys as inputs.
-Functions return text or JSON data, and Python modules in the folder can import
-one another. Use **Add tool** to expose another function from the selected file.
-
-The **Code** icon pulses alongside the sidebar and **Tool registration** wrenches
-when a task has a Python file and its tool registration is missing or incomplete.
-Click the sidebar wrench to open **Tool registration**.
-
-### Save, run, and remove tools
-
-Code files and registrations autosave with the workflow. Saves check the
-registration and show Python syntax errors with the file, line, and column in
-**Errors**. The editor keeps your draft when a save fails. A new **Test** session
-uses the latest saved code. **Start server** saves pending edits and prepares
-the registered task's code in the project's `code/<task>/` folder. Each sandbox
-mounts its task's code at `/code` as read-only. Use **Stop server** to edit the
-bundle or to rename or delete a task that has code.
-
-In `workflow.yaml`, the task's `code` block holds the `folder` name, the `files`
-map of relative paths to file contents, the selected Python file as `entrypoint`,
-and the `tools` list. Each tool carries its `function`, `description`, `callStyle`
-(`keywords` or `dictionary`), and `inputs`.
-
-The trash icon on a tool card removes that registration and keeps the Python
-files. The trash icon inside **Files** clears the code files and all registrations
-on the next save. **Tool registration** returns when you upload Python code again.
-
-## Voice calls
-
-A task on a [voice model](#voice-models) is a voice task: a person talks to it out
-loud through the editor's **Chat** channel. It keeps its prompt, conversation
-history and connections to other tasks. The other tasks in the workflow work as they always do and do not know
-a call is happening.
-
-![Agent tab with a microphone beside gpt-live-1 and Interaction set to Yes](images/voice_models.jpg)
-
-To set one up:
-
-1. Select **Chat** under **Workflow > Settings > Channel** and add the voice
-   model's key under **Manage secrets**.
-2. On the task's **Agent** tab, choose a voice model under **Model** and write
-   a **System prompt**. Voice models have a microphone beside their name.
-   **Interaction** changes to **Yes** and stays grayed out until you choose
-   another model.
-3. Press **Start server**, open **System > History**, then press **Call**.
-   For voice workflows, **Call** takes the place of **Begin chat**.
-   Allow the browser to use your microphone. The chat page opens and shows what
-   each of you says.
-
-Press **Hang up** to end the call and the conversation. The page goes back to
-**History**, where the ended chat keeps its transcript. Press **Call** there to start a
-new one. In `workflow.yaml`, choose a voice model in the task's `config.model`.
-Use the optional `voice` block to choose its voice and add speaking instructions.
-
-```yaml
-format: semagentic.workflow
-version: 0.1
-nodes:
-  - name: concierge
-    kind: agent
-    can_interact: true
-    config:
-      model: gemini-3.8-live
-    prompt: Greet callers and answer their questions about the visitor center.
-    voice:
-      voice_name: Puck
-      prompt: Keep answers to a sentence or two. Spell out numbers.
-```
-
-| Key | Meaning |
-| --- | --- |
-| `voice_name` | One of the voices that model offers. Unset leaves the choice to the model. |
-| `prompt` | Added to the task's prompt during a call only, for what only speech needs. |
-
-### Voice models
-
-| Model names | Key | Audio goes to | Host allowed through the egress proxy |
-| --- | --- | --- | --- |
-| `gemini-3.8-live`, and names starting with it | `GEMINI_API_KEY` | Google's Gemini API | `generativelanguage.googleapis.com` |
-| `gpt-live-1`, and names starting with `gpt-live-` | `OPENAI_API_KEY` | OpenAI's API | `api.openai.com` |
-
-The two differ in what the task can do on a call:
-
-| | Gemini | GPT-Live |
-| --- | --- | --- |
-| The task's own tools, such as `WebSearch` | Yes | Yes |
-| Who decides on a tool call | The voice model | `gpt-6-luna`, which the voice model hands the work to. Its tokens are billed on the same `OPENAI_API_KEY`. |
-| Asks a connected task for work | Calls `Emit`, and says what it wants | The same |
-| Shows text in the chat | Yes, with `Emit` on `output` | The same |
-| Talking over it | Stops it, and clears what is queued to play | Both can talk at once |
-| A dropped connection | Carries on over a new one | Ends the call |
-| A long reply from a connected task | Read as one message | Sent in pieces of at most 500 bytes |
-
-GPT-Live does not say when a turn ends, so a turn ends after 1.5 seconds with nobody talking.
-
-A workflow with a task on one of these models allows that model's host, whatever its
-`egress_allowlist` says. See [Gateway and egress](#gateway-and-egress).
-
-The model picker offers the ones in the project's `system/known_models.yaml`. A project
-created before a voice model was added to the shipped list does not have its entry. Add
-the entry to that file, or type the name under **Local model…**.
-
-### What happens during a call
-
-- **The chat shows the conversation.** Speech appears as text after the
-  exchange ends. On Gemini, speaking over the model interrupts its reply.
-- **The task can use its tools on a call.** The task carries on talking while a tool runs, and
-  tells you what it found once it has finished what it was saying. Tools run one at a time, and
-  each appears in the chat.
-- **A tool that needs approval is not available on a call**, because nothing can ask you for it
-  during one. Under `permissions: ask`, that rules out `Bash`, `WriteFiles`, `Edit`, and registered task code
-  tools. Under `auto` the task has all its granted tools. If you turn one of these on
-  under **Actions allowed**, it is listed under **Errors**, and the server cannot start until you fix
-  it. A task with no `allowed_tools` is not checked: it has every tool that can run.
-- **Anything else goes to a connected task**, which does it with its own tools. The voice
-  task carries on talking meanwhile.
-- **With no tools and no connection, the task cannot look anything up.** It is told to say so.
-- **Text can appear in the chat.** `Emit` on its `output` port shows text, such as a
-  link, without reading it aloud. Nobody replies to that text.
-- **A voice task sends to one worker.** It can have one outgoing connection. If it needs
-  several workers, connect it to one that passes the work on to the others.
-- **To hear back, connect an edge back.** As with any interactive task, an answer is a
-  message arriving on one of its input ports, so wire one from the worker to the voice
-  task. The task then tells you what it says. With no edge back, nothing comes back.
-  Images in a message are not passed on to the call.
-- **Typing works during a call.** A message you type goes into the call. It does not queue.
-- **A call is one pass.** Work handed to connected tasks finishes after you hang up, and the
-  conversation ends once it has. What those tasks publish is published then. A reply that
-  arrives after you hang up has nobody to go to.
-  If any task fails during the call, nothing is published, as with any pass.
-- **A call started while the chat is working waits** for that work to finish.
-
-Only one call can be open per chat, and one per browser page. If a workflow has
-several voice tasks, the call goes to the first by name.
-
-Closing the page is the same as hanging up. A call can also end without you hanging up: a
-call that gets no audio for 30 seconds ends itself, and so does one the model's provider
-closes. The chat then stays open, with **Call** to carry on and **End this chat** to finish.
-
-### Testing a voice task
-
-The task's **Test** tab has a **Call** button, which calls that task alone. The workflow does not
-have to be running. It works like a typed test: the conversation is not kept, what the task emits on
-`output` is shown in the chat, and a message it sends on a connection is shown too, marked as the
-message it intended to send. No other task runs, so nothing replies to that message. **Hang up** ends the test.
-
-### Outside a call
-
-A voice task works only during a call, because a voice model cannot take a typed
-turn. So:
-
-- The chat's message box is disabled until you press **Call**.
-- If a call ended without you hanging up, a message that reaches the task before you call
-  again waits and goes into that call. Calls in one chat share one conversation history.
-  What the model keeps of a call is the transcript, not the audio.
-- The workflow's channel has to be **Chat**, and the task cannot have a schedule.
-
-### What is sent to the voice model's provider
-
-During a call, your audio, the task's prompt, its conversation history and the
-results of its tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
-tools' descriptions and their results also go to the `gpt-6-luna` model at OpenAI.
-
-Check your provider's data-use terms before putting private information in
-a call. Google's Gemini API terms describe how billing and region affect
-its use of content. See [Google's Gemini API terms](https://ai.google.dev/gemini-api/terms).
-
-Audio is not written to the logs or to the conversation's record.
-
-## Channels
-
-Set up a chat service under **Workflow > Channels** and store its credentials
-with **Manage secrets**. Select the service under **Workflow > Settings > Channel**,
-then press **Start server**. The built-in [chat server](#chat-server) needs no credentials.
-Other channels are unavailable until their required
-tokens are stored. **Configure** next to the channel selector opens the selected
-service's settings. When **Chat** is selected, it opens the Channels list.
-**Chat** works through the editor.
-
-See [Workflow settings](#workflow-settings) for the channel selector and **Configure** button.
-
-The relay makes outbound connections, so no public inbound port, webhook URL,
-or TLS certificate is required.
-
-### Admission and invites
-
-**Who can use this bot** is stored per project/channel, separately from the
-workflow. Changes affect subsequent messages without a restart.
-
-| Choice | Effect | Default |
-| --- | --- | --- |
-| **Invited users only** | Only allowed senders can use the server; others are refused. | Telegram |
-| **Anyone who can message it** | No invite required; invite controls are hidden. | Discord, Slack, Chat server |
-
-An admitted message can start containers and make requests using your model
-and tool credentials. The **Max conversations** setting limits saved chats.
-**Max concurrent chats** limits how many conversations can run at the same
-time on a channel. Each channel defaults to **100**. Enter a whole number
-from 1 to 1,000 to change it. When the channel reaches its limit, anyone
-opening another chat is asked to try again later. Existing chats continue
-and stop counting once they go idle.
-
-Choose **Anyone who can message it** when the service's membership and access
-controls match who you want using the workflow.
-For Discord, turning **Public Bot** off restricts who may add the bot to a
-server. Slack access includes shared Slack Connect channels containing the app.
-
-For invited access, optionally label an invite, press **Create invite**, and
-share its `/start CODE` (`/invite CODE` on Chat server) privately with the bot/app address. Codes are shown
-once, expire after seven days, and allow one redemption. Leaving the channel
-page clears the displayed code. A label does not constrain who may redeem it:
-the code is a bearer grant. Redemption records the sender's platform ID; no
-phone number is needed. **Refresh channel and allowed users** shows who joined.
-Invites can be created before starting the server.
-
-On Discord, redeem by direct message. On Slack, put a space before
-`/start CODE`, since Slack intercepts leading `/` as a slash command.
-
-### Telegram
-
-Create a bot with BotFather and store its `TELEGRAM_BOT_TOKEN`. Keep the bot
-username to share with participants. Select Telegram and start the server.
-
-![Telegram channel settings showing Bot token name, Invited users only, and the Create invite button](images/telegram.jpg)
-
-Each Telegram chat, including a group, has one conversation. The bot
-acknowledges admitted work and queued messages, and reports a pass that
-finishes without an outward reply. Interactive tasks must send substantive
-answers through `Emit` on `output`.
-
-Replies use Telegram formatting for Markdown and split at 4096 characters.
-Telegram can deliver messages retained while the server was stopped
-(normally up to about a day). **Plugin running** means transport started,
-not that Telegram has verified the token; credential and connection failures
-are reported when it runs.
-
-### Discord
-
-Create an application and bot in the Discord Developer Portal, copy its token
-to `DISCORD_BOT_TOKEN`, and add it to a server your participants share. No
-privileged intents are required.
-
-![Discord channel settings showing Bot token name, Who can use this bot, and Rendering mode](images/discord.jpg)
-
-- The bot answers direct messages, or server messages mentioning the bot
-  itself or replying to one of its messages. A mention of the bot's role is
-  not a bot mention.
-- A direct-message channel is one conversation; a server channel is another,
-  shared by everyone who addresses the bot there. Server replies are public
-  to that channel. Use DMs for private data.
-- The bot posts without being asked only in chats where it has accepted a
-  message. A task that listens to an event takes a turn in each of
-  those DMs and server channels. To have updates posted in a server
-  channel, @mention the bot there once.
-- An invite grants the sender access in DMs and every server containing the
-  bot, not just the place it was redeemed.
-- **Running** means Discord accepted the token. A rejected token keeps the
-  channel stopped until you correct the token and restart the server; disconnected
-  transports retry and report the reason.
-- Messages sent while disconnected/stopped are not retained for later polling.
-- Markdown tables become aligned code blocks. Replies split at 2000
-  characters, preserving code fences, and cannot trigger user/role/everyone
-  mentions.
-
-### Slack
-
-Create an app at [api.slack.com/apps](https://api.slack.com/apps):
-
-1. Enable **Socket Mode** and create an app-level token with
-   `connections:write`; store it as `SLACK_APP_TOKEN` (`xapp-...`).
-2. Under **Event Subscriptions**, subscribe to bot events `message.im` and
-   `app_mention`; no request URL is needed.
-3. Under **App Home**, enable the **Messages Tab** and allow users to send
-   messages from it.
-4. Under **OAuth & Permissions**, give the bot `chat:write`, `files:write`,
-   `im:history`, and `app_mentions:read`. Add `users:read` and `channels:read`
-   for conversation names, and `groups:read` for private-channel names.
-   Install the app to your workspace and store its Bot User OAuth Token as
-   `SLACK_BOT_TOKEN` (`xoxb-...`).
-
-![Slack channel settings showing separate Bot token name and App token name fields](images/slack.jpg)
-
-Add the app to a channel before mentioning it there. It answers DMs and
-`@` mentions; channel answers go to the originating thread. A channel is one
-shared conversation, including all its threads.
-
-**Running** means both tokens were accepted and Socket Mode connected.
-Rejected tokens or disabled Socket Mode stop the channel until you fix the problem and restart the
-server. Slack renders Markdown, including tables; replies split
-at 12,000 characters and suppress notifications to people, groups, and
-channel-wide mentions. Images upload after text into the same thread.
-
-### Relay destinations
-
-An organisation's proxy must allow these hosts. The managed proxy gives each
-relay channel its own destination grant; selecting a channel does not grant
-these hosts to agent shell commands.
-
-| Channel | Hosts |
-| --- | --- |
-| Telegram | `api.telegram.org` |
-| Discord | `discord.com`, `gateway.discord.gg`, `*.discord.gg` |
-| Slack | `slack.com`, `*.slack.com` |
-| [Chat server](#chat-server) | The website host for external hosting. Built-in hosting uses a private socket. |
-
 ## Chat server
 
-Use **Chat server** to give visitors a browser page for text and image
-replies. **Chat** remains the editor channel for voice calls, tool approval
-cards and interactive maps. A visitor never has editor privileges.
+Choose **Chat server** to give visitors a separate page where they can send
+messages and receive text and images. Visitors can use the workflow without
+access to the editor. For voice calls, tool approval cards and interactive
+maps, use the editor's **Chat** channel.
 
-Choose [built-in hosting](#built-in-hosting) to run the chat server with
-Semagentic, or [external hosting](#external-hosting) to run it on your
-website. Both use the same [admission and invite settings](#admission-and-invites).
+- **[Built-in hosting](#built-in-hosting)** runs with Semagentic. Try the
+  visitor page on your computer or share it temporarily with someone else.
+- **[External hosting](#external-hosting)** runs on your website. Use it
+  for a chat bubble on your own domain with your site's login.
 
 ### Built-in hosting
 
-1. Choose **Chat server** in **Workflow > Settings > Channel**. New chat
-   servers use **Built-in** hosting. To change hosting, stop the server and
-   open **Workflow > Channels > Chat server**. Existing website connections
-   keep **External** hosting.
-2. Review **Who can use this bot** and **Max concurrent chats**. Press
-   **Start server**. Semagentic starts one [chat server container](#docker-containers)
-   for the project. You don't need a website, a token or a public address.
-3. Click **Open chat** in **System > History** or in the channel settings.
-   The visitor page opens in a separate tab. If you reach the editor through
-   SSH or VS Code Remote, the page uses the same forwarded port. You can
-   test the chat without enabling public sharing.
+1. With the server stopped, go to **Workflow > Settings**. Set **Channel**
+   to **Chat server** and click **Configure**.
 
-![Running built-in Chat server with Open chat, Start sharing, and visitor sign-in controls](images/chat_server_builtin.jpg)
+   ![Workflow settings with Chat server selected in the Channel list and Configure beside it](images/chat_workflow.jpg)
 
-The visitor page centers the conversation and limits its width to 1,200
-pixels. Press **Enter** to send a message or **Shift+Enter**
-to start a new line. Use the clipboard button in the header to copy the
-conversation. **End this chat** below the message box clears the chat.
-The next message starts a new conversation.
+2. In **Workflow > Channels > Chat server**, check that **Hosting** is
+   **Built-in**. This is the default for new chat servers. Existing website
+   connections keep **External** hosting until you change it.
+3. Review **Who can use this bot** and **Max concurrent chats**. By default,
+   visitors don't need an invitation. To limit access, choose
+   [Invited users only](#inviting-visitors).
+4. Open the task that replies to visitors. Under **Agent > Interaction**,
+   choose **Yes — agent chats with users** for anonymous chat or
+   **Yes — agent chats and remembers users** for
+   [per-visitor memory](#turning-memory-on). You can change this setting
+   while the server is stopped.
+5. Press **Start server**. Semagentic starts one
+   [chat server container](#docker-containers) for the project and keeps
+   your current page open. You can test locally without a website,
+   `CHAT_SERVER_TOKEN` or Cloudflare.
 
-To give other people access, [share the visitor page](#sharing-a-visitor-page).
-Keep the editor URL and its token private.
+![Running built-in chat server with hosting, status, admission and concurrency settings. The green Open chat button spans the sidebar above the blue Stop server button.](images/chat_server_builtin.jpg)
 
-**Stop server** closes the page's connection and stops sharing. Open a
-fresh link after a restart. The same browser can continue its chat while
-the chat cookie and saved records are still available. Each project keeps
-its own database under `.semagentic/channels/chat_server/builtin/data/`.
-The server retains messages for 30 days and limits the main database to
-1 GiB. Protect this folder. It contains private messages and account IDs.
-Deleting agent memory leaves chat history intact.
+The green button above **Stop server** has two parts. **Open chat** is
+the shortcut. The **…** on its right opens the options from any page in
+the editor. Both appear only while the server is running with **Chat
+server** selected and **Built-in** hosting.
+
+### Local and remote access
+
+**Local only** and **Remote access** choose how the browser reaches the
+same running workflow. **Memory** determines whether the visitor needs a
+personal sign-in link.
+
+| What you want to do | Memory off | Memory on |
+| --- | --- | --- |
+| Try it on this computer | Click **Open chat** in the sidebar. | Choose **Local only** and create a [visitor sign-in link](#visitor-sign-in). |
+| Let someone try it on another device | Click **…** and then **Start sharing**. Send the shared link. | Choose **Remote access** and create a private sign-in link for that visitor. |
+| Open it again from the sidebar | **Open chat** always opens a local anonymous chat, even while sharing. | **Open chat** uses the last available link for the selected connection. If there isn't one, it opens the options. |
+
+**Local only** uses the address and port you used to reach the editor,
+including a port forwarded through SSH or VS Code Remote. A `localhost`
+link opened on a phone points to the phone itself. Use **Remote access**
+to test from the phone.
+
+**Remote access** uses a temporary Cloudflare tunnel for short tests.
+Traffic passes through Cloudflare. Only the visitor page and its chat API
+are shared. Keep the editor address and token private. Install
+[`cloudflared`](../../chat_serv/README.md#try-it-on-your-own-machine) on
+the machine running Semagentic, on its `PATH` or at `~/cloudflared`.
+
+Remote access is off every time the server starts. The tunnel opens when
+you click **Start sharing** or create a remote sign-in link. Semagentic
+reuses the tunnel across visitors. Closing the dialog or choosing **Local
+only** leaves it running. Click **Stop sharing** to close it for everyone
+and keep local chat running.
 
 ### Sharing a visitor page
 
-With **Built-in** hosting, **Visitor page**, **Remote access** and
-**Visitor sign-in** stay visible in **Workflow > Channels > Chat server**.
-Their controls become available when the chat server starts. Sharing is off
-on every start. Choose a connection under **Remote access**.
+With **memory off**, click **…**. **Local chat** beside **Local only**
+opens the same anonymous page as the sidebar shortcut. For a remote test,
+click **Start sharing**.
 
-- **Temporary Cloudflare tunnel** is for testing. Install `cloudflared`
-  on your PATH or at `~/cloudflared` as described in the
-  [chat server guide](../../chat_serv/README.md#try-it-on-your-own-machine).
-  The link changes each time. Traffic passes through Cloudflare.
-- **Custom HTTPS domain** gives visitors a stable address. Enter an origin
-  such as `https://chat.example.com` and an available loopback port, for
-  example `8090`. Configure a reverse proxy or named tunnel to forward
-  the visitor path on that host to `http://127.0.0.1:8090`. Preserve the
-  host, replace `X-Forwarded-For` with the client address, and allow
-  requests to wait at least 40 seconds. Use a dedicated host for chat.
-  You manage the DNS, certificate and proxy.
+![Open chat dialog centered over the dimmed Agent tab, with Local chat and Start sharing available. The Open chat split button is visible above Stop server in the sidebar.](images/chat_open.jpg)
 
-Click **Start sharing**. **Copy link**
-copies the visitor address. Anyone who finds it can reach the page.
-With **Invited users only**, create an invite for each visitor. Copying
-the invite while sharing includes the chat link. Use **Stop sharing**
-to close remote access while keeping local access.
+When the shared address appears, click **Open chat** beside it to test
+the remote page yourself. Click **Copy link** to send the full address
+to a visitor. The drawings shorten addresses and codes with `…`.
 
-Each chat allows 10 messages per minute, and each address can open 30
-chats per hour. The model cost of each message depends on the workflow.
+![Open chat dialog over the editor with Open chat and Copy link beside the temporary shared address and Stop sharing below it](images/chat_shared.jpg)
+
+Anyone with this link can reach the page. Each browser has its own chat.
+Review [admission and invites](#admission-and-invites) before distributing
+the link. Messages can incur model charges. Each chat allows 10 messages
+per minute, and each address can open 30 chats per hour.
 
 ### Visitor sign-in
 
-Start the built-in chat server, then open **Workflow > Channels > Chat server**.
-Under **Visitor sign-in**, enter a stable, unique account ID or pick a known
-built-in account. You can create a link before the visitor has any saved
-memory. Verify the recipient, click **Create sign-in link** and
-send the link privately. Anyone with it can sign in as that visitor and
-access their [memory](#memory) through the workflow.
+With **memory on**, both local and remote chats require sign-in. The first
+click on **Open chat** opens the same dialog as **…**. You can create a
+link before the visitor has any saved memory.
 
-**Keep the original link.** The visitor can reuse it for 24 hours from
-creation, including on another device or after signing out. The page removes
-the sign-in code from the address bar. **End this chat** keeps the visitor
-signed in. A session lasts 24 hours unless the visitor signs out or you
-revoke it. An anonymous chat has no personal memory. If invitations are
-required, sign in first and then redeem the invite.
+**Try it locally**
 
-The address also needs to stay available. Start sharing before creating a
-link for a remote visitor. A temporary Cloudflare address changes with each
-tunnel, and a local preview link works only for the current server run.
-Use a [custom HTTPS domain](#sharing-a-visitor-page) for a stable address.
+1. Leave **Local only** selected.
+2. Under **Visitor sign-in**, enter a stable account ID, such as `alex`.
+   Use a different ID for each person. For a returning visitor, enter
+   the same ID or select it from the list of saved built-in accounts.
+3. Click the green **Create sign-in link** button.
 
-Creating another link for the same ID replaces the old link. To disable
-the link **and** sign the visitor out on every device, enter that ID and
-click **Revoke sign-in**. This keeps their saved memory. You can issue a
-new link for the same ID later.
+![Open chat dialog over the Agent tab with Local only selected, alex in the visitor field and Create sign-in link highlighted in green](images/chat_signin.jpg)
+
+Click **Open chat** beside the generated link. The visitor page opens in
+a new tab and shows `alex` in the header. **Copy link** gives you the
+original link for use on this computer. The next click on the sidebar
+shortcut goes straight to this visitor's chat.
+
+![Open chat dialog over the editor with a local sign-in link for alex, a green Open chat button and Copy link](images/chat_signin_local.jpg)
+
+**Give the same visitor remote access**
+
+Click **…**, select **Remote access** and check the account ID. Selecting
+a different connection hides the previous link. You can switch back to
+see it again until you create a replacement.
+
+Click **Create sign-in link**. Semagentic starts a tunnel if needed and
+shows one private link for this visitor. The same account ID accesses the
+same memory through either connection. **Creating a new link for `alex`
+replaces the previous link for `alex`, even a local one.**
+
+![Open chat dialog over the editor with Remote access selected, an active Cloudflare tunnel and Open chat and Copy link beside the private link for alex](images/chat_signin_remote.jpg)
+
+**Verify the recipient before sending the link.** Anyone with it can sign
+in as that visitor and access their memory through the workflow. Use
+**Copy link** and send it privately. The visitor page removes the
+`#signin=…` code from the address bar after opening the link. Copying
+that address later loses the code.
+
+**How long access lasts**
+
+| Action | Effect |
+| --- | --- |
+| Close and reopen **…** | The current editor tab remembers the connection, account and latest link for this server run. Reloading the editor or editing the account field clears its copy of the link. Copies you've already sent still work. |
+| Reuse a sign-in link | The link works for 24 hours from creation while its address is available, unless replaced or revoked. Each sign-in starts its own 24-hour session. |
+| Create another link for the same ID | The old link stops accepting sign-ins. Existing sessions continue. Other accounts keep their links. |
+| Click **Sign out** on the visitor page | Ends that browser's session. The visitor can use the original link again while it is valid. |
+| Click **Revoke sign-in** in the editor | Enter or select the account ID and confirm by typing `revoke`. This disables its link and signs it out on all devices. Saved memory remains. |
+| Click **Stop sharing** | Remote links through that tunnel stop working immediately, even within 24 hours. Starting sharing again gives you a new address. |
+| Click **Stop server** | Local and remote access stop. Use fresh links after restarting. |
+
+### Inviting visitors
+
+An **invite** controls who may use the workflow. A **sign-in link**
+identifies whose memory to use. With **Invited users only** and memory
+enabled, a new visitor needs both.
+
+1. Open **Workflow > Channels > Chat server** and set **Who can use
+   this bot** to **Invited users only**.
+2. Optionally enter a label and click **Create invite**. Save the command
+   before leaving the page. Each code works once and expires after seven
+   days.
+
+   ![Built-in Chat server with Invited users only selected, the Allowed users list, Create invite and a sample invite command](images/chat_invite.jpg)
+
+3. Send the visitor their chat link and the displayed `/invite CODE`
+   command privately. With memory enabled, have them open the sign-in
+   link first, then send the command in that chat.
+4. Use the refresh icon beside **Status** to check **Allowed users**.
+
+While sharing is active, the clipboard icon beside the invite copies a
+chat address with the invite attached. It carries no visitor sign-in
+code. With memory on, use **Copy link** in **Open chat …** for the
+personal link and send the invite command separately.
+
+### Using the visitor page
+
+The conversation stays centered up to 1,200 pixels wide. The upper left
+shows **Chat** for anonymous visitors or the signed-in visitor's account
+ID. In the upper right, the clipboard icon copies the conversation.
+Signed-in visitors can also click **Sign out** to end their session in
+this browser.
+
+![Full visitor page with green circles around the account ID alex at the upper left, Sign out and the clipboard icon at the upper right, and End this chat below the message box.](images/chat_visitor.jpg)
+
+Press **Enter** or click the up-arrow button to send a message.
+Press **Shift+Enter** to start a new line.
+
+**End this chat** clears the conversation. The next message starts a
+new one. The visitor stays signed in and keeps their saved memory.
+Closing the tab leaves the chat available in the same browser while its
+cookie and the saved records are available.
+
+**Test memory across chats.** Sign in as `alex` and send “Please remember
+that I prefer bike lanes on quiet streets.” Check for the saved fact in
+[System > Visitors](#managing-visitors). Click **End this chat** and
+ask “What kind of bike routes do I prefer?” in the new chat. This tests
+recall across conversations. Use [System > History](#history) to inspect
+both transcripts. Visitors see the replies and progress messages. The
+full workflow transcript stays in the editor.
+
+Each project stores its chat database under
+`.semagentic/channels/chat_server/builtin/data/`. Protect this folder.
+It contains private messages and account IDs. The server retains messages
+for 30 days and limits the main database to 1 GiB. Deleting visitor
+memory leaves chat history intact.
+
+### Troubleshooting visitor links
+
+| What you see | What to check |
+| --- | --- |
+| **Open chat** is missing | Check that **Workflow > Settings > Channel** is **Chat server**, **Hosting** is **Built-in** and **Status** is **Running**. |
+| The sidebar opens a local chat while sharing | With memory off, this is the shortcut's usual behavior. Click **…** and use **Open chat** beside the shared address. |
+| The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **…** for the current address. If sharing stopped, create and send a fresh remote link. |
+| The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
+| The sign-in link is invalid or expired | Check the account and connection. Create a new link for the same ID if the old one expired, was replaced or was revoked. |
+| The agent doesn't recall a detail | Check the account ID in the page header and look for a saved fact or profile under **System > Visitors**. This row appears only after the project has stored visitor memory. |
 
 ### External hosting
 
@@ -2058,8 +1675,9 @@ README's "Try it on your own machine" has the steps.
 Memory lets the workflow remember each signed-in visitor
 across chats. It works on the **Chat server** channel only. Each visitor who
 is signed in has a profile and a set of dated facts. The
-interactive task reads and updates them while it chats. A visitor who is not
-signed in chats as before, with no memory.
+interactive task reads and updates them while it chats. Built-in hosting
+requires sign-in when memory is on. On an externally hosted website,
+anonymous visitors can still chat without memory.
 
 Memory is kept in the project folder. Each fact is a Markdown file, so you can
 read and audit it with ordinary tools. See
@@ -2080,6 +1698,8 @@ read and audit it with ordinary tools. See
 5. Press **Start server**. For built-in hosting, use
    [Visitor sign-in](#visitor-sign-in). For external hosting, follow
    [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in).
+
+![Agent tab with Interaction set to Yes — agent chats and remembers users. The Memory tab appears between Code and Schedule.](images/chat_interaction.jpg)
 
 ### The Memory tab
 
@@ -2232,7 +1852,7 @@ passes in a row, compaction pauses until you press **Resume**.
 **System > Visitors** appears when the project has at least one saved fact
 or a nonempty visitor profile. You can review memory even with the server
 stopped. To create or revoke a link, use [Visitor sign-in](#visitor-sign-in)
-in **Workflow > Channels > Chat server**.
+in the sidebar's **Open chat …** dialog.
 
 The list shows their built-in account ID or external email and fact count.
 Click a visitor to open their memory files. **Profile** opens first.
@@ -2335,6 +1955,512 @@ Weekly sync with Dana, every Monday at 09:00.
 - [Project reset](#project-reset) deletes every visitor's memory.
 - An [export](#the-project-file) carries the memory settings and the Memory
   tab, but no visitor's memory.
+
+## Voice calls
+
+A task on a [voice model](#voice-models) is a voice task: a person talks to it out
+loud through the editor's **Chat** channel. It keeps its prompt, conversation
+history and connections to other tasks. The other tasks in the workflow work as they always do and do not know
+a call is happening.
+
+![Agent tab with a microphone beside gpt-live-1 and Interaction set to Yes](images/voice_models.jpg)
+
+To set one up:
+
+1. Select **Chat** under **Workflow > Settings > Channel** and add the voice
+   model's key under **Manage secrets**.
+2. On the task's **Agent** tab, choose a voice model under **Model** and write
+   a **System prompt**. Voice models have a microphone beside their name.
+   **Interaction** changes to **Yes** and stays grayed out until you choose
+   another model.
+3. Press **Start server**, open **System > History**, then press **Call**.
+   For voice workflows, **Call** takes the place of **Begin chat**.
+   Allow the browser to use your microphone. The chat page opens and shows what
+   each of you says.
+
+Press **Hang up** to end the call and the conversation. The page goes back to
+**History**, where the ended chat keeps its transcript. Press **Call** there to start a
+new one. In `workflow.yaml`, choose a voice model in the task's `config.model`.
+Use the optional `voice` block to choose its voice and add speaking instructions.
+
+```yaml
+format: semagentic.workflow
+version: 0.1
+nodes:
+  - name: concierge
+    kind: agent
+    can_interact: true
+    config:
+      model: gemini-3.8-live
+    prompt: Greet callers and answer their questions about the visitor center.
+    voice:
+      voice_name: Puck
+      prompt: Keep answers to a sentence or two. Spell out numbers.
+```
+
+| Key | Meaning |
+| --- | --- |
+| `voice_name` | One of the voices that model offers. Unset leaves the choice to the model. |
+| `prompt` | Added to the task's prompt during a call only, for what only speech needs. |
+
+### Voice models
+
+| Model names | Key | Audio goes to | Host allowed through the egress proxy |
+| --- | --- | --- | --- |
+| `gemini-3.8-live`, and names starting with it | `GEMINI_API_KEY` | Google's Gemini API | `generativelanguage.googleapis.com` |
+| `gpt-live-1`, and names starting with `gpt-live-` | `OPENAI_API_KEY` | OpenAI's API | `api.openai.com` |
+
+The two differ in what the task can do on a call:
+
+| | Gemini | GPT-Live |
+| --- | --- | --- |
+| The task's own tools, such as `WebSearch` | Yes | Yes |
+| Who decides on a tool call | The voice model | `gpt-6-luna`, which the voice model hands the work to. Its tokens are billed on the same `OPENAI_API_KEY`. |
+| Asks a connected task for work | Calls `Emit`, and says what it wants | The same |
+| Shows text in the chat | Yes, with `Emit` on `output` | The same |
+| Talking over it | Stops it, and clears what is queued to play | Both can talk at once |
+| A dropped connection | Carries on over a new one | Ends the call |
+| A long reply from a connected task | Read as one message | Sent in pieces of at most 500 bytes |
+
+GPT-Live does not say when a turn ends, so a turn ends after 1.5 seconds with nobody talking.
+
+A workflow with a task on one of these models allows that model's host, whatever its
+`egress_allowlist` says. See [Gateway and egress](#gateway-and-egress).
+
+The model picker offers the ones in the project's `system/known_models.yaml`. A project
+created before a voice model was added to the shipped list does not have its entry. Add
+the entry to that file, or type the name under **Local model…**.
+
+### What happens during a call
+
+- **The chat shows the conversation.** Speech appears as text after the
+  exchange ends. On Gemini, speaking over the model interrupts its reply.
+- **The task can use its tools on a call.** The task carries on talking while a tool runs, and
+  tells you what it found once it has finished what it was saying. Tools run one at a time, and
+  each appears in the chat.
+- **A tool that needs approval is not available on a call**, because nothing can ask you for it
+  during one. Under `permissions: ask`, that rules out `Bash`, `WriteFiles`, `Edit`, and registered task code
+  tools. Under `auto` the task has all its granted tools. If you turn one of these on
+  under **Actions allowed**, it is listed under **Errors**, and the server cannot start until you fix
+  it. A task with no `allowed_tools` is not checked: it has every tool that can run.
+- **Anything else goes to a connected task**, which does it with its own tools. The voice
+  task carries on talking meanwhile.
+- **With no tools and no connection, the task cannot look anything up.** It is told to say so.
+- **Text can appear in the chat.** `Emit` on its `output` port shows text, such as a
+  link, without reading it aloud. Nobody replies to that text.
+- **A voice task sends to one worker.** It can have one outgoing connection. If it needs
+  several workers, connect it to one that passes the work on to the others.
+- **To hear back, connect an edge back.** As with any interactive task, an answer is a
+  message arriving on one of its input ports, so wire one from the worker to the voice
+  task. The task then tells you what it says. With no edge back, nothing comes back.
+  Images in a message are not passed on to the call.
+- **Typing works during a call.** A message you type goes into the call. It does not queue.
+- **A call is one pass.** Work handed to connected tasks finishes after you hang up, and the
+  conversation ends once it has. What those tasks publish is published then. A reply that
+  arrives after you hang up has nobody to go to.
+  If any task fails during the call, nothing is published, as with any pass.
+- **A call started while the chat is working waits** for that work to finish.
+
+Only one call can be open per chat, and one per browser page. If a workflow has
+several voice tasks, the call goes to the first by name.
+
+Closing the page is the same as hanging up. A call can also end without you hanging up: a
+call that gets no audio for 30 seconds ends itself, and so does one the model's provider
+closes. The chat then stays open, with **Call** to carry on and **End this chat** to finish.
+
+### Testing a voice task
+
+The task's **Test** tab has a **Call** button, which calls that task alone. The workflow does not
+have to be running. It works like a typed test: the conversation is not kept, what the task emits on
+`output` is shown in the chat, and a message it sends on a connection is shown too, marked as the
+message it intended to send. No other task runs, so nothing replies to that message. **Hang up** ends the test.
+
+### Outside a call
+
+A voice task works only during a call, because a voice model cannot take a typed
+turn. So:
+
+- The chat's message box is disabled until you press **Call**.
+- If a call ended without you hanging up, a message that reaches the task before you call
+  again waits and goes into that call. Calls in one chat share one conversation history.
+  What the model keeps of a call is the transcript, not the audio.
+- The workflow's channel has to be **Chat**, and the task cannot have a schedule.
+
+### What is sent to the voice model's provider
+
+During a call, your audio, the task's prompt, its conversation history and the
+results of its tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
+tools' descriptions and their results also go to the `gpt-6-luna` model at OpenAI.
+
+Check your provider's data-use terms before putting private information in
+a call. Google's Gemini API terms describe how billing and region affect
+its use of content. See [Google's Gemini API terms](https://ai.google.dev/gemini-api/terms).
+
+Audio is not written to the logs or to the conversation's record.
+
+## Searching documents
+
+A task's documents live in folders under `docs/<task-name>/` on the host.
+Build an index for a folder so the task can retrieve passages from its
+documents through `DocumentSearch`.
+
+### Retrieval-augmented generation (RAG)
+
+Retrieval-augmented generation (RAG) pairs a search system with a language
+model. A typical setup splits documents into passages and indexes them ahead
+of time. When a question arrives, the search system retrieves relevant
+passages and gives them to the model as context for its answer.
+
+If a customer asks how long they have to return a purchase, the search can
+find the store's refund policy. The model can answer with the deadline in
+the policy and cite the passage so the customer can verify it.
+
+### Building and managing an index
+
+A task's **Documents** tab opens on **Files**. Expand a folder and select a
+document to read it. The viewer fills the available pane and shows raw
+text by default. Use the Markdown
+icon at the top right of a `.md` or `.markdown` file to switch between formatted
+preview and raw text. `.txt` files open as plain text. Drag the divider to
+widen the file tree, or focus it and use the left and right arrow keys.
+
+![Documents tab with a folder expanded and a plain-text essay selected in the file viewer](images/paulg_rag.jpg)
+
+- **Add document folder** selects a folder and preserves its relative paths.
+  **Add document files** selects multiple files and puts them at the top level
+  of the destination folder. Both accept Markdown and plain text (`.md`,
+  `.markdown`, `.txt`) up to 4 MiB per file and skip hidden files and folders.
+  The upload card suggests a name based on the selected folder, or `documents`
+  for individual files. You can change the name before uploading. Folder
+  names follow the same rules as task names. Uploading lists the document
+  folder on the task in `workflow.yaml`. Uploading to an existing folder adds
+  documents and replaces files with the same path.
+- The trash button at the upper right of **Files** deletes a document folder
+  and its index. If several folders can be deleted, choose one before confirming.
+
+Open **Index** to make a folder's documents searchable and see its index status.
+
+- **Build index** pulses green when an uploaded folder is ready for its first
+  build. Choose **Keyword search** or **Keyword
+  and vector search** in the list beside it. Vector search also finds a
+  passage that means what the query means without sharing its words. For a
+  folder's first index, the editor defaults to vector search with the first
+  embedding model in the list when available. Vector search shows the embedding
+  model and **Manage secrets** below the search controls. The model menu is
+  grouped by provider, with the same cost marks as the **Agent** tab's model menu.
+  The build runs in the background, and you can keep working in the editor.
+  The index card shows **Building…** until it is done, then **Index complete**.
+  The sidebar shows a pulsing database icon when a document folder needs an
+  index or a build is in progress. The **Documents** and **Index** tab icons pulse too.
+  Opening another task's **Documents** tab stops polling the first task's build.
+- **Remove index** deletes the index and keeps the files.
+
+For vector search, **Build index** and **Rebuild index** choose a strategy
+automatically from the number of passages and the embedding dimensions. Small
+and medium indexes use exact vector search. Large indexes use HNSW, which speeds
+up retrieval and can miss some passages that an exact vector search would return.
+The gateway loads medium and large vector indexes into memory on the first search.
+Previously built indexes continue to work and pick up automatic selection on the
+next rebuild.
+
+The **Documents** tab also lists folders you copy into `docs/<task-name>/`
+that follow the naming rules.
+
+**Vector search needs the embedding model's API key.** The models offered are
+the embedding entries in the project's [known models list](#the-known-models-list).
+The shipped list has OpenAI `text-embedding-3-small` and `text-embedding-3-large`,
+which use `OPENAI_API_KEY`. If the key is missing, the index card shows a
+message and disables **Build index**. Store the key with **Manage secrets**
+beside the model. Building sends the documents' text to that provider.
+
+**Nothing rebuilds on its own.** An index is shown as **Index out of date**
+when a document was added to the folder, changed, or removed after the build,
+or when you chose a different search for it. Press **Rebuild index** to index
+every file again.
+
+**A build that fails leaves the last index in use.** The index card shows what
+went wrong, and **Rebuild index** tries again. The editor disables deleting
+the document folder and removing its index while a build is in progress.
+If you quit `semagentic serve` during a build, reopen the editor and start
+the build again.
+
+**The workflow lists each document folder by name.** In hand-authored YAML,
+use the task's `sources` field to list the names of folders directly under
+`docs/<task-name>/`.
+
+```yaml
+sources:
+  - name: docs
+    index:
+      embedding: openai/text-embedding-3-small   # vector search
+  - name: faq
+    index: {}                                    # keyword search
+```
+
+**The server needs the workflow's documents and required indexes.** A listed
+folder with no documents or a missing required index blocks **Start server**.
+The task is marked in the sidebar, and its **Documents** tab's icon turns
+green. Click the mark to open **Documents**, then use **Upload files** under
+**Files** to restore missing documents or **Build index** under **Index** to
+make them searchable. The server can start with an out-of-date index.
+
+After `init --from` a [project ZIP](#the-project-file), the restored files are
+ready to index. Upload any missing documents under **Documents → Files** or
+copy them into the required folder under `docs/<task-name>/` before running.
+
+Indexes are kept in `.semagentic/index/`. They are not versioned with the
+project, and a reset deletes them. Build them again in a project you cloned.
+
+### How DocumentSearch uses the index
+
+When **Index complete** appears, the folder's passages are ready to search.
+The editor automatically grants `DocumentSearch` to a task with an index. A
+chat or test that was already running when the task's first index was built
+gets the tool the next time it starts. In hand-authored YAML, include
+`DocumentSearch` if you set `allowed_tools` for that task and keep it out of
+`disallowed_tools`.
+
+1. **The task asks for passages.** It sends a `query` with words or a question
+   to look up. It can name one indexed `folder` or omit that field to
+   search all its indexed folders.
+2. **The gateway searches the completed index.** A keyword index matches
+   terms from the query. For a keyword-and-vector index, the gateway also
+   sends the query to the embedding model used during the build. It compares
+   the resulting query vector with the stored passage vectors and combines
+   those matches with the keyword results. If the embedding request fails, the
+   tool still searches that folder by keyword and reports the failure.
+3. **The model gets the passages as additional context.** Semagentic adds the
+   `DocumentSearch` result to the conversation. The next request to the model
+   includes the returned passages alongside the original question and the
+   search query. Each passage includes its text, relative file path, and line
+   range, such as `docs/guide.md lines 12-40`. The model can use that text to
+   answer the question, cite the document, or search again for missing details.
+   The tool returns up to five passages by default. The model can request up
+   to ten with `max_results`.
+
+The documents and index files are stored on the machine running
+`semagentic serve`, outside the task's isolated workspace. The gateway runs
+`DocumentSearch` outside the task's container and searches the index on the
+task's behalf. The agent inside the container accesses the indexed documents
+only through the passages and citation details the tool returns, which it
+passes to the model as context.
+
+Searches continue to use the last completed index while a rebuild is running.
+Edits to the documents show up in searches once the rebuild completes.
+
+To guide the task, add a line to its prompt such as “For questions about
+returns, search the `docs` folder with `DocumentSearch` and cite the file and
+line numbers in your answer.”
+
+## Tasks with functional code
+
+Use **Code** to give an agent a Python function it can call. Semagentic runs the
+function inside that task's sandbox and exposes it as a tool such as
+`CodeTool__prove`. The task receives the grant when you register the function.
+
+### Upload Python files
+
+Open **Code → Files** on an authored task. **Add code files** opens a file picker
+where you can select multiple `.py` files. They go at the top level of the
+task's code and replace any files there with matching names. **Add code folder**
+imports Python files and preserves their relative paths. Folder names that start
+with a dot are excluded. Upload Markdown and plain-text documents under
+**Documents → Files**. Editing Python in an older code bundle preserves any
+Markdown stored there.
+
+Choose **Upload** on the selection card to read the files, or **Cancel** to
+discard the selection. The Code tab icon pulses while files are read. The task's
+code can contain up to 128 files and 512 KiB of UTF-8 text. Select a file in the
+tree to edit it with Python syntax highlighting. Drag the divider to widen
+the file tree, or focus it and use the left and right arrow keys.
+
+![Code Files view with the prove function open in prove_tool.py and the Tool registration tab beside Files](images/provetool.jpg)
+
+### Register and test a tool
+
+For a small tool you can try, save the following as `math_tools.py` and upload
+it under **Code → Files**.
+
+```python
+def add_numbers(a: int, b: int) -> dict[str, int]:
+    return {"sum": a + b}
+```
+
+1. Open **Tool registration** and choose `math_tools.py` in **Python file**.
+2. Enter `add_numbers` as the **Function name** and
+   `Calculate the sum of two integers.` as the **Tool description**.
+3. Leave **Call style** on **Named arguments**. Use **Add input** to add
+   `a` and `b`, both with **Type** set to **Integer** and **Required** checked.
+4. On an interactive task with a system prompt, open **Test → Chat** and
+   ask it to add 2 and 3 using the registered tool. If **Tool's permission**
+   is set to **Ask**, approve the call. The trace shows `CodeTool__add_numbers`
+   returning `{"sum": 5}`.
+
+Use the Python parameter names for **Named arguments**. Leave **Required**
+unchecked when a parameter has a default. For a function such as
+`def check(arguments):` that reads its inputs from a single dictionary, choose
+**One arguments dictionary** and register the dictionary keys as inputs.
+Functions return text or JSON data, and Python modules in the folder can import
+one another. Use **Add tool** to expose another function from the selected file.
+
+The **Code** icon pulses alongside the sidebar and **Tool registration** wrenches
+when a task has a Python file and its tool registration is missing or incomplete.
+Click the sidebar wrench to open **Tool registration**.
+
+### Save, run, and remove tools
+
+Code files and registrations autosave with the workflow. Saves check the
+registration and show Python syntax errors with the file, line, and column in
+**Errors**. The editor keeps your draft when a save fails. A new **Test** session
+uses the latest saved code. **Start server** saves pending edits and prepares
+the registered task's code in the project's `code/<task>/` folder. Each sandbox
+mounts its task's code at `/code` as read-only. Use **Stop server** to edit the
+bundle or to rename or delete a task that has code.
+
+In `workflow.yaml`, the task's `code` block holds the `folder` name, the `files`
+map of relative paths to file contents, the selected Python file as `entrypoint`,
+and the `tools` list. Each tool carries its `function`, `description`, `callStyle`
+(`keywords` or `dictionary`), and `inputs`.
+
+The trash icon on a tool card removes that registration and keeps the Python
+files. The trash icon inside **Files** clears the code files and all registrations
+on the next save. **Tool registration** returns when you upload Python code again.
+
+## Channels
+
+Set up a chat service under **Workflow > Channels** and store its credentials
+with **Manage secrets**. Select the service under **Workflow > Settings > Channel**,
+then press **Start server**. The built-in [chat server](#chat-server) needs no credentials.
+Other channels are unavailable until their required
+tokens are stored. **Configure** next to the channel selector opens the selected
+service's settings. When **Chat** is selected, it opens the Channels list.
+**Chat** works through the editor.
+
+See [Workflow settings](#workflow-settings) for the channel selector and **Configure** button.
+
+The relay makes outbound connections, so no public inbound port, webhook URL,
+or TLS certificate is required.
+
+### Admission and invites
+
+**Who can use this bot** is stored per project/channel, separately from the
+workflow. Changes affect subsequent messages without a restart.
+
+| Choice | Effect | Default |
+| --- | --- | --- |
+| **Invited users only** | Only allowed senders can use the server; others are refused. | Telegram |
+| **Anyone who can message it** | No invite required; invite controls are hidden. | Discord, Slack, Chat server |
+
+An admitted message can start containers and make requests using your model
+and tool credentials. The **Max conversations** setting limits saved chats.
+**Max concurrent chats** limits how many conversations can run at the same
+time on a channel. Each channel defaults to **100**. Enter a whole number
+from 1 to 1,000 to change it. When the channel reaches its limit, anyone
+opening another chat is asked to try again later. Existing chats continue
+and stop counting once they go idle.
+
+Choose **Anyone who can message it** when the service's membership and access
+controls match who you want using the workflow.
+For Discord, turning **Public Bot** off restricts who may add the bot to a
+server. Slack access includes shared Slack Connect channels containing the app.
+
+For invited access, optionally label an invite, press **Create invite**, and
+share its `/start CODE` (`/invite CODE` on Chat server) privately with the bot/app address. Codes are shown
+once, expire after seven days, and allow one redemption. Leaving the channel
+page clears the displayed code. A label does not constrain who may redeem it:
+the code is a bearer grant. Redemption records the sender's platform ID; no
+phone number is needed. **Refresh channel and allowed users** shows who joined.
+Invites can be created before starting the server.
+
+On Discord, redeem by direct message. On Slack, put a space before
+`/start CODE`, since Slack intercepts leading `/` as a slash command.
+
+### Telegram
+
+Create a bot with BotFather and store its `TELEGRAM_BOT_TOKEN`. Keep the bot
+username to share with participants. Select Telegram and start the server.
+
+![Telegram channel settings showing Bot token name, Invited users only, and the Create invite button](images/telegram.jpg)
+
+Each Telegram chat, including a group, has one conversation. The bot
+acknowledges admitted work and queued messages, and reports a pass that
+finishes without an outward reply. Interactive tasks must send substantive
+answers through `Emit` on `output`.
+
+Replies use Telegram formatting for Markdown and split at 4096 characters.
+Telegram can deliver messages retained while the server was stopped
+(normally up to about a day). **Plugin running** means transport started,
+not that Telegram has verified the token; credential and connection failures
+are reported when it runs.
+
+### Discord
+
+Create an application and bot in the Discord Developer Portal, copy its token
+to `DISCORD_BOT_TOKEN`, and add it to a server your participants share. No
+privileged intents are required.
+
+![Discord channel settings showing Bot token name, Who can use this bot, and Rendering mode](images/discord.jpg)
+
+- The bot answers direct messages, or server messages mentioning the bot
+  itself or replying to one of its messages. A mention of the bot's role is
+  not a bot mention.
+- A direct-message channel is one conversation; a server channel is another,
+  shared by everyone who addresses the bot there. Server replies are public
+  to that channel. Use DMs for private data.
+- The bot posts without being asked only in chats where it has accepted a
+  message. A task that listens to an event takes a turn in each of
+  those DMs and server channels. To have updates posted in a server
+  channel, @mention the bot there once.
+- An invite grants the sender access in DMs and every server containing the
+  bot, not just the place it was redeemed.
+- **Running** means Discord accepted the token. A rejected token keeps the
+  channel stopped until you correct the token and restart the server; disconnected
+  transports retry and report the reason.
+- Messages sent while disconnected/stopped are not retained for later polling.
+- Markdown tables become aligned code blocks. Replies split at 2000
+  characters, preserving code fences, and cannot trigger user/role/everyone
+  mentions.
+
+### Slack
+
+Create an app at [api.slack.com/apps](https://api.slack.com/apps):
+
+1. Enable **Socket Mode** and create an app-level token with
+   `connections:write`; store it as `SLACK_APP_TOKEN` (`xapp-...`).
+2. Under **Event Subscriptions**, subscribe to bot events `message.im` and
+   `app_mention`; no request URL is needed.
+3. Under **App Home**, enable the **Messages Tab** and allow users to send
+   messages from it.
+4. Under **OAuth & Permissions**, give the bot `chat:write`, `files:write`,
+   `im:history`, and `app_mentions:read`. Add `users:read` and `channels:read`
+   for conversation names, and `groups:read` for private-channel names.
+   Install the app to your workspace and store its Bot User OAuth Token as
+   `SLACK_BOT_TOKEN` (`xoxb-...`).
+
+![Slack channel settings showing separate Bot token name and App token name fields](images/slack.jpg)
+
+Add the app to a channel before mentioning it there. It answers DMs and
+`@` mentions; channel answers go to the originating thread. A channel is one
+shared conversation, including all its threads.
+
+**Running** means both tokens were accepted and Socket Mode connected.
+Rejected tokens or disabled Socket Mode stop the channel until you fix the problem and restart the
+server. Slack renders Markdown, including tables; replies split
+at 12,000 characters and suppress notifications to people, groups, and
+channel-wide mentions. Images upload after text into the same thread.
+
+### Relay destinations
+
+An organisation's proxy must allow these hosts. The managed proxy gives each
+relay channel its own destination grant; selecting a channel does not grant
+these hosts to agent shell commands.
+
+| Channel | Hosts |
+| --- | --- |
+| Telegram | `api.telegram.org` |
+| Discord | `discord.com`, `gateway.discord.gg`, `*.discord.gg` |
+| Slack | `slack.com`, `*.slack.com` |
+| [Chat server](#chat-server) | The website host for external hosting. Built-in hosting uses a private socket. |
 
 ## Secrets
 
@@ -2639,9 +2765,11 @@ and approved tool definitions, including supported UI metadata.
 - Before a session's first call, the live tool list must match the approved
   one. If it changed, calls are refused until you review again and start a
   new session.
-- Models see only the [tool definitions you approved](images/mcpservers.jpg).
+- Models see only the tool definitions you approved.
 - Exports carry server configuration, never approval. Approve again in an
   imported project.
+
+![Approved tools on the hangingcontext MCP server, with the approved count and descriptions of the tools available to tasks](images/mcpservers.jpg)
 
 Tasks are offered only their granted MCP tools, named
 `mcp__<server>__<tool>`. In hand-authored YAML, a task with `allowed_tools`

@@ -113,14 +113,10 @@ test("History shows the local date and time for both today's and earlier saved c
   assert.equal(p.run('jobWhen(jobById("earlier"))'), " · " + yesterday.toLocaleString());
 });
 
-test("a built-in visitor chat opens separately from the editor chat and voice controls", () => {
+test("History leaves visitor chat controls to the sidebar", () => {
   const p = page();
-  p.run('workflow.input = "chat_server"; channelInfo = () => ({settings: {builtin: true}}); ensureChannelSettings = () => {};');
-  const html = conversations(p, false);
-  assert.match(html, /id="chatOpen"/);
-  assert.doesNotMatch(html, /id="beginChat"|id="beginCall"/);
-  p.run("channelInfo = () => ({settings: {builtin: false}});");
-  assert.doesNotMatch(conversations(p, false), /id="chatOpen"/);
+  p.run('workflow.input = "chat_server";');
+  assert.doesNotMatch(conversations(p, false), /id="chatOpen"|id="beginChat"|id="beginCall"/);
 });
 
 function focusAfterDrawing(p, { voice = false, status = null, channel = null } = {}) {
