@@ -34,7 +34,8 @@ is per user and per workflow. Seven rules bound the design:
 2. **Identity comes from a verified sign-in.** Built-in hosting uses
    operator-issued sign-in links. An external store signs a note naming
    the logged-in account (§3). Chat text cannot establish an identity.
-   Anonymous visitors can chat without memory.
+   Built-in hosting requires sign-in when memory is on. External hosting
+   also supports anonymous visitors, who chat without memory.
 3. **One identity per chat.** A chat keeps the identity it started with. When
    the page's login changes, the chat server starts a new chat. So one
    person's memory never shows up in a chat that another person continues.
@@ -97,8 +98,8 @@ to start until the task has instructions or memory is switched off.
 
 ### Built-in sign-in
 
-In **Workflow > Channels > Chat server** the operator verifies a visitor and
-supplies a stable account ID. A fresh random code goes over the managed container's
+In the **Open chat …** dialog the operator verifies a visitor and supplies
+a stable account ID. A fresh random code goes over the managed container's
 control pipe. SQLite keeps only its hash. A reusable link expires 24 hours
 after issue. Issuing another for that account invalidates the previous link.
 The page reads the URL fragment, removes it from history and exchanges the

@@ -74,7 +74,7 @@ including the token.
    with a $50 budget. What should I serve?”* and press **Enter**.
 
 To try the visitor page, select **Chat server** with [built-in hosting](docs/user/users.md#built-in-hosting),
-start the server and click **Open chat** in **System > History**.
+start the server and click **Open chat** above **Stop server** in the sidebar.
 
 For more on building workflows, using other channels, scheduling tasks,
 and importing or exporting projects, see the [user guide](docs/user/users.md).

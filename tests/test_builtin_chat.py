@@ -1,7 +1,9 @@
 """Integration between the managed server, its browser client and the ordinary chat relay."""
 
 import http.client
+import json
 from email.message import Message
+from io import BytesIO
 import sys
 import os
 from pathlib import Path
@@ -133,6 +135,20 @@ def test_replacement_and_revocation_are_scoped_to_one_account(tmp_path):
     assert store.account(other) == store.account(store.redeem("other")) == "ben"
 
 
+def test_visitor_signin_follows_the_selected_connection(tmp_path):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    store.issue("ana", "local")
+    with pytest.raises(HttpError, match="invalid or expired"):
+        store.redeem("local", remote=True)
+    session = store.redeem("local")
+    store.issue("ana", "shared", remote=True)
+    with pytest.raises(HttpError, match="invalid or expired"):
+        store.redeem("local")
+    with pytest.raises(HttpError, match="invalid or expired"):
+        store.redeem("shared")
+    assert store.account(session) == store.account(store.redeem("shared", remote=True)) == "ana"
+
+
 def test_existing_one_use_link_cannot_be_reused_after_upgrade(tmp_path):
     store = BuiltinStore(str(tmp_path / "chats.db"))
     store._db().execute("INSERT INTO logins VALUES (?, 'ana', 'link', ?)", (_hash("once"), time.time() + 900))
@@ -158,6 +174,19 @@ def test_revocation_blocks_a_reply_waiting_in_an_open_browser(tmp_path, monkeypa
         app._get_chat({"HTTP_COOKIE": f"semagentic_session={token}; semagentic_chat={cookie}",
                        "QUERY_STRING": "after=0&wait=25"})
     assert refused.value.code == "identity_expired"
+
+
+def test_memory_requires_signin_before_accepting_visitor_messages(tmp_path):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    app = BuiltinServer(Config(database=store.path), store)
+    app.require_signin = True
+    data = b'{"text":"hello"}'
+    with pytest.raises(HttpError) as refused:
+        app._send_message({"wsgi.input": BytesIO(data), "CONTENT_TYPE": "application/json",
+                           "CONTENT_LENGTH": str(len(data))})
+    assert refused.value.status == 403 and refused.value.code == "signin_required"
+    with pytest.raises(HttpError, match="visitor sign-in link"):
+        app._get_chat({})
 
 
 def test_message_volume_in_other_chats_does_not_block_a_new_visitor(tmp_path):
@@ -267,20 +296,93 @@ def docker_chat():
     (semagentic_home() / "instance.json").write_text('{"id":"pytest-chat","port":null}')
 
 
+def test_local_chat_is_anonymous_without_signing_out_another_tab(docker_chat):
+    playwright = pytest.importorskip("playwright.sync_api")
+    chat = BuiltinChat()
+    listener = SupervisorListener("127.0.0.1:0", visitor_handler=chat.visitor_response)
+    try:
+        chat.start()
+        origin = f"http://127.0.0.1:{listener.port}"
+        with playwright.sync_playwright() as api:
+            if not Path(api.chromium.executable_path).exists():
+                pytest.skip("Chromium is not installed")
+            with api.chromium.launch() as browser:
+                context = browser.new_context()
+                context.set_default_timeout(5000)
+                signed = context.new_page()
+                signed.goto(origin + chat.signin_link("alex"))
+                signed.get_by_text("Sign out").wait_for()
+                guest = context.new_page()
+                guest.goto(origin + chat.url)
+                guest.get_by_role("textbox", name="Message").wait_for()
+                assert guest.get_by_text("Sign out").count() == 0
+                guest.get_by_role("textbox", name="Message").fill("anonymous hello")
+                guest.get_by_role("button", name="Send message").click()
+                guest.get_by_text("anonymous hello").wait_for()
+                signed.reload()
+                signed.get_by_text("Sign out").wait_for()
+                assert signed.get_by_text("anonymous hello").count() == 0
+    finally:
+        listener.close()
+        chat.close()
+
+
+def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
+    chat = BuiltinChat()
+    tunnel = Mock(url="https://test.trycloudflare.com")
+    tunnel.process.poll.return_value = None
+    monkeypatch.setattr(builtin_chat, "open_tunnel", Mock(return_value=tunnel))
+    try:
+        chat.start(require_signin=True)
+        with pytest.raises(EigenError, match="Remote access has stopped"):
+            chat.signin_link("alex", connection="remote")
+        with pytest.raises(EigenError, match="Choose Local only"):
+            chat.signin_link("alex", connection="other")
+        chat.publish("temporary")
+
+        def public_signin(link):
+            code = urlsplit(link).fragment.removeprefix("signin=")
+            client = http.client.HTTPConnection("127.0.0.1", chat.remote.port, timeout=3)
+            try:
+                client.request("POST", chat.prefix + "/api/visitor/session", json.dumps({"code": code}),
+                               {"Host": urlsplit(tunnel.url).hostname, "Origin": tunnel.url,
+                                "Content-Type": "application/json", "Semagentic-Chat-Server": "0.1.0"})
+                return client.getresponse().status
+            finally:
+                client.close()
+
+        local = chat.signin_link("alex", connection="local")
+        assert local.startswith(chat.preview.url + "#signin=")
+        assert public_signin(local) == 403
+        remote = chat.signin_link("alex", connection="remote")
+        assert remote.startswith(chat.public_url + "#signin=")
+        assert public_signin(remote) == 200
+        chat.signin_link("alex", connection="local")
+        assert public_signin(remote) == 403
+        tunnel.close.assert_not_called()
+    finally:
+        chat.close()
+
+
 def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch):
     chat = BuiltinChat()
     try:
         chat.start()
         assert chat.status()["public_url"] == ""
         assert chat.remote is None
-        with pytest.raises(EigenError):
-            chat.publish("proxy", "http://shop.example", 8108)
-        assert chat.remote is None
         tunnel = Mock(url="https://test.trycloudflare.com")
         tunnel.process.poll.return_value = None
-        monkeypatch.setattr(builtin_chat, "open_tunnel", lambda port, program: tunnel)
-        chat.publish("temporary", "", None)
+        open_tunnel = Mock(return_value=tunnel)
+        monkeypatch.setattr(builtin_chat, "open_tunnel", open_tunnel)
+        with pytest.raises(EigenError, match="Cloudflare"):
+            chat.publish("proxy")
+        assert chat.remote is None
+        open_tunnel.assert_not_called()
+        chat.publish("temporary")
         port = chat.remote.port
+        for _ in range(2):
+            assert chat.status()["public_url"] == tunnel.url + chat.prefix + "/"
+        open_tunnel.assert_called_once()
         host = urlsplit(chat.public_url).hostname
         def status(path, host=host):
             client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
@@ -299,14 +401,17 @@ def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch
         assert status("/", "other.example") == 403
         assert status("/api/relay/messages") == 404
         assert status("/api/relay/replies") == 404
-        chat.unpublish()
+        tunnel.process.poll.return_value = 1
+        assert chat.status()["public_url"] == ""
+        open_tunnel.assert_called_once()
         tunnel.close.assert_called_once()
         with pytest.raises(OSError):
             status("/")
-        chat.publish("proxy", "https://chat.example", port)
-        assert status("/", "chat.example") == 200
-        assert status("/") == 403
-        assert chat.status() == {"public_url": chat.public_url, "port": port, "temporary": False}
+        open_tunnel.side_effect = builtin_chat.TunnelError("Tunnel unavailable")
+        with pytest.raises(EigenError, match="Tunnel unavailable"):
+            chat.publish("temporary")
+        assert chat.remote is None
+        assert chat.status()["public_url"] == ""
     finally:
         chat.close()
 
@@ -355,14 +460,16 @@ raise SystemExit(__main__.main())
             assert launch["unlogged"]
             assert launch["result"]["url"].startswith("/chat/")
             origin = f"http://127.0.0.1:{srv.listener.port}"
-            tab.send_json({"id": 2, "method": "chat_signin", "params": {"channel": "chat_server", "account": "ana"}})
+            tab.send_json({"id": 2, "method": "chat_signin",
+                           "params": {"channel": "chat_server", "account": "ana", "connection": "local"}})
             frame = tab.read_json()
             assert frame["unlogged"]
             with api.chromium.launch() as browser:
                 page = browser.new_page()
                 page.set_default_timeout(8000)
                 page.goto(origin + launch["result"]["url"])
-                page.locator("textarea").wait_for()
+                page.get_by_text("visitor sign-in link", exact=False).wait_for()
+                assert page.locator("textarea").is_disabled()
                 page.set_viewport_size({"width": 1800, "height": 900})
                 panel = page.get_by_role("dialog", name="Chat")
                 bounds = panel.bounding_box()
@@ -423,7 +530,8 @@ raise SystemExit(__main__.main())
                 else:
                     pytest.fail("revoking sign-in did not return")
                 page.reload()
-                page.get_by_role("textbox", name="Message").wait_for()
+                page.get_by_text("visitor sign-in link", exact=False).wait_for()
+                assert page.get_by_role("textbox", name="Message").is_disabled()
                 assert page.get_by_text("Sign out").count() == 0
                 page.goto(origin + frame["result"]["url"])
                 page.get_by_text("This sign-in link is invalid or expired.", exact=False).wait_for()

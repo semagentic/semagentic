@@ -34,7 +34,7 @@ channel supports voice and there is a migration for operator workflows.
 
 ```
 Preview tab ────► /chat/ on the editor port ─► visitor.sock ─┐
-Shared page ────► HTTPS proxy or tunnel ─────► public.sock ──┤ chat_serv
+Shared page ────► Cloudflare tunnel ─────────► public.sock ──┤ chat_serv
 Project relay ──► private HTTP connection ───► relay.sock ───┘   ↕
             ↕                                                 SQLite
       Root and workflow
@@ -57,8 +57,15 @@ The parent closes the control pipe to shut down the server.
 browser resolves it against the editor's origin, including any local port
 assigned by SSH or VS Code. The listener exchanges the launch secret for
 a project-scoped, HTTP-only cookie and redirects to a clean URL. The
-visitor's chat cookie has its own lifetime. Local sign-in links use this
-same route. Shared sign-in links use the public HTTPS address.
+visitor's chat cookie has its own lifetime. Shared sign-in links use the
+public HTTPS address. When memory is on, root starts the built-in server
+with `require_signin`. The server checks for a valid session before
+reading a chat, accepting a message, serving an image or ending a chat.
+
+With memory off, **Local chat** uses a sibling path ending in `-local/`
+with its own launch and chat cookies. The preview maps requests back to
+the project's visitor API and omits sign-in cookies in both directions.
+This keeps anonymous chat separate from local visitor sign-in sessions.
 
 The listener checks the host and requires a matching origin on writes.
 It serves the installed page and script directly. Only visitor API requests
@@ -76,18 +83,25 @@ prevents sharing sockets, the host forwards each connection over Docker
 stdio. The container handles relay HTTP requests on both paths. The relay reads from
 zero on first use because this queue belongs to the project from creation.
 
-**Remote sharing.** An operator starts sharing explicitly for the current
-run. Only the public visitor socket gets a second loopback listener. A
-temporary Cloudflare tunnel or the operator's HTTPS reverse proxy forwards
-the visitor page and API. A dedicated HTTPS domain and fixed proxy port
-give a stable path across starts. Stopping sharing leaves local chat and
-the relay running. Stopping the workflow disables preview and closes the
-sharing port and any managed tunnel. The editor stays available. Exports
+**Remote sharing.** The operator clicks **Start sharing** or creates a
+visitor sign-in link with **Remote access** selected in **Open chat …**.
+The supervisor starts a temporary
+Cloudflare tunnel for the current run and reuses it across visitors.
+Only the public visitor socket gets a second loopback listener, on a
+system-assigned port. The tunnel forwards the visitor page and API to it.
+`publish_chat` requires an explicit `temporary` mode so a request for a
+different hosting method cannot start a tunnel. Stopping sharing leaves
+local chat and the relay running. Stopping the workflow disables preview
+and closes the sharing port and tunnel. The editor stays available. Exports
 carry the hosting choice and exclude live sharing grants, sessions, login
 links, the chat database and relay credentials.
 
-**Identity.** The operator verifies a visitor and issues
-a one-time link for a stable account ID. [Memory §3](memory.md#3-identity)
+**Identity.** The operator verifies a visitor and issues a link for a stable
+account ID. The code is reusable for 24 hours unless revoked or replaced.
+Each new link records its connection in the login table. The visitor socket
+accepts local codes and the public socket accepts remote codes. Issuing a
+new link replaces the previous code for the account across both connections.
+Both use the same built-in account and memory. [Memory §3](memory.md#3-identity)
 covers session and account boundaries. Invites still govern admission.
 
 The rest of this document describes external deployment and the common

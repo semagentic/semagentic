@@ -5,8 +5,11 @@ bubble on your website that your visitors can type into. A Semagentic
 workflow answers them.
 
 Semagentic includes this package. Choose **Built-in** under **Channels >
-Chat server > Hosting** to let Semagentic run it and open the visitor page
-from **Conversations**. All visitors to that project share one
+Chat server > Hosting** to let Semagentic run it. Select **Chat server** as
+the workflow channel and press **Start server**. Use **Open chat** in the
+sidebar to open the visitor page or **…** to choose
+[local or remote access](../docs/user/users.md#local-and-remote-access).
+All visitors to that project share one
 [chat server container](../docs/user/users.md#docker-containers). It uses
 the agent runtime image and runs separately from the agents. The [user guide](../docs/user/users.md#chat-server)
 covers sharing that page and signing in to use memory.

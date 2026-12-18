@@ -19,27 +19,42 @@
      being authored, and is inert until the gate below has let the user in. -->
 <div class="app" id="app">
   <div class="sidebar">
-    <div class="sb-section"><svg class="ic" aria-hidden="true"><use href="#i-list-tree"/></svg> Tasks</div>
-    <div class="sb-list" id="sbList"></div>
-    <div style="padding: 4px 12px 6px">
-      <button class="link-btn" id="addTaskBtn">
-        <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg> Add task
-      </button>
+    <div class="sb-nav">
+      <div class="sb-section"><svg class="ic" aria-hidden="true"><use href="#i-list-tree"/></svg> Tasks</div>
+      <div class="sb-list" id="sbList"></div>
+      <div style="padding: 4px 12px 6px">
+        <button class="link-btn" id="addTaskBtn">
+          <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg> Add task
+        </button>
+      </div>
+      <div class="sb-divider"></div>
+      <div class="sb-section"><svg class="ic" aria-hidden="true"><use href="#i-topology-star-3"/></svg> Workflow</div>
+      <div id="sbWorkflow"></div>
+      <div class="sb-divider"></div>
+      <!-- System settings, visitor profiles and history persist across workflow edits. -->
+      <div class="sb-section"><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg> System</div>
+      <div id="sbSystem"></div>
     </div>
-    <div class="sb-divider"></div>
-    <div class="sb-section"><svg class="ic" aria-hidden="true"><use href="#i-topology-star-3"/></svg> Workflow</div>
-    <div id="sbWorkflow"></div>
-    <div class="sb-divider"></div>
-    <!-- System settings, visitor profiles and history persist across workflow edits. -->
-    <div class="sb-section"><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg> System</div>
-    <div id="sbSystem"></div>
     <div class="sb-spacer"></div>
     <!-- Saving is one act on the whole graph, so its background status is
          shown beside the run button rather than on any one task's panel. -->
     <div class="sb-save" id="saveState" data-kind="" hidden></div>
-    <button class="run-btn" id="runBtn">
-      <svg class="ic" aria-hidden="true"><use href="#i-player-play"/></svg> Start server
-    </button>
+    <div class="sb-server">
+      <div class="chat-launch" id="chatLaunch" role="group" aria-label="Visitor chat" hidden>
+        <button class="btn success" id="chatOpen" type="button">
+          <svg class="ic" aria-hidden="true"><use href="#i-message-circle"/></svg> Open chat
+        </button>
+        <button class="btn success" id="chatOptions" type="button" aria-haspopup="dialog"
+                aria-label="Chat options" title="Remote access and visitor sign-in">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="4" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="20" cy="12" r="1"/>
+          </svg>
+        </button>
+      </div>
+      <button class="btn primary" id="runBtn" type="button">
+        <svg class="ic" aria-hidden="true"><use href="#i-player-play"/></svg> Start server
+      </button>
+    </div>
   </div>
   <div class="detail" id="detailPanel"></div>
 </div>

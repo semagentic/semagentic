@@ -123,7 +123,7 @@ file outlives the run, which the minted one is designed not to, so it is an
 option and `read_token_file` holds it to the minted token's length and to the
 characters a URL carries unescaped.
 
-**Open chat uses the editor port.** The browser resolves the built-in
+**Local chat uses the editor port.** The browser resolves the built-in
 chat launch path against its current origin so a single SSH forward works
 even if the client port changes. The listener serves `/chat/` requests on
 bounded worker threads so a visitor's long poll cannot hold up the editor.
@@ -396,14 +396,33 @@ This normalization applies to both inline `mapboxRender` data and JSON resource
 responses, including saved conversations, without modifying stored snapshots.
 Nonempty exclusions and other tools' parameters are preserved.
 
-The built-in Chat server settings handle creating and revoking visitor sign-in
-links, including for new accounts. The editor receives invite codes and built-in chat launch and sign-in links
+The sidebar's **Open chat …** dialog handles creating and revoking visitor
+sign-in links, including for new accounts. The editor receives invite codes
+and built-in chat launch and sign-in links
 without transcript or transport logging. A built-in sign-in code is reusable
 for 24 hours. The container stores its hash and issues separate 24-hour
 sessions. A new code replaces the previous one for that account.
 `revoke_chat_signin` removes the code and all sessions for that account over
-the container's control pipe, independently of saved memory. For channels that require stored
-credentials, the operator enters them through the keychain secret dialog.
+the container's control pipe, independently of saved memory.
+
+With memory on, the built-in server requires a signed-in session. The editor
+keeps the connection choice, selected visitor and latest sign-in URL in tab
+memory for the current server run. **Open chat** uses a valid link for that
+connection or opens the options dialog. The dialog passes `local` or
+`remote` to `chat_signin`. Local links use the editor preview even during
+sharing. For a remote link the dialog checks the local `cloudflared`
+process through `get_channel`. If sharing is idle, it calls `publish_chat`
+and waits for the shared address before requesting the link. The shortcut
+checks that the remote address still matches before navigating. Ending a
+tunnel invalidates the cached remote link and leaves local links intact.
+The editor loads visitor accounts when opening the dialog with memory on.
+Channel settings handle hosting, admission, invitations and chat limits.
+
+With memory off, the shortcut and **Local chat** open an
+anonymous local preview. Only **Start sharing** starts a tunnel in this mode.
+
+For channels that require stored credentials, the operator enters them
+through the keychain secret dialog.
 Root asks the gateway whether a known secret is stored (`secret_present`).
 The workflow input picker receives a boolean, which says nothing about
 whether a provider accepts the token. Built-in hosting needs no stored

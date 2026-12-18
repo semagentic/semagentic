@@ -1431,9 +1431,9 @@ const ALLOWLIST_ICON = "world-search";
 
 const WORKFLOW_PANELS = [
   { panel: "settings", label: "Settings", icon: "adjustments" },
-  { panel: "allowlist", label: "Allowed hosts", icon: ALLOWLIST_ICON },
   { panel: "channels", subpanel: "channel", label: "Channels", icon: "message-chatbot" },
   { panel: "mcp", subpanel: "mcpServer", label: "MCP servers", icon: MCP_ICON },
+  { panel: "allowlist", label: "Allowed hosts", icon: ALLOWLIST_ICON },
 ];
 
 const SYSTEM_PANELS = [
@@ -1505,24 +1505,34 @@ function renderSidebar() {
     panels.append(errorsRow);
   }
 
-  const runBtn = document.getElementById("runBtn");
-  if (runBtn) {
-    const stopping = session.serverActive;
-    // Stopping is always allowed: root suspends every running conversation,
-    // and each carries on when its user next writes.
-    runBtn.disabled = Boolean(session.serverTransition || (!stopping && (!workflow.tasks.length || !session.conn)));
-    runBtn.innerHTML = stopping
-      ? icon("player-stop") + " Stop server"
-      : icon("player-play") + " Start server";
-    runBtn.onclick = () => {
-      if (runBtn.disabled) return;
-      if (session.serverActive) {
-        stopServer();
-      } else {
-        startServer();
-      }
-    };
+  if (session.serverActive && workflow.input === MEMORY_CHANNEL) ensureChannelSettings(MEMORY_CHANNEL);
+  renderServerButtons();
+}
+
+function renderServerButtons() {
+  const running = session.serverActive;
+  const info = channelInfo(MEMORY_CHANNEL);
+  const launch = document.getElementById("chatLaunch");
+  const open = document.getElementById("chatOpen");
+  const options = document.getElementById("chatOptions");
+  launch.hidden = !running || workflow.input !== MEMORY_CHANNEL || !info.settings?.builtin;
+  if (launch.hidden) {
+    closeChatOptions();
+    delete info.chatOptions;
   }
+  open.disabled = options.disabled = Boolean(session.serverTransition || !session.conn);
+  open.onclick = openVisitorChat;
+  options.onclick = openChatOptions;
+
+  const runBtn = document.getElementById("runBtn");
+  // Stopping suspends the conversations and remains available even with no tasks.
+  runBtn.disabled = Boolean(session.serverTransition || (!running && (!workflow.tasks.length || !session.conn)));
+  runBtn.innerHTML = running
+    ? icon("player-stop") + " Stop server"
+    : icon("player-play") + " Start server";
+  runBtn.onclick = () => {
+    if (!runBtn.disabled) return session.serverActive ? stopServer() : startServer();
+  };
 }
 
 /* -- the detail panel ---------------------------------------------------- */
@@ -4006,6 +4016,7 @@ function channelInfo(channel) {
 }
 
 function forgetChannelSettings() {
+  closeChatOptions();
   for (const channel of Object.keys(channelSettings)) delete channelSettings[channel];
   Object.assign(memoryPage, newMemoryPage());
 }
@@ -4074,7 +4085,6 @@ function renderChannelsPanel(panel) {
 
 function renderChannelPanel(panel, channel) {
   const about = CHANNELS[channel];
-  const account = document.getElementById("chatAccount")?.value;
   panel.innerHTML = panelHeader(about.icon, about.label) +
     '<div class="dt-body"><button class="link-btn" id="backToChannels" type="button">' +
     icon("arrow-left") + ' Channels</button>' +
@@ -4083,8 +4093,6 @@ function renderChannelPanel(panel, channel) {
     '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + "</div></div>";
   document.getElementById("backToChannels").onclick = () => selectPanel("channels");
   wireChannelSettings(channel);
-  const field = document.getElementById("chatAccount");
-  if (field && account) field.value = account;
 }
 
 /** The setup steps above the channel's settings. */
@@ -4117,32 +4125,50 @@ function hostingHtml(settings) {
     '</span></label>';
 }
 
-function sharingHtml(settings) {
+function stopSharingHtml() {
+  return '<span class="chat-stop"><button type="button" class="btn" id="launchStopSharing">Stop sharing</button></span>';
+}
+
+function chatLinkHtml(publicUrl = "") {
+  const input = publicUrl ? "launchPublicUrl" : "launchSigninLink";
+  const label = publicUrl ? "Shared chat URL" : "Private sign-in link";
+  const open = publicUrl ? "launchOpenLink" : "launchOpenSignin";
+  return `<span class="chat-link" id="launchLink"${publicUrl ? "" : " hidden"}>` +
+    `<input type="url" class="settings-input mono" readonly id="${input}" aria-label="${label}" value="${esc(publicUrl)}">` +
+    '<span class="chat-link-actions">' +
+    `<button type="button" class="btn success" id="${open}">Open chat</button>` +
+    '<button type="button" class="btn" id="launchCopyLink" aria-label="Copy link">Copy link</button></span></span>';
+}
+
+function visitorTunnelHtml(settings) {
+  if (settings.sharing?.public_url) return '<span>Temporary Cloudflare tunnel active</span>' + stopSharingHtml();
+  return '<span class="panel-note">Creating a remote link starts a temporary Cloudflare tunnel. Requires cloudflared.' +
+    (settings.admission === "anyone" ? "" : " Visitors also need an invitation.") + '</span>';
+}
+
+function chatOptionsHtml(settings) {
+  if (settings.memory?.enabled) {
+    return '<div class="chat-connections" role="radiogroup" aria-label="Connection">' +
+      '<div class="settings-row chat-choice">' +
+      '<label class="settings-key"><input type="radio" name="launchConnection" value="local" aria-describedby="launchLocalHint">Local only</label>' +
+      '<span class="settings-val chat-sharing"><span class="panel-note" id="launchLocalHint">Uses this editor’s address. No tunnel required.</span></span></div>' +
+      '<div class="settings-row chat-choice">' +
+      '<label class="settings-key"><input type="radio" name="launchConnection" value="remote" aria-describedby="launchTunnel">Remote access</label>' +
+      '<span class="settings-val chat-sharing" id="launchTunnel">' + visitorTunnelHtml(settings) + '</span></div></div>' +
+      visitorSigninHtml(settings);
+  }
   const sharing = settings.running && settings.sharing;
   const disabled = sharing ? "" : ' disabled title="Start the built-in chat server first"';
-  const url = sharing?.public_url;
-  const control = url
-    ? '<input class="settings-input mono" readonly id="chatPublicUrl" value="' + esc(url) + '">' +
-      '<button type="button" class="btn" id="chatCopyLink">Copy link</button> ' +
-      '<button type="button" class="btn" id="chatStopSharing">Stop sharing</button>' +
-      '<span class="panel-note">' + (sharing.temporary ? 'Temporary Cloudflare tunnel' :
-        'HTTPS proxy to 127.0.0.1:' + esc(String(sharing.port))) + '</span>'
-    : '<select class="settings-input" id="chatShareMode" aria-label="Connection"' + disabled + '>' +
-      '<option value="temporary">Temporary Cloudflare tunnel</option>' +
-      '<option value="proxy">Custom HTTPS domain</option></select>' +
-      '<button type="button" class="btn" id="chatPublish"' + disabled + '>Start sharing</button>' +
-      '<span id="chatProxyFields" hidden><input class="settings-input" type="url" id="chatOrigin" ' +
-      'aria-label="HTTPS origin" placeholder="Full HTTPS address of your chat site">' +
-      '<input class="settings-input" type="number" id="chatPort" aria-label="Proxy port" ' +
-      'min="1024" max="65535" value="8090" style="max-width:100px">' +
-      '<span class="panel-note">Forward the HTTPS site to this loopback port. Preserve Host and set X-Forwarded-For.</span></span>' +
-      '<span class="panel-note" id="chatTemporaryNote">Requires cloudflared. Traffic passes through Cloudflare.</span>' +
-      (settings.admission === "anyone" ? "" :
-        '<span class="panel-note">The page will be public. Visitors need an invitation to use the workflow.</span>');
-  return '<div class="settings-row"><span class="settings-key">Visitor page</span>' +
-    '<span class="settings-val"><button class="btn" id="chatOpen" type="button"' + disabled + '>Open chat</button></span></div>' +
-    '<div class="settings-row"><span class="settings-key">Remote access</span><span class="settings-val chat-sharing">' +
-    control + '</span></div>' + visitorSigninHtml(settings);
+  const invite = settings.admission === "anyone" ? "" : " Visitors need an invitation to use the workflow.";
+  const control = sharing?.public_url
+    ? chatLinkHtml(sharing.public_url) + stopSharingHtml()
+    : `<button type="button" class="btn" id="launchPublish"${disabled}>Start sharing</button>` +
+      '<span class="panel-note">Temporary Cloudflare tunnel for public testing. Requires cloudflared.' + invite + '</span>';
+  const remote = `<div class="settings-row${sharing?.public_url ? "" : " chat-choice"}"><span class="settings-key">Remote access</span>` +
+    '<span class="settings-val chat-sharing">' + control + '</span></div>';
+  return '<div class="settings-row chat-choice"><span class="settings-key">Local only</span>' +
+    `<span class="settings-val chat-sharing"><button type="button" class="btn success" id="launchLocal"${disabled}>Local chat</button></span></div>` +
+    remote;
 }
 
 function visitorSigninHtml(settings) {
@@ -4150,40 +4176,138 @@ function visitorSigninHtml(settings) {
   const disabled = sharing ? "" : ' disabled title="Start the built-in chat server first"';
   const accounts = (memoryPage.users || []).filter(user => user.account_label);
   const picker = sharing && accounts.length > 0;
-  return '<div class="settings-row"><label class="settings-key" for="chatAccount">Visitor sign-in</label>' +
+  return '<div class="settings-row"><label class="settings-key" for="launchAccount">Visitor sign-in</label>' +
     '<span class="settings-val chat-sharing">' +
     (picker ? '<span class="account-picker">' : "") +
-    '<input class="settings-input" id="chatAccount" aria-label="Stable account ID" maxlength="120" autocomplete="off" ' +
+    '<input class="settings-input chat-account" id="launchAccount" aria-label="Stable account ID" maxlength="120" autocomplete="off" ' +
     'placeholder="Stable account ID" spellcheck="false"' + disabled +
-    (picker ? ' role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="chatAccounts">' +
-      '<button class="combobox-toggle" id="chatAccountToggle" type="button" tabindex="-1" ' +
-      'aria-label="Choose visitor account" aria-expanded="false" aria-controls="chatAccounts"></button>' +
-      '<span class="combobox-options" id="chatAccounts" role="listbox" aria-label="Visitor accounts" hidden>' +
-      accounts.map((user, i) => '<button type="button" class="combobox-option" id="chatAccountOption' + i +
-        '" role="option" tabindex="-1">' + esc(user.account_label) + "</button>").join("") + "</span></span>" : ">") +
-    '<button type="button" class="btn" id="chatSignin"' + disabled + '>Create sign-in link</button>' +
-    '<button type="button" class="btn" id="chatRevokeSignin"' + disabled + '>Revoke sign-in</button>' +
+    (picker ? ' role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="launchAccounts">' +
+      '<button class="combobox-toggle" id="launchAccountToggle" type="button" tabindex="-1" ' +
+      'aria-label="Choose visitor account" aria-expanded="false" aria-controls="launchAccounts"></button>' +
+      '<span class="combobox-options" id="launchAccounts" role="listbox" aria-label="Visitor accounts" hidden>' +
+      accounts.map((user, i) => `<button type="button" class="combobox-option" id="launchAccountOption${i}"` +
+        ' role="option" tabindex="-1">' + esc(user.account_label) + "</button>").join("") + "</span></span>" : ">") +
+    `<button type="button" class="btn" id="launchSignin"${disabled}>Create sign-in link</button>` +
+    `<button type="button" class="btn" id="launchRevokeSignin"${disabled}>Revoke sign-in</button>` +
     '<span class="panel-note">' + (sharing
-      ? 'The link is reusable for 24 hours. Anyone with it can access this account and its memory. A new link replaces the previous one. ' +
-        (sharing.public_url ? 'Uses the shared address.' : 'Uses the local editor address.')
+      ? 'The link is reusable for 24 hours. Anyone with it can access this account and its memory. A new link replaces the previous one.'
       : 'Start the built-in chat server to manage sign-in links.') + '</span>' +
-    '<span id="chatSigninStatus" role="status"></span>' +
-    '<input class="settings-input mono" hidden readonly id="chatSigninLink" aria-label="Private sign-in link">' +
-    '<button type="button" id="chatCopySignin" class="btn" hidden>Copy sign-in link</button>' +
-    '</span></div>';
+    '<span id="launchSigninStatus" role="status"></span>' +
+    chatLinkHtml() + '</span></div>';
+}
+
+function currentSignin(info) {
+  const link = info.chatOptions?.signin;
+  if (!link) return null;
+  if (link.expiresAt <= Date.now() || (link.publicUrl && link.publicUrl !== info.settings?.sharing?.public_url)) {
+    delete info.chatOptions.signin;
+    return null;
+  }
+  // Choosing a different connection doesn't replace the visitor's code.
+  const connection = link.publicUrl ? "remote" : "local";
+  return info.chatOptions.connection === connection ? link : null;
 }
 
 async function openVisitorChat() {
+  const info = channelInfo(MEMORY_CHANNEL);
+  const personal = info.settings?.memory?.enabled;
+  const link = personal && currentSignin(info);
+  if (personal && !link) return openChatOptions();
+  const conn = session.conn;
   const tab = window.open("about:blank", "_blank");
   if (tab) tab.opener = null;
   try {
     if (!tab) throw new Error("Allow pop-ups to open the chat page.");
-    const result = await session.conn.request("open_chat", { channel: MEMORY_CHANNEL });
+    if (link) {
+      // Check the local tunnel process before sending a visitor code to a shared address.
+      const settings = await conn.request("get_channel", { channel: MEMORY_CHANNEL });
+      if (conn !== session.conn || !session.serverActive) return tab.close();
+      info.settings = settings;
+      if (!settings.builtin || !settings.running || !settings.memory?.enabled || currentSignin(info) !== link) {
+        tab.close();
+        return openChatOptions();
+      }
+      tab.location.replace(link.url);
+      return;
+    }
+    const result = await conn.request("open_chat", { channel: MEMORY_CHANNEL });
     tab.location.replace(new URL(result.url, window.location.origin).href);
   } catch (error) {
     tab?.close();
     setState("error", errorText(error));
   }
+}
+
+let chatOptionsDialog = null;
+
+function chatOptionsKey(event) {
+  if (event.key === "Escape" && !event.defaultPrevented) closeChatOptions();
+}
+
+function closeChatOptions() {
+  if (!chatOptionsDialog) return;
+  document.removeEventListener("keydown", chatOptionsKey);
+  chatOptionsDialog.remove();
+  chatOptionsDialog = null;
+  document.getElementById("app").inert = false;
+  document.getElementById("chatOptions").focus();
+}
+
+async function openChatOptions() {
+  const conn = session.conn;
+  const info = channelInfo(MEMORY_CHANNEL);
+  if (chatOptionsDialog || !conn || !session.serverActive || workflow.input !== MEMORY_CHANNEL || !info.settings?.builtin) return;
+  const dialog = document.createElement("div");
+  dialog.className = "confirm";
+  dialog.innerHTML =
+    '<div class="confirm-card chat-options" role="dialog" aria-modal="true" aria-labelledby="chatOptionsTitle">' +
+    '<div class="confirm-title" id="chatOptionsTitle">Open chat' +
+    '<button type="button" class="icon-btn" aria-label="Close chat options" title="Close">' + icon("x") + '</button></div>' +
+    '<div class="channel-settings"><p class="panel-note" role="status">Loading chat options…</p></div>' +
+    '<div class="secrets-error" role="alert"></div></div>';
+  chatOptionsDialog = dialog;
+  dialog.onclick = event => { if (event.target === dialog) closeChatOptions(); };
+  document.addEventListener("keydown", chatOptionsKey);
+  document.getElementById("app").inert = true;
+  document.body.append(dialog);
+  const close = dialog.querySelector("button");
+  close.onclick = closeChatOptions;
+  close.focus();
+  try {
+    const settings = await conn.request("get_channel", { channel: MEMORY_CHANNEL });
+    if (chatOptionsDialog !== dialog || session.conn !== conn) return;
+    info.settings = settings;
+    if (!settings.builtin) {
+      closeChatOptions();
+      renderServerButtons();
+      return;
+    }
+    if (settings.memory?.enabled) {
+      await loadMemoryUsers();
+      if (chatOptionsDialog !== dialog || session.conn !== conn) return;
+    }
+    renderChatOptions(dialog, info);
+  } catch (error) {
+    dialog.querySelector(".channel-settings").replaceChildren();
+    dialog.querySelector('[role="alert"]').textContent = errorText(error);
+  }
+}
+
+function renderChatOptions(dialog, info) {
+  const form = dialog.querySelector(".channel-settings");
+  const personal = info.settings.memory?.enabled;
+  const links = personal ? "remote sign-in links" : "shared links";
+  form.innerHTML = '<p class="panel-note" id="chatOptionsNote">New ' + links +
+    ' may take a few minutes to work the first time.</p>' + chatOptionsHtml(info.settings);
+  showChatOptionsNote(dialog, personal ? info.chatOptions?.connection === "remote" : Boolean(info.settings.sharing?.public_url));
+  wireChatOptions(dialog, info);
+}
+
+function showChatOptionsNote(dialog, visible) {
+  dialog.querySelector("#chatOptionsNote").hidden = !visible;
+  const card = dialog.querySelector('[role="dialog"]');
+  if (visible) card.setAttribute("aria-describedby", "chatOptionsNote");
+  else card.removeAttribute("aria-describedby");
 }
 
 function renderChannelSettings(channel) {
@@ -4202,7 +4326,7 @@ function renderChannelSettings(channel) {
     esc(channelStatus(channel)) + "</span>" +
     ' <button class="icon-btn" id="channelRefresh" type="button" aria-label="Refresh channel and allowed users" title="Refresh channel and allowed users">' +
     icon("refresh") + "</button></span></div>" +
-    (settings?.builtin ? sharingHtml(settings) : about.secrets.map((role) =>
+    (settings?.builtin ? "" : about.secrets.map((role) =>
       '<label class="settings-row"><span class="settings-key">' +
       (role === "SLACK_APP_TOKEN" ? "App token name" : token.charAt(0).toUpperCase() + token.slice(1) + " name") +
       '</span><span class="settings-val">' +
@@ -4262,14 +4386,13 @@ async function loadChannelSettings(channel) {
     info.settings = await session.conn.request("get_channel", { channel });
     if (!info.settings.running) info.liveState = null;
     info.error = "";
-    if (channel === MEMORY_CHANNEL && info.settings.builtin && info.settings.running &&
-        view.panel === "channel" && view.channel === channel) await loadMemoryUsers();
   } catch (error) {
     info.error = errorText(error);
   } finally {
     info.loading = false;
     // A task's Interaction menu and Memory tab depend on the Chat server's settings.
-    if (["channel", "channels", "settings", "task", "jobs"].includes(view.panel)) render();
+    if (["channel", "channels", "settings", "task"].includes(view.panel)) render();
+    else if (channel === MEMORY_CHANNEL) renderServerButtons();
   }
 }
 
@@ -4288,13 +4411,6 @@ function reloadChannelSettings() {
   for (const channel of Object.keys(CHANNELS)) {
     if (channelInfo(channel).settings) loadChannelSettings(channel);
   }
-}
-
-async function copyChatLink(button, field) {
-  try {
-    await navigator.clipboard.writeText(field.value);
-    button.textContent = "Copied";
-  } catch (_) { field.select(); }
 }
 
 /** Let the operator pick a saved account or enter a new ID verbatim. */
@@ -4362,88 +4478,151 @@ function wireAccountPicker(input, toggle, list, changed) {
   };
 }
 
-function wireVisitorSignin() {
-  const node = (id) => document.getElementById(id);
-  const account = node("chatAccount");
-  if (!account || account.disabled) return;
-  const create = node("chatSignin");
-  const revoke = node("chatRevokeSignin");
-  const field = node("chatSigninLink");
-  const copy = node("chatCopySignin");
-  const status = node("chatSigninStatus");
+function wireVisitorSignin(dialog, info, startSharing) {
+  const node = (name) => dialog.querySelector("#launch" + name);
+  const account = node("Account");
+  const create = node("Signin");
+  const revoke = node("RevokeSignin");
+  const field = node("SigninLink");
+  const action = node("OpenSignin");
+  const copy = node("CopyLink");
+  const status = node("SigninStatus");
+  // The server keeps only a hash of the code. Keep the last link in this editor tab
+  // for the current server run, without putting it in browser storage.
+  const draft = info.chatOptions ??= {};
+  const connections = dialog.querySelectorAll('input[name="launchConnection"]');
+  function setLink(url = "") {
+    field.value = url;
+    node("Link").hidden = !url;
+    create.classList.toggle("success", !url);
+  }
+  draft.connection ??= "local";
+  for (const choice of connections) {
+    choice.checked = choice.value === draft.connection;
+    choice.onchange = () => {
+      draft.connection = choice.value;
+      status.textContent = "";
+      showChatOptionsNote(dialog, choice.value === "remote");
+      setLink(currentSignin(info)?.url);
+    };
+  }
+  account.value = draft.account ?? "";
+  setLink(currentSignin(info)?.url);
   function clear() {
-    field.value = status.textContent = "";
-    field.hidden = copy.hidden = true;
-    copy.textContent = "Copy sign-in link";
+    setLink();
+    status.textContent = "";
+    draft.account = account.value;
+    delete draft.signin;
   }
   async function change(revoking) {
     const id = account.value.trim();
     if (!id) return account.focus();
-    if (revoking && !await confirmByTyping({
-      title: "Revoke sign-in",
-      body: "Disable the sign-in link for <b>" + esc(id) + "</b> and sign them out on all devices. Their saved memory stays intact.",
-      word: "revoke", action: "Revoke sign-in",
-    })) return;
-    clear();
-    account.disabled = create.disabled = revoke.disabled = true;
+    if (revoking) {
+      dialog.inert = true;
+      const confirmed = await confirmByTyping({
+        title: "Revoke sign-in",
+        body: "Disable the sign-in link for <b>" + esc(id) + "</b> and sign them out on all devices. Their saved memory stays intact.",
+        word: "revoke", action: "Revoke sign-in",
+      });
+      if (dialog !== chatOptionsDialog) return;
+      dialog.inert = false;
+      if (!confirmed) return revoke.focus();
+    }
+    const params = { channel: MEMORY_CHANNEL, account: id };
+    if (!revoking) params.connection = draft.connection;
+    const share = params.connection === "remote" && !info.settings.sharing.public_url;
+    const stop = node("StopSharing");
+    status.textContent = share ? "Starting remote access…" : "";
+    status.className = "panel-note";
+    account.disabled = create.disabled = revoke.disabled = action.disabled = copy.disabled = true;
+    for (const choice of connections) choice.disabled = true;
+    if (stop) stop.disabled = true;
     try {
-      const result = await session.conn.request(revoking ? "revoke_chat_signin" : "chat_signin",
-        { channel: MEMORY_CHANNEL, account: id }, true);
+      if (share && !(await startSharing())) return;
+      const result = await session.conn.request(revoking ? "revoke_chat_signin" : "chat_signin", params, true);
+      clear();
       if (revoking) {
-        status.className = "panel-note";
         status.textContent = "Sign-in revoked for " + id + ".";
       } else {
-        field.value = new URL(result.url, window.location.origin).href;
-        field.hidden = copy.hidden = false;
-        field.select();
+        setLink(new URL(result.url, window.location.origin).href);
+        const publicUrl = result.url.startsWith("/") ? "" : result.url.split("#", 1)[0];
+        draft.account = id;
+        draft.signin = {url: field.value, publicUrl, expiresAt: Date.now() + 24 * 60 * 60 * 1000};
       }
     } catch (error) {
       status.className = "secrets-error";
       status.textContent = errorText(error);
     } finally {
-      account.disabled = create.disabled = revoke.disabled = false;
+      account.disabled = create.disabled = revoke.disabled = action.disabled = copy.disabled = false;
+      for (const choice of connections) choice.disabled = false;
+      if (account.isConnected) {
+        const currentStop = node("StopSharing");
+        if (currentStop) currentStop.disabled = false;
+        (field.value ? action : account).focus();
+      }
     }
   }
-  const options = node("chatAccounts");
-  if (options?.childElementCount) wireAccountPicker(account, node("chatAccountToggle"), options, clear);
+  const options = node("Accounts");
+  if (options?.childElementCount) wireAccountPicker(account, node("AccountToggle"), options, clear);
   else account.oninput = clear;
   create.onclick = () => change(false);
   revoke.onclick = () => change(true);
-  copy.onclick = () => copyChatLink(copy, field);
 }
 
-function wireHosting(info) {
-  const node = (id) => document.getElementById(id);
+function wireChatOptions(dialog, info) {
+  if (!info.settings.running || !info.settings.sharing) return;
+  const node = (name) => dialog.querySelector("#launch" + name);
+  const personal = info.settings.memory?.enabled;
+  const field = node(personal ? "SigninLink" : "PublicUrl");
+  if (field) {
+    field.onclick = () => field.select();
+    node(personal ? "OpenSignin" : "OpenLink").onclick = () => window.open(field.value, "_blank", "noopener,noreferrer");
+    const copy = node("CopyLink");
+    copy.onclick = () => copyText(field.value, copy);
+  }
+  const shareParams = { mode: "temporary" };
+  async function update(method, params) {
+    info.settings = await session.conn.request(method, { channel: MEMORY_CHANNEL, ...params });
+    currentSignin(info);
+    info.error = "";
+    channelInvite = null;
+  }
+  function wireStop() {
+    node("StopSharing").onclick = (e) => change(e.target, "unpublish_chat", {});
+  }
+  async function startSharing() {
+    await update("publish_chat", shareParams);
+    if (view.panel === "channel" && view.channel === MEMORY_CHANNEL) render();
+    if (dialog !== chatOptionsDialog) return false;
+    if (!info.settings.sharing?.public_url) throw new Error("Sharing stopped before the sign-in link was ready. Try again.");
+    node("Tunnel").innerHTML = visitorTunnelHtml(info.settings);
+    wireStop();
+    node("StopSharing").disabled = true;
+    return true;
+  }
   async function change(button, method, params) {
+    const errorBox = dialog.querySelector('[role="alert"]');
+    errorBox.textContent = "";
     button.disabled = true;
     try {
-      const result = await session.conn.request(method, { channel: MEMORY_CHANNEL, ...params });
-      info.settings = result;
-      info.error = "";
-      channelInvite = null;
+      await update(method, params);
+      if (dialog === chatOptionsDialog) {
+        renderChatOptions(dialog, info);
+        (node("OpenLink") || node("Publish") || node("Account"))?.focus();
+      }
     } catch (error) {
-      info.error = errorText(error);
+      errorBox.textContent = errorText(error);
     } finally {
       button.disabled = false;
     }
-    render();
+    if (view.panel === "channel" && view.channel === MEMORY_CHANNEL) render();
   }
-  node("chatHosting").onchange = (e) => change(e.target, "set_chat_hosting", { builtin: e.target.value === "builtin" });
-  const open = node("chatOpen");
-  if (!open || open.disabled) return;
-  open.onclick = openVisitorChat;
-  wireVisitorSignin();
-  if (info.settings.sharing?.public_url) {
-    node("chatStopSharing").onclick = (e) => change(e.target, "unpublish_chat", {});
-    node("chatCopyLink").onclick = (e) => copyChatLink(e.target, node("chatPublicUrl"));
+  if (info.settings.sharing.public_url) wireStop();
+  if (personal) {
+    wireVisitorSignin(dialog, info, startSharing);
   } else {
-    node("chatShareMode").onchange = (e) => {
-      node("chatProxyFields").hidden = e.target.value !== "proxy";
-      node("chatTemporaryNote").hidden = e.target.value === "proxy";
-    };
-    node("chatPublish").onclick = (e) => change(e.target, "publish_chat", {
-      mode: node("chatShareMode").value, origin: node("chatOrigin").value, port: node("chatPort").valueAsNumber,
-    });
+    node("Local").onclick = openVisitorChat;
+    if (!field) node("Publish").onclick = (e) => change(e.target, "publish_chat", shareParams);
   }
 }
 
@@ -4451,7 +4630,20 @@ function wireChannelSettings(channel) {
   const info = channelInfo(channel);
   ensureChannelSettings(channel);
   document.getElementById("channelRefresh").onclick = () => loadChannelSettings(channel);
-  if (channel === MEMORY_CHANNEL) wireHosting(info);
+  if (channel === MEMORY_CHANNEL) {
+    const hosting = document.getElementById("chatHosting");
+    hosting.onchange = async () => {
+      hosting.disabled = true;
+      try {
+        info.settings = await session.conn.request("set_chat_hosting", { channel, builtin: hosting.value === "builtin" });
+        info.error = "";
+        channelInvite = null;
+      } catch (error) {
+        info.error = errorText(error);
+      }
+      render();
+    };
+  }
   const secrets = document.getElementById("channelSecrets");
   if (secrets) secrets.onclick = async () => {
     await manageSecrets();

@@ -69,8 +69,35 @@ test("the sidebar starts and stops the server", () => {
   assert.equal(run("button.disabled"), false);
   run("button.onclick(); renderSidebar();");
   assert.match(run("button.innerHTML"), /Stop server$/);
+  assert.equal(run('document.getElementById("chatLaunch").hidden'), true);
   run("button.onclick(); renderSidebar();");
   assert.match(run("button.innerHTML"), /Start server$/);
+});
+
+test("the sidebar offers Open chat only for the running built-in Chat server", () => {
+  const run = editor();
+  run(`globalThis.graphProblems = [];
+       workflow.input = MEMORY_CHANNEL;
+       session.conn = {};
+       const info = channelInfo(MEMORY_CHANNEL);
+       const launch = document.getElementById("chatLaunch");
+       const open = document.getElementById("chatOpen");
+       const options = document.getElementById("chatOptions");
+       info.settings = {builtin: true};
+       renderSidebar();`);
+  assert.equal(run("launch.hidden"), true);
+  run("session.serverActive = true; renderSidebar();");
+  assert.equal(run("launch.hidden"), false);
+  assert.equal(run("open.disabled"), false);
+  assert.equal(run("open.onclick === openVisitorChat"), true);
+  assert.equal(run("options.onclick === openChatOptions"), true);
+  run("session.serverTransition = true; renderSidebar();");
+  assert.equal(run("open.disabled"), true);
+  assert.equal(run("options.disabled"), true);
+  run("session.serverTransition = false; info.settings.builtin = false; renderSidebar();");
+  assert.equal(run("launch.hidden"), true);
+  run('info.settings.builtin = true; workflow.input = "telegram"; renderSidebar();');
+  assert.equal(run("launch.hidden"), true);
 });
 
 test("System groups Settings, Visitors and History and keeps History active for open chats", () => {
@@ -85,13 +112,15 @@ test("System groups Settings, Visitors and History and keeps History active for 
        renderSidebar();`);
 
   assert.equal(run("JSON.stringify(labels(workflowRows))"),
-    JSON.stringify(["Settings", "Allowed hosts", "Channels", "MCP servers"]));
+    JSON.stringify(["Settings", "Channels", "MCP servers", "Allowed hosts"]));
   assert.equal(run("JSON.stringify(labels(systemRows))"), JSON.stringify(["Settings", "Visitors", "History"]));
-  assert.match(run("workflowRows.children.at(-1).className"), /\bactive\b/);
-  assert.match(run("workflowRows.children.at(-1).innerHTML"), /1 MCP server needs review/);
+  assert.match(run("workflowRows.children[2].className"), /\bactive\b/);
+  assert.match(run("workflowRows.children[2].innerHTML"), /1 MCP server needs review/);
 
   run('view.panel = "channel"; renderSidebar();');
-  assert.match(run("workflowRows.children.at(-2).className"), /\bactive\b/);
+  assert.match(run("workflowRows.children[1].className"), /\bactive\b/);
+  run('view.panel = "allowlist"; renderSidebar();');
+  assert.match(run("workflowRows.children[3].className"), /\bactive\b/);
   for (const [panel, row] of [["system", 0], ["users", 1], ["jobs", 2], ["run", 2]]) {
     run(`view.panel = "${panel}"; renderSidebar();`);
     assert.match(run(`systemRows.children[${row}].className`), /\bactive\b/);
@@ -210,67 +239,53 @@ test("Chat server uses the chat bubble in Channels and the input picker", () => 
   assert.match(run('inputChannelOption("chat_server")'), /href="#i-message-circle"/);
 });
 
-test("built-in hosting shows visitor controls without a setup card even before startup", () => {
+test("built-in channel settings keep hosting and admission separate from chat options", () => {
   const run = editor();
   run(`const panel = document.getElementById("panel");
-       channelInfo("chat_server").settings = {builtin: true, running: false, sharing: null, admission: "anyone", allow_from: []};
-       renderChannelPanel(panel, "chat_server");`);
-  assert.equal(run('channelReady("chat_server")'), true);
-  assert.equal(run('channelStatus("chat_server")'), "Not running");
-  const html = run("panel.innerHTML");
-  assert.match(html, /Channels<\/button><div class="panel-hdr">Channel settings<\/div>/);
-  assert.doesNotMatch(html, /channel-guide|Built-in chat|channelServiceUrl|channelSecrets|chatPublicUrl/);
-  assert.match(html, /Visitor page[\s\S]*Remote access[\s\S]*Visitor sign-in/);
-  assert.match(html, /id="chatHosting">/);
-  for (const id of ["chatOpen", "chatShareMode", "chatPublish", "chatAccount", "chatSignin", "chatRevokeSignin"]) {
-    assert.match(html, new RegExp('id="' + id + '"[^>]* disabled'));
+       const settings = {builtin: true, running: false, sharing: null, admission: "anyone", allow_from: []};
+       channelInfo("chat_server").settings = settings;`);
+  for (const sharing of [null, {}, {public_url: "https://test.trycloudflare.com/chat/"}]) {
+    run(`settings.sharing = ${JSON.stringify(sharing)};
+         settings.running = Boolean(settings.sharing);
+         renderChannelPanel(panel, "chat_server");`);
+    const html = run("panel.innerHTML");
+    assert.equal(run('channelReady("chat_server")'), true);
+    assert.match(html, /Channels<\/button><div class="panel-hdr">Channel settings<\/div>/);
+    assert.match(html, /chatHosting[\s\S]*channelRefresh[\s\S]*channelAdmission[\s\S]*channelMaxOpen/);
+    assert.equal(html.includes('id="chatHosting" disabled'), Boolean(sharing));
+    assert.doesNotMatch(html, /channel-guide|channelServiceUrl|channelSecrets|chat-sharing|trycloudflare/);
+    assert.doesNotMatch(html, /Remote access|Visitor sign-in|Start sharing|Stop sharing|Create sign-in link|Revoke sign-in/);
   }
 });
 
-test("built-in visitor actions require a live service and sharing is opt-in", () => {
+test("built-in chat options offer visitor sign-in only with memory enabled", () => {
   const run = editor();
-  run('channelInfo("chat_server").settings = {builtin: true, running: true, sharing: null, admission: "anyone", allow_from: []};');
-  const html = () => run('renderChannelSettings("chat_server")');
-  assert.match(html(), /id="chatPublish"[^>]* disabled/);
-  run('channelInfo("chat_server").settings.sharing = {public_url: ""}');
-  assert.doesNotMatch(run('channelGuideHtml("chat_server")'), /channel-guide/);
-  for (const id of ["chatOpen", "chatShareMode", "chatPublish", "chatAccount", "chatSignin", "chatRevokeSignin"]) {
-    assert.match(html(), new RegExp('id="' + id + '"'));
-    assert.doesNotMatch(html(), new RegExp('id="' + id + '"[^>]* disabled'));
-  }
-  assert.doesNotMatch(html(), /message limit|use your model credits/i);
+  run('const settings = {builtin: true, running: true, sharing: {}, admission: "anyone", memory: {enabled: false}};');
+  const html = () => run("chatOptionsHtml(settings)");
+  assert.match(html(), /Local chat[\s\S]*Start sharing/);
+  assert.doesNotMatch(html(), /Visitor sign-in|Create sign-in link/);
+  run('settings.memory.enabled = true;');
+  assert.match(html(), /Local only[\s\S]*Remote access[\s\S]*Visitor sign-in[\s\S]*Create sign-in link/);
   assert.match(html(), /reusable for 24 hours/);
-  run('channelInfo("chat_server").settings.sharing = {public_url: "https://chat.example/chat/", port: 8090};');
-  assert.match(html(), /chatStopSharing/);
-  assert.doesNotMatch(html(), /messages per day|undefined/);
-  assert.doesNotMatch(html(), /chatPublish/);
+  assert.doesNotMatch(html(), /Local chat|Start sharing|Custom HTTPS domain/);
 });
 
-test("visitor sign-in hides links on account changes and confirms revocation", async () => {
+test("changing hosting clears the invite from the previous chat server", async () => {
   const run = editor();
-  run(`const node = id => document.getElementById(id);
-       window.location = new URL("http://localhost:18123/?token=private");
-       const requests = [];
-       session.conn = {request: async (...args) => {
-         requests.push(args);
-         return {url: "/chat/project/open/key#signin=code"};
-       }};
-       node("chatSigninLink").select = () => {};
-       node("chatAccount").value = " Ana ";
-       wireVisitorSignin();`);
-  await run('node("chatSignin").onclick()');
-  assert.equal(run('node("chatSigninLink").value'), "http://localhost:18123/chat/project/open/key#signin=code");
-  run('node("chatAccount").value = "Ben"; node("chatAccount").oninput();');
-  assert.equal(run('node("chatSigninLink").value'), "");
-  assert.equal(run('node("chatCopySignin").hidden'), true);
-  await run('globalThis.confirmByTyping = async () => false; node("chatRevokeSignin").onclick()');
-  assert.equal(run("requests.length"), 1);
-  await run('confirmByTyping = async () => true; node("chatRevokeSignin").onclick()');
+  run(`const requests = [];
+       globalThis.render = () => {};
+       channelInvite = {channel: "chat_server", code: "sample"};
+       session.conn = {request: async (method, params) => { requests.push([method, params]); return {builtin: false}; }};
+       channelInfo("chat_server").settings = {builtin: true, running: false};
+       wireChannelSettings("chat_server");
+       const hosting = document.getElementById("chatHosting");
+       hosting.value = "external";`);
+  await run("hosting.onchange()");
   assert.deepEqual(JSON.parse(run("JSON.stringify(requests)")), [
-    ["chat_signin", {channel: "chat_server", account: "Ana"}, true],
-    ["revoke_chat_signin", {channel: "chat_server", account: "Ben"}, true],
+    ["set_chat_hosting", {channel: "chat_server", builtin: false}],
   ]);
-  assert.match(run('node("chatSigninStatus").textContent'), /revoked for Ben/);
+  assert.equal(run('channelInfo("chat_server").settings.builtin'), false);
+  assert.equal(run("channelInvite"), null);
 });
 
 test("relay status updates an open channel panel without redrawing its fields", () => {
