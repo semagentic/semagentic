@@ -130,6 +130,12 @@ class ChatServerChannel(ChannelPlugin):
         origin = {"in_reply_to": message.reply_to} if _MESSAGE_ID.fullmatch(message.reply_to) else {}
         for text in chat_server_chunks(message.text):
             self._post_reply(message.conversation, {"text": text, **origin}, SEND_TIMEOUT_SECONDS)
+        if ctx.spec.builtin and ctx.spec.rendering == "html":
+            for key in message.maps:
+                if re.fullmatch(r"m_[0-9a-f]{32}", key):
+                    self._post_reply(message.conversation, {
+                        "content": {"type": "mapbox", "id": key}, **origin,
+                    }, SEND_TIMEOUT_SECONDS)
         for image in message.images:
             # Root sends only these types; checked because the chat server is told
             # the type and serves the image under it.

@@ -186,7 +186,7 @@ class _Proxy:
 
     def set_allowlist(self, allowlist): self.allowlist = list(allowlist)
     def allow_provider_url(self, url): self.allowed.append(url)
-    def register_session(self, *args, **kwargs): pass
+    def register_session(self, *args, allowlist=None, **kwargs): self.session_allowlist = allowlist
     def end_session(self, *args, **kwargs): pass
     def network_for(self, session_id): return None
     def release_network(self, session_id): pass
@@ -313,7 +313,19 @@ class _TestCallRig:
 
 def test_a_test_session_on_a_voice_model_allows_only_that_models_host():
     rig = _TestCallRig(_CallBackend())
-    assert [url for url in rig.proxy.allowed] == [f"https://{GEMINI_LIVE_HOST}"]
+    assert GEMINI_LIVE_HOST in rig.proxy.session_allowlist
+    assert not rig.proxy.allowed
+
+
+def test_a_typed_task_test_allows_its_custom_model_and_workflow_hosts_only_in_its_session():
+    declare_graph({"a": {"can_interact": True, "config": {
+        "model": "vllm/my-model", "base_url": "https://models.example.com/v1",
+    }}}, egress_allowlist=["*.example.org"])
+    session, proxy = _session()
+    session.start_node("a", {}, 1, approver=None, test=True)
+    assert "models.example.com" in proxy.session_allowlist
+    assert "*.example.org" in proxy.session_allowlist
+    assert not proxy.allowed
 
 
 def test_a_test_session_on_a_voice_model_is_granted_voice():

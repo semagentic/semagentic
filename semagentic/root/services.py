@@ -32,7 +32,7 @@ class RootServices:
         if set_log_writer is not None:
             set_log_writer(write_conversation_entry)
 
-    def __call__(self, method: str, params: dict, memory=None) -> dict:
+    def __call__(self, method: str, params: dict, memory=None, visitor="") -> dict:
         """Serve one request from a child supervisor.
 
         ``memory`` is the :class:`~semagentic.root.memory.MemoryBinding` root
@@ -52,6 +52,7 @@ class RootServices:
                 node=str(params.get("node") or ""),
                 indexes=_tool_list(params.get("indexes")) or [],
                 memory=memory.grant if memory is not None and params.get("node") == memory.node else None,
+                **({"visitor": visitor} if visitor else {}),
             )
             return {}
         if method == "end_gateway_session":

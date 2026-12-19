@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 from typing import Optional
 
-from ..graph.rendering import RENDER_HTML, RENDERINGS
+from ..graph.rendering import RENDER_HTML, RENDER_STATIC, RENDERINGS
 from ..graph.workflow_settings import INPUT_LOCAL
 from ..relay.spec import (
     ADMISSIONS,
@@ -133,8 +133,9 @@ def set_channel_rendering(channel: str, rendering: str) -> ChannelSpec:
     """Store how tasks show visuals on a built-in channel."""
     if rendering not in RENDERINGS:
         raise EigenError(f"rendering must be one of {', '.join(RENDERINGS)}", code="supervisor.channel_store.rendering_must")
-    check_channel_rendering(channel, rendering)
-    updated = replace(ensure_channel(channel), rendering=rendering)
+    spec = ensure_channel(channel)
+    check_channel_rendering(channel, rendering, builtin=spec.builtin)
+    updated = replace(spec, rendering=rendering)
     write_channel_config(updated)
     return updated
 
@@ -142,7 +143,8 @@ def set_channel_rendering(channel: str, rendering: str) -> ChannelSpec:
 def set_chat_hosting(builtin: bool) -> ChannelSpec:
     spec = ensure_channel(CHAT_SERVER)
     hosts = () if builtin else service_hosts(spec.service_url)
-    updated = replace(spec, builtin=builtin, provider_hosts=hosts)
+    updated = replace(spec, builtin=builtin, provider_hosts=hosts,
+                      rendering=spec.rendering if builtin else RENDER_STATIC)
     write_channel_config(updated)
     return updated
 
@@ -154,7 +156,8 @@ def set_channel_service_url(channel: str, url: str) -> ChannelSpec:
                          code="supervisor.channel_store.service_url_channel")
     address = check_service_url(url)
     spec = ensure_channel(channel)
-    updated = replace(spec, builtin=False, service_url=address, provider_hosts=service_hosts(address))
+    updated = replace(spec, builtin=False, rendering=RENDER_STATIC, service_url=address,
+                      provider_hosts=service_hosts(address))
     if updated != spec:
         # A cursor is a message id of the chat server it was read from. Another
         # service's ids would skip its messages, or hand on none at all.

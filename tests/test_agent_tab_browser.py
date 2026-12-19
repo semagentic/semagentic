@@ -4,11 +4,12 @@ from pathlib import Path
 
 import pytest
 
+from semagentic.web.dashboard import asset_for
+
 
 @pytest.fixture
 def editor():
     playwright = pytest.importorskip("playwright.sync_api", reason="optional browser verification")
-    web = Path(__file__).resolve().parents[1] / "semagentic/web"
     with playwright.sync_playwright() as p:
         if not Path(p.chromium.executable_path).is_file():
             pytest.skip("optional Chromium browser is not installed")
@@ -17,11 +18,10 @@ def editor():
 
             def serve_asset(route):
                 name = route.request.url.rsplit("/", 1)[-1] or "index.html"
+                body, mime = asset_for("/" + name)
                 if name == "app.js":
-                    app = (web / name).read_text(encoding="utf-8")
-                    route.fulfill(body=app.removesuffix("enterApp();\n"), content_type="text/javascript")
-                else:
-                    route.fulfill(path=web / name)
+                    body = body.removesuffix(b"enterApp();\n")
+                route.fulfill(body=body, content_type=mime)
 
             page.route("http://editor.test/**", serve_asset)
             page.goto("http://editor.test/")
@@ -428,7 +428,7 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
 
     def check_copyable(field, expected):
         assert field.input_value() == expected
-        open_button = dialog.get_by_role("button", name="Open chat")
+        open_button = dialog.locator("#launchLink").get_by_role("button", name="Open chat")
         assert not copy.evaluate("el => el.classList.contains('success')")
         assert copy.bounding_box()["y"] == pytest.approx(open_button.bounding_box()["y"], abs=1)
         assert copy.bounding_box()["x"] > open_button.bounding_box()["x"]
@@ -453,7 +453,9 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
         assert note.is_hidden()
         assert dialog.get_attribute("aria-describedby") is None
         assert dialog.get_by_role("button", name="Start sharing").is_enabled()
-        open_link(dialog.get_by_role("button", name="Local chat"), local)
+        local_row = dialog.get_by_role("group", name="Local only")
+        local_button = local_row.get_by_role("button", name="Open chat", exact=True)
+        open_link(local_button, local)
         assert page.evaluate("tunnelsStarted") == 0
         dialog.get_by_role("button", name="Start sharing").click()
         for width in (1280, 360):
@@ -465,13 +467,14 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
             assert stop["y"] > copy.bounding_box()["y"] + copy.bounding_box()["height"]
             assert note.is_visible()
             assert dialog.get_attribute("aria-describedby") == "chatOptionsNote"
-            assert dialog.get_by_role("button", name="Local chat").is_visible()
-            open_link(dialog.get_by_role("button", name="Open chat"), public)
+            open_link(local_button, local)
+            remote_row = dialog.get_by_role("group", name="Remote access")
+            open_link(remote_row.get_by_role("button", name="Open chat", exact=True), public)
             page.keyboard.press("Escape")
             open_link(shortcut, local)
             menu.click()
         dialog.get_by_role("button", name="Stop sharing").click()
-        assert dialog.get_by_role("button", name="Local chat").is_visible()
+        assert local_button.is_visible()
         assert note.is_hidden()
         assert page.evaluate("[linksCreated, tunnelsStarted]") == [0, 1]
         return
@@ -482,7 +485,7 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
     note = dialog.get_by_text("a few minutes")
     assert local_only.is_checked() and not remote.is_checked()
     assert note.is_hidden()
-    assert dialog.get_by_role("button", name="Local chat").count() == 0
+    assert dialog.get_by_role("button", name="Open chat").count() == 0
     assert page.evaluate("[linksCreated, tunnelsStarted]") == [0, 0]
     assert dialog.get_by_role("button", name="Start sharing").count() == 0
     dialog.get_by_role("button", name="Choose visitor account").click()
@@ -698,7 +701,7 @@ def test_chat_controls_only_appear_in_open_chat_before_any_visitor_has_memory(ed
     if memory:
         assert dialog.get_by_role("radio", name="Local only").is_checked()
     assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
-    assert dialog.get_by_role("button", name="Local chat").count() == int(not memory)
+    assert dialog.get_by_role("button", name="Open chat", exact=True).count() == int(not memory)
     assert dialog.get_by_text("Visitor sign-in", exact=True).count() == int(memory)
     assert page.evaluate("visitorLookups") == int(memory)
     if memory:

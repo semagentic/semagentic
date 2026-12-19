@@ -18,6 +18,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import queue
+import re
 import select
 import socket
 import threading
@@ -38,6 +39,8 @@ from .httprequest import (
     mint_token,
     read_http_request,
 )
+
+_VISITOR_HOST = re.compile(r"chat-[a-f0-9]{20}(?:-local)?\.localhost(?::[0-9]{1,5})?")
 
 
 # How long to let the supervisor exit on its own after it has answered
@@ -908,6 +911,8 @@ class SupervisorListener:
         origin = request.header("origin")
         if not host or (request.method == "POST" and not origin):
             return False
+        if _VISITOR_HOST.fullmatch(host):
+            return not origin or origin == "http://" + host
         candidates = ("http://" + host, "https://" + host)
         try:
             return any((not origin or origin == candidate) and
@@ -986,6 +991,9 @@ class SupervisorListener:
                 self._respond(writer, http_response("403 Forbidden", "Invalid visitor request."))
                 return None
             return _Waiting(conn, reader, writer, request)
+        if _VISITOR_HOST.fullmatch(request.header("host")):
+            self._respond(writer, http_response("404 Not Found", _NOT_SERVED))
+            return None
         if not request.wants_upgrade():
             # A browser asking for the page rather than the socket, which is
             # how every session here begins: the page is served from this port
@@ -1055,6 +1063,8 @@ class SupervisorListener:
         ``allowed_origins``, compared by scheme, host and port.
         """
         parsed = urlsplit(origin)
+        if _VISITOR_HOST.fullmatch(parsed.hostname or ""):
+            return False
         if (
             parsed.scheme == "http"
             and parsed.hostname in {"127.0.0.1", "localhost", "::1"}

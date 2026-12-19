@@ -685,6 +685,9 @@ class Root:
                     raise EigenError("admission must be a string", code="root.server.admission_must_string")
                 spec = set_channel_admission(channel, admission)
             if method == "set_channel_rendering":
+                if channel == CHAT_SERVER and running:
+                    raise EigenError("Stop the chat server before changing its rendering mode.",
+                                     code="root.server.chat_rendering_running")
                 rendering = params.get("rendering")
                 if not isinstance(rendering, str):
                     raise EigenError("rendering must be a string", code="root.server.rendering_must_string")
@@ -1523,7 +1526,49 @@ def serve_clients(
     def job_snapshot() -> dict:
         return {"active": server_active, "revision": conversations.revision, "jobs": conversations.jobs()}
 
+    map_reads = threading.BoundedSemaphore(4)
+    tile_reads = threading.BoundedSemaphore(8)
+
+    def resolve_map(event: dict, slots) -> None:
+        conversation = event["conversation"]
+
+        def current():
+            spec = read_channel_config(CHAT_SERVER)
+            if (server_active and spec and spec.builtin and spec.rendering == "html"
+                    and (spec.admission == ADMIT_ANYONE or conversation in spec.allow_from)):
+                return conversations.visitor_map(conversation, event["id"])
+            return None
+
+        result = {}
+        try:
+            owner = session
+            app = current()
+            if owner is not None and app is not None:
+                tile = event.get("tile", "")
+                document = owner.mcp.read_app(app, request_ids.next(), visitor=True, tile=tile)
+                if owner is session and current() is app:
+                    field = "image" if tile else "map"
+                    result = {field: document[field]}
+        except EigenError as error:
+            # Only a fixed failure category can cross into the visitor response.
+            code = error_code(error)
+            if code.startswith("mcp.mapbox."):
+                result = {"failure": code.rsplit(".", 1)[-1]}
+        except KeyError:
+            pass
+        finally:
+            slots.release()
+            relay.send_content(event, result)
+
     def on_relay_event(event: dict) -> None:
+        if event.get("type") == "content_request":
+            # The relay reader also carries messages and end markers.
+            slots = tile_reads if event.get("tile") else map_reads
+            if slots.acquire(blocking=False):
+                threading.Thread(target=resolve_map, args=(event, slots), daemon=True).start()
+            else:
+                relay.send_content(event, {})
+            return
         _remember_relay_event(event)
         if event.get("type") == "channel_state" and session is not None:
             session.dispatcher.send_job_event(event)
@@ -1537,9 +1582,17 @@ def serve_clients(
     def channel_running(channel: str) -> bool:
         return any(spec.channel == channel for spec in relay_channels) and relay.is_running()
 
+    def start_builtin_chat(graph, chat) -> None:
+        # Use the same single open input that ChannelDriver routes messages to.
+        inputs = graph.open_inputs()
+        task_name = inputs[0].partition(":")[0] if len(inputs) == 1 else ""
+        builtin_chat.start(require_signin=chat.memory.enabled, interactive_maps=chat.rendering == "html",
+                           task_name=task_name)
+
     def configure_channels() -> None:
         nonlocal session, channel_driver, relay_channels
-        channel = read_graph().settings.input if server_active else ""
+        graph = read_graph() if server_active else None
+        channel = graph.settings.input if graph is not None else ""
         specs = [ensure_channel(channel)] if channel in DEFAULT_SECRET_KEYS else []
         if specs:
             if session is None:
@@ -1579,8 +1632,9 @@ def serve_clients(
             # An empty map disables channel admission.
             channel_driver.specs = {}
         use_builtin = bool(specs and specs[0].builtin)
+        conversations.interactive_maps = use_builtin and specs[0].rendering == "html"
         if use_builtin:
-            builtin_chat.start(require_signin=specs[0].memory.enabled)
+            start_builtin_chat(graph, specs[0])
         try:
             relay_channels = _configure_relay(relay, proxy, relay_tokens, active=server_active,
                                               chat_socket=builtin_chat.relay_socket if use_builtin else "")
@@ -1662,7 +1716,7 @@ def serve_clients(
             if graph.settings.input == CHAT_SERVER:
                 chat = ensure_channel(CHAT_SERVER)
                 if chat.builtin:
-                    builtin_chat.start(require_signin=chat.memory.enabled)
+                    start_builtin_chat(graph, chat)
             prepare_workflow_code(graph)
             arm_schedules()
         except EigenError as e:

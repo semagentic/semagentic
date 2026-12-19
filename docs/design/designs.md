@@ -125,7 +125,9 @@ characters a URL carries unescaped.
 
 **Local chat uses the editor port.** The browser resolves the built-in
 chat launch path against its current origin so a single SSH forward works
-even if the client port changes. The listener serves `/chat/` requests on
+even if the client port changes. A redirect to a project-specific
+`*.localhost` hostname gives the visitor page its own origin. The
+listener rejects editor assets and upgrades there and serves `/chat/` requests on
 bounded worker threads so a visitor's long poll cannot hold up the editor.
 [Chat preview](chat-server.md#built-in-hosting) serves the packaged page
 and script, and forwards visitor data to a dedicated socket. Public sharing
@@ -310,9 +312,8 @@ the chat server channel below.
 
 **How a conversation shows visuals is a channel setting, and it reaches the model
 through the system prompt.** Some tools return the same map or chart two ways:
-an interactive HTML view, or a static image. A chat service shows images and not
-HTML, so the choice belongs to where the user reads the conversation, not to the
-workflow's author. `ChannelSpec.rendering` is `html` or `static`, and starts at
+an interactive HTML view, or a static image. `ChannelSpec.rendering` is
+`html` or `static`, and starts at
 `static`. The browser, a workflow whose input is `local`, is always `html` and
 has no setting. Its read-only MCP Apps host supports Mapbox; other visuals use
 static images. `rendering_for_input()` in `supervisor/channel_store.py` answers for
@@ -374,14 +375,44 @@ gateway grant. The gateway verifies the live tool fingerprint. This works
 after the producing node has ended. HTML responses are at most 1 MiB and are
 unlogged on both gateway and browser transports, because the HTML can contain
 a Mapbox public browser token. No app HTML is stored in workspaces or on disk.
-The browser caches up to eight app documents for five minutes, keyed by
+The editor caches up to eight app documents for five minutes, keyed by
 tool and server/approval context, and clears them when redrawing the conversation.
 
-The app lives in an opaque-origin iframe with `sandbox="allow-scripts"`, no
+The [built-in visitor page](chat-server.md#built-in-hosting) loads each
+published map afresh by opaque ID through the private relay. Only the
+hosted `https://mcp.mapbox.com/mcp` server's `render_map_tool` can supply
+that viewer. Root and the gateway both check this restriction. A visitor
+task's grant cannot fetch app documents. Root registers a separate
+short-lived viewer grant over the control pipe. This grant cannot call tools.
+Only the gateway reads the configured MCP secret. It checks tool results,
+resources and map responses for credentials. At open it verifies the live
+tool fingerprint and resolves the saved `mapboxRender` payload, including
+deferred GeoJSON and route or search inputs. Only root can supply the
+snapshot. The gateway builds each Directions or Search request itself.
+The installed visitor viewer draws the returned data using Leaflet 1.9.4.
+
+The temporary viewer proxy session permits the approved MCP host and
+`api.mapbox.com`. Tile sessions permit only `api.mapbox.com`. These
+provider grants leave the workflow's task allowlist unchanged. Each tile
+uses the same publication and approval checks as the open, without an
+MCP resource fetch. The gateway accepts a fixed style and bounded tile
+coordinates, rejects redirects and returns only a bounded PNG or JPEG
+as an image data URL. Map requests and replies omit private payloads
+from logs. Upstream URLs, headers and errors stay inside the gateway.
+
+Root binds interactive visitor grants to the built-in chat ID. The
+gateway counts MCP calls across these grants in a sliding minute, with
+limits of 40 calls per chat, eight render or static image calls per chat,
+and 240 total per project. Replacing a sandbox preserves the counts.
+The gateway process owns this state. The built-in server applies separate
+[map and tile limits](chat-server.md#built-in-hosting).
+
+The direct editor app lives in an opaque-origin iframe with `sandbox="allow-scripts"`, no
 same-origin privilege, and a host-supplied CSP allowing only Mapbox's API and
 events origins, inline application code/styles and blob workers. It gets no
 editor token. The bridge accepts messages only from that iframe, supports
-MCP Apps initialization, tool-result delivery, bounded resizing, and reads
+MCP Apps initialization, tool-result delivery, bounded resizing, user-activated
+fullscreen requests and reads
 of the saved resource snapshot. Tool calls, navigation and other requests are
 refused. Closing a panel or leaving the conversation removes its frame and
 message listener. Browser tile/API traffic is outside the container's egress
@@ -418,8 +449,8 @@ tunnel invalidates the cached remote link and leaves local links intact.
 The editor loads visitor accounts when opening the dialog with memory on.
 Channel settings handle hosting, admission, invitations and chat limits.
 
-With memory off, the shortcut and **Local chat** open an
-anonymous local preview. Only **Start sharing** starts a tunnel in this mode.
+With memory off, the sidebar shortcut and **Open chat** beside **Local only**
+open an anonymous local preview. Only **Start sharing** starts a tunnel in this mode.
 
 For channels that require stored credentials, the operator enters them
 through the keychain secret dialog.
@@ -990,9 +1021,14 @@ follow its text, each posted as a reply of its own with its own `reply_id`, so
 one request carries at most one image of root's ten-MiB limit. The plugin
 sends only the types in `IMAGE_EXTENSIONS`, checked again because the chat server
 serves the image under the type it is told, and cuts `alt` to 1,000
-characters. The page shows images and no interactive visuals, so
-`check_channel_rendering` holds the chat server channel's rendering at `static`, and the
-model is steered to a map tool's static image.
+characters. `check_channel_rendering` restricts external Chat server
+hosting to `static`. Built-in hosting can also deliver typed Mapbox
+references when the operator selects interactive rendering.
+
+For built-in hosting, root uses the same single open input as
+`ChannelDriver` to identify the interactive task at startup. The visitor
+page gets the task name from its session and labels replies as it renders
+them. The message store and relay keep the `agent` role.
 
 **Max concurrent chats** sets `ChannelSpec.max_open_chats` to a whole number
 from 1 to 1,000. All relay channels share `DEFAULT_MAX_OPEN_CHATS` (100).
@@ -3179,6 +3215,13 @@ built-in search-backend hosts. The running workflow's `egress_allowlist` entries
 extend that baseline rather than replacing it. A session also adds its configured
 non-loopback model endpoint, which comes from supervisor-resolved configuration
 and is therefore distinct from an arbitrary URL a model supplies to `WebFetch`.
+
+A task's **Test** session can start before any graph pass and can outlive
+other tests and conversations. At startup the supervisor registers the
+baseline, the saved workflow's host patterns and that task's model host
+on the test's own managed proxy session. The sandbox and gateway use the
+same grant. Replacing the project policy during a graph pass leaves those
+test grants intact. Ending the test revokes its grant.
 
 An `egress_allowlist` entry is a host pattern, because the proxy matches hosts
 only. `normalized_allowlist` cuts an entry typed as a URL back to its host, and

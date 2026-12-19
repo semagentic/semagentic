@@ -172,6 +172,29 @@ def test_invalid_invite_is_refused_without_starting_a_conversation():
     assert relay.sent == [OutboundMessage("telegram", "42", "This invite is not valid.", reply_to="9")]
 
 
+def test_signed_in_visitor_can_redeem_an_invite_in_the_refused_chat():
+    declare_graph({"navigator": {"can_interact": True}}, input="chat_server")
+    spec = set_channel_admission("chat_server", "invited")
+    conversations, relay = FakeConversations(), FakeRelay()
+    driver = ChannelDriver(relay, {"chat_server": spec}, conversations=conversations)
+
+    def send(mid, text, chat="~c_0000000000000001"):
+        msg = InboundMessage("chat_server", chat, chat, mid, text, reply_to=mid, user_account="\0builtin:ana")
+        driver.on_event(msg.to_wire())
+        return msg
+
+    send("1", "hey")
+    assert "invitation" in relay.sent[-1].text and "/invite CODE" in relay.sent[-1].text
+    code, _ = create_invite("chat_server")
+    send("2", "/invite " + code)
+    assert relay.sent[-1].text == "You're connected."
+    assert conversations.submitted == []
+    accepted = send("3", "hey")
+    send("4", "hey", chat="~c_0000000000000002")
+    assert conversations.submitted == [(accepted, "navigator:input")]
+    assert "/invite CODE" in relay.sent[-1].text
+
+
 def test_a_change_to_who_is_admitted_applies_to_the_next_message():
     declare_graph({"operator": {"can_interact": True}}, input="telegram")
     write_channel_config(ChannelSpec(channel="telegram", secret_key="TELEGRAM_BOT_TOKEN"))

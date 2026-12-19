@@ -8,8 +8,8 @@ version = "0.1.0"
 description = "Agentic workflow harness designed for agent security and AI safety."
 readme = "README.md"
 requires-python = ">=3.10"
-# The wheel also contains SIL-licensed fonts and CC-licensed brand icons.
-license = "MIT AND OFL-1.1 AND CC-BY-4.0"
+# The wheel also includes Leaflet, SIL-licensed fonts and CC-licensed brand icons.
+license = "MIT AND BSD-2-Clause AND OFL-1.1 AND CC-BY-4.0"
 license-files = ["LICENSE", "NOTICE.md"]
 keywords = ["agent", "llm", "cli", "anthropic", "openai", "ollama", "qwen"]
 # Runtime dependency for keychain-backed API-key storage.
@@ -60,7 +60,7 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-"chat_serv" = ["static/*.html", "static/*.js"]
+"chat_serv" = ["static/*.html", "static/*.js", "static/vendor/*"]
 # The client's own files, which are the whole of what it serves. Not optional:
 # without them the supervisor's client port answers a browser with a 404
 # instead of a page. The fonts are in that list because the page is served

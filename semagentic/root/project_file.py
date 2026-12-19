@@ -475,7 +475,7 @@ def _channels_from_document(raw: Any, where: str) -> Dict[str, ChannelSettings]:
             raise EigenError(f"{where}: channel {channel}: only the chat server channel has memory",
                              code="root.project_file.channel_memory")
         try:
-            check_channel_rendering(channel, rendering)
+            check_channel_rendering(channel, rendering, builtin=builtin)
             if service_url:
                 service_url = check_service_url(service_url)
             max_open_chats = stored_max_open_chats(settings)

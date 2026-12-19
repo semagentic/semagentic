@@ -4142,13 +4142,17 @@ function chatLinkHtml(publicUrl = "") {
 
 function visitorTunnelHtml(settings) {
   if (settings.sharing?.public_url) return '<span>Temporary Cloudflare tunnel active</span>' + stopSharingHtml();
-  return '<span class="panel-note">Creating a remote link starts a temporary Cloudflare tunnel. Requires cloudflared.' +
-    (settings.admission === "anyone" ? "" : " Visitors also need an invitation.") + '</span>';
+  return '<span class="panel-note">Creating a remote link starts a temporary Cloudflare tunnel. Requires cloudflared.</span>';
 }
 
 function chatOptionsHtml(settings) {
+  const invite = settings.admission === "invited"
+    ? '<p class="panel-note">Invited users only. In Channels → Chat server, click <strong>Create invite</strong>. ' +
+      'Have the visitor send <code>/invite CODE</code> in this chat' +
+      (settings.memory?.enabled ? ' after signing in.' : '.') + '</p>'
+    : "";
   if (settings.memory?.enabled) {
-    return '<div class="chat-connections" role="radiogroup" aria-label="Connection">' +
+    return invite + '<div class="chat-connections" role="radiogroup" aria-label="Connection">' +
       '<div class="settings-row chat-choice">' +
       '<label class="settings-key"><input type="radio" name="launchConnection" value="local" aria-describedby="launchLocalHint">Local only</label>' +
       '<span class="settings-val chat-sharing"><span class="panel-note" id="launchLocalHint">Uses this editor’s address. No tunnel required.</span></span></div>' +
@@ -4159,15 +4163,16 @@ function chatOptionsHtml(settings) {
   }
   const sharing = settings.running && settings.sharing;
   const disabled = sharing ? "" : ' disabled title="Start the built-in chat server first"';
-  const invite = settings.admission === "anyone" ? "" : " Visitors need an invitation to use the workflow.";
   const control = sharing?.public_url
     ? chatLinkHtml(sharing.public_url) + stopSharingHtml()
     : `<button type="button" class="btn" id="launchPublish"${disabled}>Start sharing</button>` +
-      '<span class="panel-note">Temporary Cloudflare tunnel for public testing. Requires cloudflared.' + invite + '</span>';
-  const remote = `<div class="settings-row${sharing?.public_url ? "" : " chat-choice"}"><span class="settings-key">Remote access</span>` +
+      '<span class="panel-note">Temporary Cloudflare tunnel for public testing. Requires cloudflared.</span>';
+  const remote = `<div class="settings-row${sharing?.public_url ? "" : " chat-choice"}" role="group" aria-labelledby="launchRemoteLabel">` +
+    '<span class="settings-key" id="launchRemoteLabel">Remote access</span>' +
     '<span class="settings-val chat-sharing">' + control + '</span></div>';
-  return '<div class="settings-row chat-choice"><span class="settings-key">Local only</span>' +
-    `<span class="settings-val chat-sharing"><button type="button" class="btn success" id="launchLocal"${disabled}>Local chat</button></span></div>` +
+  return invite + '<div class="settings-row chat-choice" role="group" aria-labelledby="launchLocalLabel">' +
+    '<span class="settings-key" id="launchLocalLabel">Local only</span>' +
+    `<span class="settings-val chat-sharing"><button type="button" class="btn success" id="launchLocal"${disabled}>Open chat</button></span></div>` +
     remote;
 }
 
@@ -4368,12 +4373,13 @@ function renderChannelSettings(channel) {
       (settings?.sharing?.public_url ? "Copy includes the chat link. " : "") + "Share this once. " + (about.inviteShare || "The recipient sends it to your bot in " + about.label + ".") +
       "</span></div>" : "") +
     "</span></div>") +
-    (about.staticOnly ? "" :
+    (about.staticOnly && !settings?.builtin ? "" :
     '<div class="settings-row"><label class="settings-key" for="channelRendering">Rendering mode</label>' +
     '<span class="settings-val"><select class="settings-input" id="channelRendering"' +
-    (settings ? "" : " disabled") + ">" +
+    (!settings || (settings.builtin && settings.running) ? " disabled" : "") + ">" +
     '<option value="static"' + (html ? "" : " selected") + ">Static</option>" +
     '<option value="html"' + (html ? " selected" : "") + ">Interactive</option></select>" +
+    (settings?.builtin ? '<span class="panel-note">Interactive maps use your Mapbox account for routes and tiles. The gateway keeps the key private. Stop the server to change this setting.</span>' : "") +
     "</span></div>") +
     (error ? '<p class="secrets-error">' + esc(error) + "</p>" : "");
 }
@@ -4672,7 +4678,7 @@ function wireChannelSettings(channel) {
     render();
   };
   const rendering = document.getElementById("channelRendering");
-  if (rendering && !CHANNELS[channel].staticOnly) rendering.onchange = async (event) => {
+  if (rendering) rendering.onchange = async (event) => {
     try {
       info.settings = await session.conn.request("set_channel_rendering", { channel, rendering: event.target.value });
       info.error = "";

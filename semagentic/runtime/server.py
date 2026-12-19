@@ -112,8 +112,8 @@ def serialize_agent_event(ev) -> dict:
 _VISUALS = {
     RENDER_HTML: (
         "Show maps and charts as interactive views. "
-        "Use the tool that returns an interactive view, not a static image. "
-        "The user sees the view beside that tool's result. "
+        "Use the tool that returns an interactive view unless the user requests a static image. "
+        "Send a useful text summary with Emit after rendering the view. "
         "Do not attach the view, or a reference to it, as an image. "
         "If no tool returns an interactive view, use a tool that returns an image."
     ),

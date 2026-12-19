@@ -660,7 +660,8 @@ def _serve_tool_frame(
             elif method == "mcp_review":
                 result = grant.review_tools(_read_custom_secret)
             else:
-                result = grant.read_app(req.get("tool"), req.get("hash"), _read_custom_secret)
+                result = grant.read_app(req.get("tool"), req.get("hash"), _read_custom_secret,
+                                        map_request=req.get("map_request"))
             _emit({
                 "rid": rid, "ok": True, "result": result,
                 **({"unlogged": True} if method != "mcp_review" else {}),
@@ -818,7 +819,10 @@ class ToolChannel:
         # own conversation could file its entries in somebody else's log. The
         # session was registered over the pipe, which only the supervisor writes.
         _log_tag.set(self._sessions.tag_for(req.get("session_id")))
-        _log(_AGENT, "gate", req, "receive")
+        logged = req
+        if req.get("method") == "mcp_app" and "map_request" in req:
+            logged = {k: v for k, v in req.items() if k != "map_request"}
+        _log(_AGENT, "gate", logged, "receive")
 
         method = req.get("method")
         if method not in _TOOL_METHODS:

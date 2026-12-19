@@ -9,11 +9,21 @@ import re
 from ..runtime.errors import ToolError
 
 MAPBOX_APP_URI = "ui://mapbox/map-app/index.html"
+MAPBOX_ENDPOINT = "https://mcp.mapbox.com/mcp"
 APP_MIME_TYPE = "text/html;profile=mcp-app"
 MAX_APP_BYTES = 1024 * 1024
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 MAX_RESOURCES = 16
 _REF = re.compile(r"mapbox://[^\s<>\"\\]+")
+_MAPBOX_TOKEN = re.compile(r"(?:pk|sk|tk)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+
+
+def visitor_data(data: dict, credential: str) -> dict:
+    """Reject credentials in visitor results, resources, diagnostics and map data."""
+    encoded = json.dumps(data)
+    if (credential and json.dumps(credential)[1:-1] in encoded) or _MAPBOX_TOKEN.search(encoded):
+        raise ToolError("Mapbox returned a credential in visitor data")
+    return data
 
 
 def app_context(server: dict, fingerprint: str) -> str:

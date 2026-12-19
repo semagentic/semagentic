@@ -250,6 +250,7 @@ class GatewayProcess:
         node: str = "",
         indexes: Sequence[str] = (),
         memory: Optional[MemoryGrant] = None,
+        visitor: str = "",
     ) -> None:
         """Tell the gateway a session exists, what will prove it, and what it may call.
 
@@ -293,6 +294,7 @@ class GatewayProcess:
                         {"name": source, "path": str(index_path(node, source))} for source in indexes
                     ],
                     **({"memory": memory.to_wire()} if memory is not None else {}),
+                    **({"visitor": visitor} if visitor else {}),
                 },
             },
         )
@@ -328,14 +330,16 @@ class GatewayProcess:
 
     def read_mcp_app(
         self, spec: McpServerSpec, tool: str, fingerprint: str,
-        rid: Optional[int], proxy: str = "",
+        rid: Optional[int], proxy: str = "", *, visitor: bool = False, map_request: Optional[dict] = None,
     ) -> dict:
-        """Fetch only a granted tool's approved app document, without logging HTML."""
-        return self._mcp_request(spec, rid, proxy, app_tool=tool, app_hash=fingerprint)
+        """Read a granted tool's editor document or a visitor map through the gateway."""
+        return self._mcp_request(spec, rid, proxy, app_tool=tool, app_hash=fingerprint,
+                                 visitor=visitor, map_request=map_request)
 
     def _mcp_request(
         self, spec: McpServerSpec, rid: Optional[int], proxy: str = "",
-        *, app_tool: Optional[str] = None, app_hash: str = "",
+        *, app_tool: Optional[str] = None, app_hash: str = "", visitor: bool = False,
+        map_request: Optional[dict] = None,
     ) -> dict:
         """Review tools or read an approved app through a temporary socket grant.
 
@@ -350,16 +354,16 @@ class GatewayProcess:
         """
         session_id = "mcp-review/" + secrets.token_hex(8)
         token = secrets.token_urlsafe(32)
+        grant = session_grant([app_tool], []) if app_tool is not None else {"allowed": [], "review": spec.to_dict()}
+        if visitor:
+            grant["visitor_viewer"] = True
         resp = self._call({
             "rid": rid,
             "method": "register_session",
             "session_id": session_id,
             "token": token,
             "proxy": proxy,
-            "tools": (
-                session_grant([app_tool], []) if app_tool is not None
-                else {"allowed": [], "review": spec.to_dict()}
-            ),
+            "tools": grant,
         })
         self._raise_for_status(resp, "gateway refused to start the review")
         self._sessions.add(session_id)
@@ -369,6 +373,7 @@ class GatewayProcess:
                 "rid": rid, "method": "mcp_app" if app_tool is not None else "mcp_review",
                 "session_id": session_id, "token": token,
                 **({"tool": app_tool, "hash": app_hash} if app_tool is not None else {}),
+                **({"map_request": map_request} if visitor else {}),
             }
             try:
                 with socket.create_connection((host, port), timeout=_REVIEW_TIMEOUT_SECONDS) as conn:

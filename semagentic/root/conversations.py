@@ -50,7 +50,7 @@ import tempfile
 import threading
 import time
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -62,6 +62,8 @@ from ..graph.media import MAX_IMAGE_BYTES, MEDIA_DIR, Attachment, is_media_id, w
 from ..graph.spec import GraphSpec
 from ..graph.workflow_config import load_workflow, write_workflow
 from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS, DEFAULT_SUSPENDED_TIMEOUT_MINUTES
+from ..mcp.apps import MAPBOX_APP_URI
+from ..mcp.spec import split_tool_name
 from ..relay.message import InboundMessage, OutboundImage, OutboundMessage
 from ..relay.spec import CHAT_SERVER
 from ..runtime.errors import EigenError, MemoryIdentityError
@@ -119,6 +121,8 @@ class _Pending:
     call: str = ""
     # Whether the conversation ends when this pass does, because the user hung up.
     end_when_done: bool = False
+    maps: list[str] = field(default_factory=list)
+    map_error: bool = False
 
 
 @dataclass
@@ -146,6 +150,7 @@ class ConversationSupervisors:
                  on_scheduled_outcome=None, on_events=None, browser_attached=None):
         self.service = service
         self.relay = relay
+        self.interactive_maps = False
         self.process_factory = process_factory
         self.on_job_event = on_job_event
         self.browser_attached = browser_attached or (lambda: False)
@@ -960,11 +965,14 @@ class ConversationSupervisors:
         self._idle_seconds[key] = minutes * SECONDS_PER_MINUTE
         settings = system_settings()
         audit_log_path = str(_audit_log_path(root)) if settings.resolved_audit_mode() else None
+        service = partial(self.service, memory=binding) if binding is not None else self.service
+        if self.interactive_maps and message.channel == CHAT_SERVER and message.conversation.startswith("~"):
+            service = partial(service, visitor=message.conversation)
         child = self.process_factory(
             str(root),
             audit_log_path=audit_log_path,
             log_path=settings.log_path,
-            service=partial(self.service, memory=binding) if binding is not None else self.service,
+            service=service,
             on_event=lambda event: self._event(child, event),
         )
         child.start(rid)
@@ -1024,6 +1032,54 @@ class ConversationSupervisors:
                         child.answer_approval(approval["approval_id"], False)
                     self._publish(job)
 
+    def _visitor_event(self, pending: _Pending, event: dict) -> dict:
+        """Publish only the interactive task's renders when that turn sends a reply."""
+        event = dict(event)
+        event.pop("published_maps", None)
+        event.pop("visitor_map", None)
+        node = event.get("node")
+        if not self.interactive_maps or not node or pending.endpoint != f"{node}:input":
+            return event
+        kind = event.get("type")
+        if kind == "tool_result":
+            name = event.get("name")
+            parts = split_tool_name(name)
+            if not parts or parts[1] != "render_map_tool":
+                return event
+            app = event.get("app")
+            if (event.get("is_error") or not isinstance(app, dict) or "error" in app
+                    or app.get("tool") != name or app.get("uri") != MAPBOX_APP_URI):
+                pending.map_error = True
+            elif len(pending.maps) < 4:
+                event["visitor_map"] = "m_" + secrets.token_hex(16)
+                pending.maps.append(event["visitor_map"])
+        elif kind == "output":
+            output = event.get("output") or {}
+            if output.get("node") == node and output.get("port") == "output":
+                if pending.maps:
+                    event["published_maps"] = pending.maps
+                elif pending.map_error:
+                    event["output"] = {**output, "text": (str(output.get("text") or "") +
+                                       "\n\nMap unavailable. Ask for a new route or a static map.").strip()}
+                pending.maps, pending.map_error = [], False
+        elif kind == "agent_finished":
+            pending.maps, pending.map_error = [], False
+        return event
+
+    def visitor_map(self, conversation: str, key: str) -> dict:
+        """Resolve a publication in the current chat, including while frozen."""
+        with self._jobs_lock:
+            job_id = self._job_of.get((CHAT_SERVER, conversation))
+            job = self._jobs.get(job_id)
+            if self.interactive_maps and conversation.startswith("~") and job:
+                published = False
+                for event in reversed(job["events"]):
+                    if event.get("type") == "output" and key in event.get("published_maps", ()):
+                        published = True
+                    if published and event.get("type") == "tool_result" and event.get("visitor_map") == key:
+                        return event["app"]
+        raise EigenError("Map is no longer available in this chat.", code="root.conversations.map_unavailable")
+
     def _event(self, child: SupervisorProcess, frame: dict) -> None:
         if frame.get("type") == "workflow_approval":
             self._workflow_approval(child, frame)
@@ -1036,6 +1092,10 @@ class ConversationSupervisors:
         nested = frame.get("event") or {}
         event = nested.get("event") or {}
         pending = self._pending.get(child)
+        maps = ()
+        if pending and pending.message.channel == CHAT_SERVER and pending.message.conversation.startswith("~"):
+            event = self._visitor_event(pending, event)
+            maps = tuple(event.get("published_maps", ()))
         # ``submit`` recorded the prompt before handing the pass over. The
         # child's copy of it would show one prompt twice.
         if pending is not None and event.get("type") != "workflow_prompt":
@@ -1073,16 +1133,16 @@ class ConversationSupervisors:
         # only a chat service is sent the bytes.
         if _is_chat(message.channel):
             images = _outbound_images(Path(child.execution_root), attachments)
-            said = bool(text or images)
+            said = bool(text or images or maps)
         else:
             images = ()
             said = bool(text or attachments)
         if said:
             pending.replied = True
-        if (text or images) and message.channel != SCHEDULE_CHANNEL:
+        if (text or images or maps) and message.channel != SCHEDULE_CHANNEL:
             self.relay.send(OutboundMessage(
                 message.channel, message.conversation, without_media_links(text),
-                reply_to=message.reply_to, images=images,
+                reply_to=message.reply_to, images=images, maps=maps,
             ))
 
     def _call_audio_out(self, child: SupervisorProcess, frame: dict) -> None:

@@ -120,6 +120,11 @@ class RelayProcess:
     def send(self, message: OutboundMessage) -> bool:
         return self._enqueue(message.to_wire())
 
+    def send_content(self, request: dict, result: dict) -> bool:
+        return self._enqueue({"type": "content_response", "unlogged": True, "result": result,
+                              "conversation": request["conversation"], "request": request["request"],
+                              "id": request["id"]})
+
     def unlock(self, passphrase: str) -> bool:
         # Counted as unlocked once queued, so the next ``locked`` does not
         # race the relay's reply. The gateway has already opened the same

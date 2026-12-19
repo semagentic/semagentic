@@ -1,9 +1,22 @@
 # Semagentic user's guide
 
-Install Semagentic, store credentials, and run a workflow on your own machine.
-For implementation details, see [designs.md](../design/designs.md); for the
-design and planned features, see
-[semagentic-architecture.md](../design/semagentic-architecture.md).
+Semagentic lets you build and run AI workflows on your computer. Each project
+is a folder containing one workflow. A workflow can be a single task that
+answers questions or several tasks that pass work to one another. For each
+task, you choose a model, write instructions, and decide which tools it can use.
+
+- **New here?** [Install Semagentic](#install), [connect a model](#api-keys),
+  then [start your first chat](#start-your-first-chat).
+- **Returning to a project?** [Reopen it](#running) with `semagentic serve`.
+- **Sharing a workflow?** Set up a [visitor page](#chat-server) or connect
+  a [messaging app](#channels).
+- **Automating work?** [Run a task on a schedule](#running-on-a-schedule)
+  and [publish its files](#publishing-files).
+
+For implementation details, see the [design guide](../design/designs.md).
+The [architecture](../design/semagentic-architecture.md) also covers planned features.
+
+**Contents**
 
 - [Requirements](#requirements)
 - [Install](#install)
@@ -11,6 +24,9 @@ design and planned features, see
   - [Docker containers](#docker-containers)
   - [The server, and the address it prints](#the-server-and-the-address-it-prints)
   - [Running with nobody at the editor](#running-with-nobody-at-the-editor)
+- [Secrets](#secrets)
+  - [API keys](#api-keys)
+  - [Where secrets are stored](#where-secrets-are-stored)
 - [The workflow editor](#the-workflow-editor)
   - [Agent tab](#agent-tab)
   - [Starting a workflow](#starting-a-workflow)
@@ -62,9 +78,6 @@ design and planned features, see
   - [Discord](#discord)
   - [Slack](#slack)
   - [Relay destinations](#relay-destinations)
-- [Secrets](#secrets)
-  - [API keys](#api-keys)
-  - [Where secrets are stored](#where-secrets-are-stored)
 - [Running on a schedule](#running-on-a-schedule)
 - [Publishing files](#publishing-files)
   - [Versions and failures](#versions-and-failures)
@@ -98,13 +111,10 @@ design and planned features, see
 
 | Requirement | Supported setup |
 | --- | --- |
-| Python | 3.10 or newer. The install steps below get one for you. |
-| Container runtime | A Docker-compatible runtime for agent tasks, the managed egress proxy and the built-in chat server. On Windows, make Docker available inside WSL 2. See [Windows](#windows). |
-| Operating system | macOS on Apple silicon, Linux on arm64 or x86-64, or Windows through WSL 2. |
-| Model | An Anthropic, OpenAI, Gemini, Fireworks or Mistral API key, [Ollama](https://ollama.com), or an OpenAI-compatible server such as vLLM that supports the Responses API. |
-
-The install supplies the host dependencies, including `keyring`, `PyYAML`,
-`telegramify-markdown`, and `keyrings.cryptfile` on Linux.
+| Python | 3.10 or newer. The installation steps use uv to install Python and Semagentic's dependencies. |
+| Container runtime | A Docker-compatible runtime for [task, proxy, and chat server containers](#docker-containers). On Windows, make Docker available inside WSL 2. |
+| Operating system | [macOS](#macos) on Apple silicon, [Linux](#linux) on arm64 or x86-64, or [Windows](#windows) through WSL 2. |
+| Model | Use a [hosted provider](#models-and-providers) with its [API key](#api-keys), or run a [local model with vLLM or Ollama](#local-models-on-vllm-and-ollama). |
 
 ## Install
 
@@ -152,14 +162,15 @@ Open a new terminal so it finds the new command.
 uv tool install --python 3.12 semagentic
 ```
 
-**4. Create a project.** Run this once for each project: running `init` on an
-existing project resets it without asking.
+**4. Create a project in a new folder.** Run this once. **Running `init` on
+an existing project deletes everything in that folder.** If you already
+have a project, skip to [Running](#running).
 
 ```bash
 semagentic init ~/bots/first
 ```
 
-**5. Start the project.**
+**5. Start the editor.**
 
 ```bash
 semagentic serve ~/bots/first
@@ -180,15 +191,14 @@ Leave the terminal open. Closing it stops the server.
 browser. If the server is on another machine, forward the port first; see
 [The server, and the address it prints](#the-server-and-the-address-it-prints).
 
-**7. Add an API key.** For a hosted model, paste the provider's key in
-**Manage secrets**, press **OK**, and choose a passphrase. The dialog opens
-on the project's first visit if your shared credential store is empty.
-You can also open it from **System > Settings > Danger zone**. The browser
-asks for the passphrase again after you restart `semagentic serve`. See
-[The keychain passphrase](#the-keychain-passphrase-linux).
+**7. Connect a model.** For a hosted model, enter the provider's
+[API key](#api-keys) in **Manage secrets**, press **OK**, and choose a
+[keychain passphrase](#the-keychain-passphrase-linux). If the dialog
+doesn't open, use **System > Settings > Danger zone > Manage secrets**.
+For a [local model](#local-models-on-vllm-and-ollama), dismiss the dialog.
 
-To use it again later, run `semagentic serve ~/bots/first`, open the newly printed
-address, and enter your passphrase.
+You're ready to [start your first chat](#start-your-first-chat).
+Next time, follow [Running](#running).
 
 ### Windows
 
@@ -239,12 +249,13 @@ the project in the distribution's home folder, such as `~/bots/first`.
 Open the full URL printed by `semagentic serve` in your Windows browser.
 Windows can reach the WSL 2 editor through localhost. See
 [WSL networking](https://learn.microsoft.com/en-us/windows/wsl/networking#accessing-linux-networking-apps-from-windows-localhost).
-The API key is stored in the distribution's encrypted Linux keyring.
+Semagentic stores keys in the Linux distribution's
+[encrypted keychain](#the-keychain-passphrase-linux).
 
 ### macOS
 
-This needs a Mac with Apple silicon, at least 4 GB of memory, and one of the three
-latest major macOS releases.
+Use a Mac with Apple silicon. Check [Docker's Mac requirements](https://docs.docker.com/desktop/setup/install/mac-install/)
+for supported macOS versions and memory requirements.
 
 **1. Install Docker Desktop.** It runs Semagentic's Linux containers in a small
 virtual machine.
@@ -255,8 +266,8 @@ virtual machine.
 3. Open **Docker** from Applications and accept the agreement.
 4. Wait until Docker Desktop says it is running.
 
-Docker Desktop is free for personal use and small businesses. Larger companies
-need a paid subscription; see [Docker's terms](https://docs.docker.com/subscription/desktop-license/).
+See [Docker's terms](https://www.docker.com/legal/docker-subscription-service-agreement/)
+for licensing details.
 
 **2. Install uv.** It installs Semagentic and the Python it runs on, in your home
 folder. Open **Terminal** (press Cmd+Space and type "Terminal") and run:
@@ -273,15 +284,16 @@ Close Terminal and open it again so it finds the new command.
 uv tool install --python 3.12 semagentic
 ```
 
-**4. Create a project.** Keep it in your home folder, which Docker Desktop shares
-with its containers. Run this once for each project: running `init` on an
-existing project resets it without asking.
+**4. Create a project in a new folder.** Keep it in your home folder so
+Docker can share it with its containers. **Running `init` on an existing
+project deletes everything in that folder.** If you already have a project,
+skip to [Running](#running).
 
 ```bash
 semagentic init ~/bots/first
 ```
 
-**5. Start the server.**
+**5. Start the editor.**
 
 ```bash
 semagentic serve ~/bots/first
@@ -301,19 +313,15 @@ Leave Terminal open. Closing it stops the server.
 **6. Open the page.** Copy the whole `open` address, including the token, into your
 browser.
 
-**7. Add an API key.** For a hosted model, paste the provider's key in
-**Manage secrets** and press **OK**. The dialog opens on the project's first
-visit if your shared credential store is empty. You can also open it from
-**System > Settings > Danger zone**. Semagentic uses your macOS Keychain.
-If macOS asks for permission to use it, enter your Mac login password and
-choose **Always Allow**.
+**7. Connect a model.** For a hosted model, enter the provider's
+[API key](#api-keys) in **Manage secrets** and press **OK**. If the dialog
+doesn't open, use **System > Settings > Danger zone > Manage secrets**.
+If macOS asks for Keychain access, enter your login password and choose
+**Always Allow**. For a [local model](#local-models-on-vllm-and-ollama),
+dismiss the dialog.
 
-To use it again later:
-
-1. Open **Docker** from Applications and wait until it says it is running.
-2. In Terminal, run `semagentic serve ~/bots/first`.
-3. Open the newly printed address. The token changes each time.
-4. Press **q** in Terminal when you are done.
+You're ready to [start your first chat](#start-your-first-chat).
+Next time, start Docker Desktop and follow [Running](#running).
 
 Other Docker-compatible runtimes may work if they support user-defined and
 `--internal` networks, DNS aliases and loopback port publishing, and forward
@@ -326,9 +334,9 @@ Desktop.
 uv tool upgrade semagentic
 ```
 
-The next `semagentic serve` downloads the images for the new version. End affected
-chats and task tests and start new ones: existing containers keep their original
-image.
+The next `semagentic serve` downloads the new release's images. Start fresh
+chats and [task tests](#testing-a-task) to use them. Existing containers
+keep their original image.
 
 ### From a source checkout
 
@@ -364,19 +372,33 @@ code or configuration template.
 
 ## Running
 
-A **project** is a folder holding one workflow and its configuration and state.
-The **workflow** defines the tasks and how they connect. The **server** is its
-running instance, which handles conversations on the configured channel and
-runs scheduled tasks. Use the editor provided by `semagentic serve` to author
-the workflow and control its server.
+To reopen a project, start Docker, then run the following command in a
+terminal. Replace `~/bots/first` with your project folder.
 
 ```bash
-semagentic init ~/bots/gameday
-semagentic serve ~/bots/gameday
+semagentic serve ~/bots/first
 ```
 
-Open the tokenized URL printed by `serve`. `python -m semagentic` accepts the
-same commands.
+1. Open the **entire URL** printed after `open`, including `?token=...`.
+   Keep it private. It gives access to the editor. If you're connecting
+   from another computer, see [the editor address](#the-server-and-the-address-it-prints).
+2. Unlock the [keychain](#where-secrets-are-stored) if prompted. For a new
+   workflow, [start your first chat](#start-your-first-chat).
+3. For an existing workflow, press **Start server** in the sidebar. This
+   starts the selected [channel](#channels) and any [scheduled tasks](#running-on-a-schedule).
+   [Where to start a chat](#starting-a-workflow) depends on the channel.
+
+**Stop server** stops the workflow and leaves the editor open. Press **q**
+or **Ctrl+C** in the terminal to stop `serve` and the workflow together.
+
+**Use `init` only to create or reset a project.** Running `semagentic init DIR`
+on an existing project deletes **everything** in that folder, including
+unrelated files. To keep a copy, [export the project](#the-project-file)
+to another folder first and back up any files the export omits.
+
+In the commands below, square brackets mark optional arguments.
+You can also run `python -m semagentic` in place of `semagentic` in an
+environment where the package is installed.
 
 | Command | Meaning |
 | --- | --- |
@@ -391,23 +413,19 @@ same commands.
 | `semagentic serve [DIR] --start` | Start the server at launch if it was active at the last shutdown. |
 | `semagentic serve [DIR] --status-file FILE` | Keep `FILE` up to date with the server's current status. |
 
-On an existing project, empty `init` clears the entire working directory,
-including exports and runtime state. It writes a fresh `workflow.yaml`, an
-empty `docs/` folder, the default model list, and a fresh runtime ID.
-`init --from FILE` clears managed project files and keeps unrelated files,
-including an export stored inside the project. Stop the project's server
-before initializing it again.
+`init` creates a fresh [project structure](#project-files-on-disk), including
+an empty workflow and a new project ID. `init --from FILE` replaces managed
+project files and keeps unrelated files. Stop `serve` before initializing an
+existing project.
 
-Only one server may serve a given project. Several projects may run on one
-machine, each with its own port, gateway, and relay. Each project also gets
-its own managed proxy by default. Projects served by the same OS user share
-the [credential store](#where-secrets-are-stored).
-Do not reuse a chat-service bot/app across running projects: Telegram rejects
-duplicate pollers, Discord can deliver to both, and Slack can split messages
-between connections.
+Only one `serve` process can open a project at a time. You can serve several
+projects on the same machine. Each has its own port, [tool gateway and
+network proxy](#gateway-and-egress), and relay (the process that exchanges
+messages with the selected channel). Projects under the same operating
+system account share a [credential store](#where-secrets-are-stored).
 
-There is no terminal chat client, REPL, `/model` command, or `!` shell escape.
-Use the browser editor and its task tests.
+Give each running project its own [bot or app](#channels). Reusing one
+can cause missed or duplicate messages.
 
 ### Docker containers
 
@@ -416,8 +434,8 @@ running containers depends on your channel and which tasks have run.
 
 | Container | Image | When it runs |
 | --- | --- | --- |
-| Managed egress proxy | Proxy | One per project by default, from the start of `semagentic serve` until it exits. |
-| Built-in chat server | Runtime | One per project while a workflow runs on **Chat server** with **Built-in** hosting. All visitors share it. |
+| [Managed egress proxy](#gateway-and-egress) | Proxy | One per project by default, from the start of `semagentic serve` until it exits. |
+| [Built-in chat server](#built-in-hosting) | Runtime | One per project while a workflow runs on **Chat server** with **Built-in** hosting. All visitors share it. |
 | Agent runtime | Runtime | One per task in each active conversation, starting on that task's first turn. It stays up while waiting for a reply and stops when the conversation ends or is suspended. |
 
 For a single-task workflow with the managed proxy and [built-in hosting](#built-in-hosting),
@@ -449,17 +467,21 @@ semagentic.root listening on 127.0.0.1:8080
   press q to stop, or Ctrl-C
 ```
 
-**The token.** The address ends with a token. Without it, the page loads but
-cannot connect. Each run of `serve` makes a new token, so open the new address
-after a restart. To keep the same token, use `--token-file`.
+**The token.** Use the full editor URL. By default, each run of `serve`
+generates a fresh token, so bookmarks from earlier runs stop working.
+To reuse the token, see [`--token-file`](#running-with-nobody-at-the-editor).
+To invite someone to chat, send a [visitor link](#local-and-remote-access).
+Keep the editor URL and any [external chat server token](#external-hosting)
+private.
 
 **The port.** The first run uses port 8080 if it is free. Later runs reuse the
 project's last port. If that port is taken, `serve` picks a free one and
 remembers it. Browser preferences, such as the theme, are saved per address.
 
-**Closing the page** leaves the work running. Reopen the address to see the
-transcript again. Opening the editor in a second browser disconnects the
-first. Conversations keep running.
+**Closing the page** leaves the workflow running. Reopen the editor and
+select a conversation in [History](#history) to see its transcript. Opening
+a second editor tab disconnects the first. For [voice calls](#voice-calls),
+keep the call tab open.
 
 **Stopping `serve`.** Press **q** or Ctrl-C in its terminal, or send SIGTERM.
 The **q** key works only when `serve` runs in a terminal. Stopping suspends
@@ -484,7 +506,7 @@ following options to unlock the keychain and start the server without opening
 the editor.
 
 ```bash
-semagentic serve ~/bots/gameday --start \
+semagentic serve ~/bots/first --start \
   --passphrase-file /run/semagentic/passphrase \
   --token-file /run/semagentic/token \
   --status-file /run/semagentic/status.json
@@ -496,7 +518,7 @@ to start when either file is missing, empty, or readable by others.
 
 - **The token** is at least 32 characters, each a letter, a digit, or one of
   `. _ ~ -`. Make one with `python3 -c "import secrets; print(secrets.token_hex(32))"`.
-  It stays the same across restarts, so the editor's address does too.
+  It stays the same across restarts. The URL also depends on the port.
 - **The passphrase** is the one for the user's shared store. It is
   read at startup, and again when a browser connects after the gateway or the
   relay restarted with its store locked. It is not kept in memory. A
@@ -505,13 +527,12 @@ to start when either file is missing, empty, or readable by others.
   store is your login Keychain, which takes no passphrase, so the option is
   refused there.
 
-**Starting the server at launch.** **Start server** and **Stop server** record
-the operator's choice in the project's `.semagentic/` folder. The record
-survives shutdown. By default, `serve` makes the editor available with the
-server stopped. With `--start`, it starts the server if it was active at the
-last shutdown.
-If the keychain is locked or the workflow fails validation, `serve` reports the
-problem and serves the editor with the server stopped.
+**Starting the workflow at launch.** By default, `serve` opens the editor
+with the workflow stopped. Add `--start` to resume a workflow that was
+running at the last shutdown. If you clicked **Stop server** before
+shutdown, it stays stopped. If the keychain is locked or the workflow
+fails validation, `serve` reports the problem and leaves the editor
+available so you can fix it.
 
 **Reaching the editor through a front end.** `serve` listens on loopback
 only. A front end on the same machine, such as a reverse proxy that adds HTTPS
@@ -536,17 +557,120 @@ and other users may read it.
 | `conversations_running` | Conversations with containers running. A conversation stops counting when it is suspended or ended. |
 | `next_schedule` | When the soonest schedule next comes due, in seconds since 1970, or `null`. |
 
+## Secrets
+
+### API keys
+
+For a hosted model, open **System > Settings > Danger zone > Manage secrets**.
+Under **Models**, paste the key for your [provider](#models-and-providers)
+and press **OK**. You can leave the other fields blank when setting up your
+first project. [Local models](#local-models-on-vllm-and-ollama) need no
+hosted model key.
+
+**Projects under the same operating system account share these secrets.**
+Changing or removing a key here affects every project using it.
+
+![Manage secrets dialog showing masked credentials under Models, Tools, Channels, and Custom](images/secrets.jpg)
+
+- **OK** saves the entire set. Emptying a built-in field removes that key.
+- **Clear** empties the fields and removes custom rows on screen. Press
+  **OK** only if you want to delete all stored keys.
+- **Add secret** adds a custom key. Names use uppercase letters, digits and
+  `_`, start with a letter, and are at most 48 characters, such as
+  `ACME_API_KEY`. Built-in names are reserved. The shared store holds up to
+  24 custom secrets. Each row needs a value. Remove a row and press **OK**
+  to delete it.
+- On Linux, enter the [keychain passphrase](#the-keychain-passphrase-linux)
+  to read existing keys. When saving changes, enter the same passphrase to
+  keep it or a new one to change it. macOS uses your login Keychain.
+
+On your first visit to a project, **Manage secrets** opens automatically
+if the shared store is empty. You can dismiss it and return through
+**System > Settings** at any time.
+
+| Field name | Used for |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | Anthropic models |
+| `OPENAI_API_KEY` | Requests to OpenAI's hosted API, and [voice calls](#voice-calls) on GPT-Live |
+| `GEMINI_API_KEY` | Gemini models, and [voice calls](#voice-calls) on them |
+| `FIREWORKS_API_KEY` | Open-weight models hosted by Fireworks |
+| `MISTRAL_API_KEY` | Models hosted by Mistral |
+| `PARALLEL_API_KEY` | [WebSearch](#actions-allowed) via Parallel |
+| `BRAVE_SEARCH_API_KEY` | WebSearch via Brave |
+| `TAVILY_API_KEY` | WebSearch via Tavily |
+| `TELEGRAM_BOT_TOKEN` | [Telegram](#telegram) bot |
+| `DISCORD_BOT_TOKEN` | [Discord](#discord) bot |
+| `SLACK_BOT_TOKEN` | [Slack](#slack) bot token (`xoxb-...`) |
+| `SLACK_APP_TOKEN` | Slack app-level token (`xapp-...`) |
+| `CHAT_SERVER_TOKEN` | Lets Semagentic connect to an [externally hosted chat server](#external-hosting). Built-in hosting needs no token from you. |
+
+Custom secrets supply [MCP servers](#mcp-servers) and can hold separate bot
+tokens. For example, save `TELEGRAM_BOT_TOKEN_WORK` in **Manage secrets**, then
+enter that name under **Workflow → Channels → Telegram → Bot token name**. Use
+the same naming rule for Discord, Slack and Chat server, including Slack's separate app
+token. Channel token selections are set locally in each project. Restart the
+server to pick up changes to its channel's token.
+
+### Where secrets are stored
+
+All projects run by the same OS user share one Semagentic credential store.
+Project initialization and import leave the shared store in place.
+
+| Platform | Store |
+| --- | --- |
+| Linux, including WSL2 | `keyrings.cryptfile`: a passphrase-encrypted file, normally `~/.local/share/python_keyring/semagentic.cfg`. It works without a desktop keyring daemon. |
+| macOS | The backend selected by `keyring`, normally the login Keychain, under service `semagentic`. |
+
+The store is outside the project folder, so exporting or copying that folder
+does not carry credentials. Platform selection is built in; there is no
+Semagentic setting or environment variable for changing it.
+
+#### The keychain passphrase (Linux)
+
+When an existing encrypted store is locked, the browser asks for its
+passphrase before opening the editor. You get three attempts. An absent or
+cleared store needs no startup prompt.
+
+The gateway and relay each unlock their own copy. Their unlocked stores last
+while the project is served, across server starts, chats, and browser
+reconnects. Restarting `serve` or either credential-reading process requires
+another unlock. The browser and root do not retain the passphrase.
+
+Open the editor served by `semagentic serve`, unlock the keychain, and press
+**Start server**. Starting the server requires an unlocked keychain. To start
+with nobody at the browser, see
+[Running with nobody at the editor](#running-with-nobody-at-the-editor).
+
 ## The workflow editor
 
-Open the URL printed by [`semagentic serve`](#running) and unlock the keychain
-if prompted. **Add task** creates a named agent. The first task is interactive
-when none already is. A new task starts on the first OpenAI chat model in the
-project's known models list. The shipped list puts the least expensive models
-first by cached input price. If the list contains no OpenAI chat model, the
-editor uses `gpt-5.6-luna`. The **Add task** button on the
-**No task selected** page pulses green.
+### Start your first chat
 
-The task's trash button deletes the task, its documents, and their indexes.
+Use the **Chat** channel to try a workflow privately in the editor. You
+need a [model API key](#api-keys) or a running [local model](#local-models-on-vllm-and-ollama).
+
+1. In an empty project, click **Add task**. Select **Task 1** and open **Agent**.
+2. Under **Model**, [choose a text model](#choosing-a-model) for the provider
+   you set up. Leave **Interaction** on **Yes — agent chats with users**.
+   This makes the task the one that receives and answers messages.
+3. Enter a **System prompt**, for example, “Answer in one sentence. Use
+   `Emit` on `output` to send each answer.” The editor automatically gives
+   the task the [`Emit` action](#actions-allowed) to deliver replies.
+4. Check that **Workflow > Settings > Channel** is **Chat**. Press
+   **Start server** in the sidebar, then open **System > History** and
+   click **Begin chat**.
+5. Type “What is a leap year?” and press **Enter**. You should see a reply
+   and the status **waiting**. If you don't, check [Troubleshooting](#troubleshooting).
+
+Click **End this chat** to finish just that conversation. **Stop server**
+stops the workflow for everyone. To give other people their own chat page,
+set up the [built-in chat server](#built-in-hosting).
+
+### Working with tasks
+
+Select a task in the sidebar to see its tabs. **Add task** creates a
+background worker if another task already handles chat. Otherwise the new
+task is interactive. You can [rename or delete a task](#saving-and-changing-tasks)
+from its header.
 Wait for any active index build to finish before deleting the task. An empty
 workflow starts its task numbering at **Task 1**.
 
@@ -556,9 +680,9 @@ workflow starts its task numbering at **Task 1**.
 | **Graph** | View the workflow's tasks and how messages travel between them. See [The graph](#the-graph). |
 | **Documents** | Upload and preview Markdown and plain-text documents under **Files**. Build [search indexes](#searching-documents) under **Index**. |
 | **Code** | Upload and edit Python for [task-specific tools](#tasks-with-functional-code). |
-| **Memory** | Instructions and limits for what the task remembers, plus the [compaction schedule](#compaction). Manage individual profiles under **System > Visitors**. |
-| **Schedule** | A task's background schedule and status. |
-| **Test** | Run this task alone. |
+| **Memory** | Set [what to remember](#the-memory-tab) and when to [summarize facts](#compaction). Review saved [visitor profiles](#managing-visitors) under **System > Visitors**. |
+| **Schedule** | Set up [background runs](#running-on-a-schedule) and check their status. |
+| **Test** | [Try this task](#testing-a-task) on its own. |
 
 ### Agent tab
 
@@ -572,11 +696,11 @@ tools and connections it needs.
 | **Model** | Choose the model that runs this task. For a locally served model, enter its name and server address under **Local model…**. See [Choosing a model](#choosing-a-model). |
 | **Thinking** | Turn thinking off where supported. A new task uses the model's default. See [Thinking](#thinking). |
 | **Thinking level** | Choose a level for models that offer named levels. The menu is grayed out while thinking is off or when the model has no levels. |
-| **Interaction** | Choose **No — agent does not chat** for a background task or **Yes — agent chats with users** for the task that replies on the channel. With **Chat server**, choose **Yes — agent chats and remembers users** to enable [memory](#memory) for signed-in visitors. |
+| **Interaction** | Choose **No — agent does not chat** for a background task or **Yes — agent chats with users** for the task that replies on the [channel](#channels). With [Chat server](#chat-server), choose **Yes — agent chats and remembers users** to enable [memory](#memory) for signed-in visitors. |
 | **System prompt** | Give the task its instructions, including what to do with incoming messages and what to send back. |
 | **Depends on** | Choose which tasks send messages to this one. See [The graph](#the-graph). |
 | **Actions allowed** and **MCP tools** | Grant the built-in actions and external tools this task needs. See [Actions allowed](#actions-allowed) and [MCP servers](#mcp-servers). |
-| **Uses files from** and **Listens to** | Read files other tasks publish, or take a turn when another task finishes one. To publish files, add **Publish files** under **Actions allowed**. See [Publishing files](#publishing-files). |
+| **Uses files from** and **Listens to** | Read files other tasks publish, or [react when another task finishes a turn](#sending-chat-updates). To publish files, add **Publish files** under **Actions allowed**. See [Publishing files](#publishing-files). |
 
 On wider panes, the output, history, and timeout controls appear beside the
 main settings. On narrower panes, click **More options** to open them.
@@ -584,11 +708,11 @@ main settings. On narrower panes, click **More options** to open them.
 | Control | What it changes |
 | --- | --- |
 | **Default output tokens** | Set the response budget, including reasoning when the provider counts it. A new task starts at 32,768 tokens. When you change models and the budget matches the previous default, the editor applies the new model's default if available. |
-| **History budget (characters)** | Set how much conversation history to keep before compaction. The automatic value follows the model's context window and falls back to 120,000 characters. |
+| **History budget (characters)** | Set when to [summarize older messages](#system-settings) in this conversation. This is separate from [visitor memory](#memory). The automatic value follows the model's context window and falls back to 120,000 characters. |
 | **Response timeout (seconds)** | Set how long to wait for each part of a streamed response, including the first. The default is 120 seconds. |
 
 **Max output tokens** and **Context window (tokens)** show the model's limits,
-in tokens. The editor reads hosted limits from the known models list, vLLM limits from
+in tokens. The editor reads hosted limits from the [known models list](#the-known-models-list), vLLM limits from
 `/models`, and Ollama limits from `/api/show`. Unavailable limits show
 **Unknown**. For a bare Ollama tag, choose the `ollama` engine to see its limits.
 
@@ -606,14 +730,16 @@ setup, see [Channels](#channels).
 Before starting, review who can use the workflow and what its tasks can
 access. See [Permissions and the workspace](#permissions-and-the-workspace).
 
-Press **Start server** to start the channel server that runs the workflow.
-The server handles conversations on the selected channel and runs scheduled
-tasks when they are due. With **Chat** selected, open **System > History** and
-click **Begin chat**, or click **Call** for a voice workflow. With built-in
-**Chat server** hosting, use **Open chat** above **Stop server** in the
-sidebar. Click the **…** part of the button for
-[local and remote access](#local-and-remote-access). For Telegram, Discord,
-or Slack, send a message to the configured bot or app.
+Press **Start server**. The editor stays on your current page. The workflow
+now accepts messages and runs [scheduled tasks](#running-on-a-schedule)
+when they're due.
+
+| Selected channel | How to start a conversation |
+| --- | --- |
+| **Chat** | In [System > History](#history), click **Begin chat** for text or **Call** for a [voice task](#voice-calls). |
+| **Chat server** with **Built-in** hosting | Click **Open chat** above **Stop server**. Click **…** to choose [local or remote access](#local-and-remote-access) or create a [visitor sign-in link](#visitor-sign-in). |
+| **Chat server** with **External** hosting | Open the visitor page on [your own server](#external-hosting). |
+| **Telegram**, **Discord**, or **Slack** | Send a message to the [configured bot or app](#channels). |
 
 ### The graph
 
@@ -633,9 +759,11 @@ To connect tasks, open the receiving task's **Agent** tab. Click **+** under
 **Enter**. The editor normalizes names as you type, so `Plan Budget` becomes
 `plan-budget`. Click the connection's tag to remove it.
 
-The connection name is the sender's output port and the receiver's input
-port. Use that name in the sender's **System prompt**. For example, tell
-**Concierge** to send the budget brief with `Emit` on `budget_brief`.
+A **port** is a named place where a task sends or receives messages. The
+connection name is the sender's output port and the receiver's input port.
+In the sender's **System prompt**, tell it to use [`Emit`](#actions-allowed)
+with that name. For example, tell **Concierge** to send the budget brief
+on `budget_brief`.
 
 - Use the same output name for several destinations to send a copy to each.
 - Use different input names when a task needs to wait for every wired input
@@ -647,17 +775,18 @@ port. Use that name in the sender's **System prompt**. For example, tell
 An interactive task has open ports named `input` and `output`. Give its task
 connections other names to avoid a conflict with those ports. Incoming chat
 messages go to the first open input, so use one interactive task as the
-workflow's entry point. A schedule-only workflow can share its results
+workflow's entry point. A [scheduled workflow](#running-on-a-schedule) can share its results
 through [Publishing files](#publishing-files).
 
 ### Actions allowed
 
-On a task's **Agent** tab, click **+** under **Actions allowed** and choose an
-action the task may take. Click an action's tag to remove it. Each action
-grants a built-in tool, which is saved by name in `workflow.yaml`.
+On **Agent**, click **+** under **Actions allowed** to grant a built-in
+action. Click its tag to remove it. Grant only what the task needs. To
+decide which calls also need your approval, see [Tool permissions](#tool-permissions).
 
-To choose how tool calls are approved, use **Tool's permission** under
-**Workflow > Settings**. See [Tool permissions](#tool-permissions).
+The **sandbox** is the task's [isolated container](#files-each-task-can-access).
+The [gateway](#gateway-and-egress) runs on the host and handles requests
+such as web searches and access to visitor memory.
 
 | Action in the editor | Internal tool name | Runs in |
 | --- | --- | --- |
@@ -669,64 +798,75 @@ To choose how tool calls are approved, use **Tool's permission** under
 | Find files | `Glob` | Sandbox |
 | Search content in files | `Grep` | Sandbox |
 | Keep to-do list | `TodoWrite` | Sandbox |
-| Publish files | `PublishFiles` | Sandbox |
+| [Publish files](#publishing-files) | `PublishFiles` | Sandbox |
 | Search web | `WebSearch` | Gateway |
 | Fetch web page content | `WebFetch` | Gateway |
+| Search memory | `MemorySearch` | Gateway |
+| Save to memory | `MemorySave` | Gateway |
+| Forget from memory | `MemoryForget` | Gateway |
+| Update user profile | `MemoryUpdateProfile` | Gateway |
+
+On the **Chat server** channel, set **Interaction** to **Yes — agent chats
+and remembers users** to enable all four [memory tools](#memory-tools).
+They appear together under **Actions allowed**. You can't add or remove
+them individually, and the editor leaves them out of `config.allowed_tools`.
+They access only the signed-in visitor's memory.
 
 Adding **Publish files** also adds **Read files**, **Write files**, and
 **List files in folder**. See [Publishing files](#publishing-files).
 
-Choose external tools under **MCP tools**. They use names like
+Choose tools from [Model Context Protocol (MCP) servers](#mcp-servers) under **MCP tools**. They use names like
 `mcp__<server>__<tool>` in the workflow and run through the gateway.
 
 The editor also grants `Emit` for sending outputs, `DocumentSearch` for a task
 with an [index](#searching-documents), and `CodeTool` when a task has
 [registered Python tools](#tasks-with-functional-code).
 `Emit` and `CodeTool__<tool>` run in the sandbox. `DocumentSearch` runs in the
-gateway. When memory is enabled, the interactive task also shows the
-[memory tools](#memory-tools). The editor leaves them out of the saved list.
+gateway.
 
-The editor saves these grants in `config.allowed_tools`. In hand-authored YAML,
-an unset list offers all available tools except `PublishFiles`, and `[]` starts
-with no grants. A task publishes only when its list names `PublishFiles`.
-Semagentic adds `CodeTool` to an explicit list for an agent with registered
-task code tools. `disallowed_tools` can withhold the whole `CodeTool` grant or an
-individual tool such as `CodeTool__prove`. The runtime refuses calls outside those
-grants without ending the turn. An agent with output ports needs `Emit`.
+In [workflow.yaml](#workflowyaml), `config.allowed_tools` lists the task's
+grants. If you edit YAML by hand, omitting the list offers all available
+tools except `PublishFiles`. An empty list (`[]`) starts with no grants.
+Include `Emit` for a task with outputs and `PublishFiles` for a publisher.
+Semagentic adds `CodeTool` for registered Python tools. Use `disallowed_tools`
+to block all of them or a specific tool such as `CodeTool__prove`.
 
-**Replies must use `Emit`.** For a user-facing answer, use
-`{"port": "output", "content": "the answer"}`. A worker sends on its wired
-output port. Plain assistant text is a transcript note, not a delivered reply.
-After a response without an emission, a task with outputs is reminded once;
-if it still sends nothing, it fails. Reaching `max_tokens` before emitting
-fails without the reminder. Raise **Default output tokens** under **More
-options** if reasoning consumed the response budget.
+**Replies must use `Emit`.** To answer the user, send
+`{"port": "output", "content": "the answer"}`. A worker uses the port named
+in [its connection](#the-graph). Plain assistant text appears only in the
+transcript. If a task with outputs omits `Emit`, it gets one reminder before
+the turn fails. If it runs out of tokens, it fails immediately. In that
+case, raise **Default output tokens** on the [Agent tab](#agent-tab).
 
 An emission ends the turn; several emissions in the same model response are
 all processed. Wired messages reach downstream tasks, while open outputs are
 recorded in the conversation transcript and sent to its browser/channel.
 The outbox itself lasts only until the next turn.
 
-`WebSearch` defaults to `engine: auto`: Parallel, Brave, then Tavily,
-skipping missing keys and falling back after failures. Specify `parallel`,
-`brave`, or `tavily` to use only that engine. Results identify the
-engine and include titles, URLs, and snippets; Parallel includes publication
-dates when available. No configured search key makes the call fail.
+**Search web** needs at least one [search API key](#api-keys).
+With `engine: auto`, `WebSearch` tries Parallel, Brave, then Tavily,
+skipping missing keys and trying the next engine after a failure. To use
+just one, specify `parallel`, `brave`, or `tavily`. Results include the
+engine, titles, URLs, snippets, and publication dates when Parallel supplies them.
 
-`WebFetch` reduces HTML to readable text without scripts, styles, markup,
-or link destinations; other responses are decoded as text. `max_bytes` bounds
-the returned text (default 100 KiB, cap 2 MiB). It is not an image-download tool.
+**Fetch web page content** (`WebFetch`) retrieves readable text. Check
+[Allowed hosts](#gateway-and-egress) if a site is blocked. The tool strips
+scripts, styles, markup, and link destinations from HTML. It decodes other
+responses as text. `max_bytes` limits the result (default 100 KiB, maximum 2 MiB).
 
 ### Choosing a model
 
-The **Model** menu offers:
+Choose a model that matches your [API key](#api-keys) or local server.
+A new task defaults to the first OpenAI chat model in the project's
+[known models list](#the-known-models-list), falling back to `gpt-5.6-luna`
+if there isn't one.
 
-- **Recent:** the last three ids this project has run. The trash button
-  removes an id from history.
-- **Provider sections:** hosted ids from the project's
-  [known models list](#the-known-models-list).
-- **Local model...:** select `vllm`, `ollama`, or no engine prefix, and enter
-  the model name and optional server address. Enter closes the helper.
+- **Recent** lists the last three model IDs used in this project. Its trash
+  button removes an entry from this list.
+- **Provider sections** group hosted models by provider.
+- **Local model…** lets you choose `vllm`, `ollama`, or no engine prefix.
+  Enter the model name and optional [server address](#local-models-on-vllm-and-ollama),
+  then press **Enter**.
 
 For a local server, the address box starts at the engine's usual address:
 `http://localhost:8000/v1` for vLLM, `http://localhost:11434` for Ollama and for
@@ -743,13 +883,11 @@ The UI has no numeric thinking-budget or temperature editor.
 
 ### Saving and changing tasks
 
-Changes autosave to the complete `workflow.yaml`, at the interval under
-**System > Settings** (default five seconds). There is no separate graph JSON
-or prompt-file layout to maintain. The status line reports save progress. Open
-**Errors** in the workflow sidebar for the full text of save failures and other
-editor errors.
-**Start server** saves the latest edits, including unsaved changes in the
-Code tab, before starting. The Code tab stays read-only until **Stop server**.
+The editor saves changes to [workflow.yaml](#workflowyaml) every five
+seconds by default. Change **Autosave interval** in [System settings](#system-settings).
+Wait for **saved** in the sidebar before leaving the page. **Start server**
+also saves pending edits, including changes on the [Code tab](#tasks-with-functional-code).
+Code stays read-only until you press **Stop server**.
 
 Opening a new page loads the saved workflow. Reconnecting the same page keeps
 its edits rather than replacing them. If loading failed, autosave is disabled
@@ -760,9 +898,16 @@ The editor writes the settings it exposes. Keep a version-controlled copy
 of any advanced fields you edit directly in `workflow.yaml`. Editor saves
 can drop fields outside its controls.
 
-Renaming a task updates references to its name and renames its document
-folder. The trash button immediately deletes the task, documents, and
-indexes. Its workspace and published files remain.
+Edit a task's title to rename it. The editor turns the title into a unique
+task ID for connections and folder names. For example, **Budget Planner**
+becomes `budget-planner`. IDs use up to 64 lowercase letters, digits, hyphens,
+or underscores and start with a letter or digit. Two titles that produce
+the same ID conflict. Renaming updates references and the document folder.
+
+**The trash button immediately deletes the task, its documents, and their
+search indexes.** Wait for any [index build](#building-and-managing-an-index)
+to finish first. The task's workspace and [published files](#publishing-files)
+remain.
 
 The sidebar's **Errors** row lists workflow validation failures and follows
 your edits. **Start server** reports workflow problems that block startup.
@@ -771,7 +916,7 @@ A save may retain a draft that cannot run.
 ### History
 
 **System > History** lists browser chats, chats from external channels,
-and scheduled runs. **Start server** keeps your current page and task tab
+and [scheduled runs](#running-on-a-schedule). **Start server** keeps your current page and task tab
 open. You can open History at any time, including while the server is
 stopped, to read saved transcripts.
 
@@ -793,7 +938,7 @@ A browser chat is labeled with its first prompt. An
 external chat shows the person or channel name and the latest message. A
 scheduled run shows its schedule name. Click any row to open its transcript.
 Use **Show only the conversation** to read the messages, or **Show the full
-transcript** to see tool calls and thinking as well. The copy button follows
+transcript** to see tool calls and any [thinking](#thinking) the model returned. The copy button follows
 the selected view.
 
 #### How a chat runs
@@ -811,7 +956,7 @@ close the browser tab.
 #### Suspending and ending chats
 
 To change the chat timeouts or the saved-chat limit, open **Workflow > Settings**
-and look for **Timeouts** and **Max conversations**.
+and look for [Timeouts and Max conversations](#workflow-settings).
 
 - **Suspended.** The idle timer starts when a pass finishes and the
   message queue is empty. When it expires, the task containers stop and the
@@ -829,50 +974,60 @@ and look for **Timeouts** and **Max conversations**.
   again if it was running when `serve` shut down.
 - **Saved chat limit.** **Max conversations** counts suspended and ended chats
   together. When the limit is exceeded, the least recently active entries are
-  removed and their folders are deleted. Audit mode keeps the folders for review.
+  removed and their folders are deleted. [Audit mode](#audit-mode) keeps the folders for review.
 
-Set tool approvals under **Workflow > Settings > Tool's permission** and edit
-the egress allowlist under **Workflow > Allowed hosts**.
+A new chat starts with a fresh transcript. A signed-in visitor can still
+have [saved memory](#memory) from earlier chats.
 
 ### Testing a task
 
-**Chat** on **Test** saves the workflow and starts that task with its actual
-prompt and ports, without running the other tasks. A missing agent prompt is
-reported when you try to start. The setup card and chat use the full width
-of the task pane.
+Open **Test** and click **Chat** to save the workflow and run just the
+selected task with its own prompt and ports. Enter a system prompt first.
+For a voice model, see [Testing a voice task](#testing-a-voice-task).
 
 - An interactive task opens a chat.
 - A worker with an input port accepts one seed message on its first input,
   then shows the result without a continuing prompt box. A worker with no
   input cannot be seeded this way.
-- Emissions on wired ports appear as **[intended message]** notes; the
+- Emissions on wired ports appear as `[intended message]` notes. The
   interactive `output` is the reply.
 - Each task's test has an independent runtime and transcript. Switching
   tasks does not end the earlier test; reopening a Test tab replays it.
+- With the managed proxy, **Test** uses the workflow's saved host allowed
+  list even before the first workflow run. After editing the list, end the
+  existing test and start a new one to pick up the change.
 - Tests start without saved model history. **End this test** or **End this
   chat** ends the selected test and clears its history, not the server.
 
-Under `ask`, mutating tool calls show Approve/Deny controls. A model/config
-change does not update a running test: end it and test again. View static image
-attachments in a conversation. While a task test is retained, you can open
-[interactive maps from compatible MCP server results](#interactive-maps-from-mcp-servers).
+With [Ask](#tool-permissions), approve or deny calls that need permission.
+After changing the model or configuration, end the test and start a new
+one. Use a conversation to view [static image attachments](#static-images).
+While the test is available, you can open [interactive maps](#interactive-maps-from-mcp-servers)
+from compatible MCP tools.
 
 ### The project file
 
-By default, export writes a ZIP containing the workflow, task code, and
-documents. It shows a progress bar as it adds files. Use `-l` or `--light`
-to export the configuration as a single YAML file. `--to` creates missing
-destination folders and adds the extension for the chosen mode if needed.
-Relative output paths are based on the current directory, and export prints
-the full path when it finishes.
+Wait for **saved** in the editor. Export reads the files on disk. Choose
+a ZIP to include [task code](#tasks-with-functional-code) and
+[documents](#searching-documents), or use `-l` (`--light`) for configuration
+only. An export omits conversations and [visitor memory](#memory).
+
+The first pair of commands exports a ZIP and imports it into a new project.
+The second does the same with a light YAML export. Use a **new destination
+folder** for each import. Importing into an existing project replaces its
+managed files.
 
 ```bash
-semagentic export ~/bots/gameday --to gameday
-semagentic init ~/bots/gameday-copy --from gameday.zip
+semagentic export ~/bots/first --to first
+semagentic init ~/bots/first-copy --from first.zip
 
-semagentic export ~/bots/gameday --to gameday-light -l
-semagentic init ~/bots/gameday-light-copy --from gameday-light.yaml
+semagentic export ~/bots/first --to first-light -l
+semagentic init ~/bots/first-light-copy --from first-light.yaml
 ```
+
+`--to` creates missing parent folders, adds the appropriate extension if
+needed, and overwrites an existing export. Relative paths start in the
+current directory. The command prints the full path when it finishes.
 
 `init --from` uses the extension to select the ZIP or YAML import. A ZIP
 restores the code bundles, tool registrations, and documents.
@@ -887,7 +1042,7 @@ docs/<task>/<document-folder>/<relative-path>.md
 `code.files` lists paths relative to its `code/<task>/` folder in the ZIP.
 The archive preserves each document's path relative to its folder. Import
 restores the documents under `docs/` and the code bundle in `workflow.yaml`.
-Build the required search indexes under **Documents → Index** after import.
+After import, [rebuild the indexes](#building-and-managing-an-index) under **Documents > Index**.
 
 The YAML manifest inside the ZIP has this structure:
 
@@ -918,7 +1073,7 @@ mcp_servers:
 ```
 
 The export contains the workflow, the currently selected external channel's
-`admission` and `rendering`, and configured MCP servers' URLs and optional
+[admission](#admission-and-invites) and [rendering](#static-images) settings, and configured [MCP servers](#mcp-servers)' URLs and optional
 `secret`, `header`, or `query`. For **Chat server** it records `builtin: true`
 for built-in hosting or `service_url` for external hosting. It includes
 `memory`, the [memory settings](#memory-settings-and-users),
@@ -932,7 +1087,7 @@ search indexes, conversation state, and every visitor's memory stay in the
 original project.
 Credentials stay in the shared OS user's store. If you import under a
 different OS account or on another machine, use **Manage secrets** to provide
-the required credentials. Review the MCP servers in the imported project.
+the required credentials. Review the imported servers and [approve their tools](#what-approval-covers) before use.
 
 Light YAML exports list document folders by name. After importing, upload
 the documents under **Documents → Files** and build any required indexes
@@ -947,12 +1102,12 @@ else. `init` reports which restored document folders need an index and where
 to put any required documents missing from the export. Unknown top-level
 keys and unsupported versions are refused.
 
-Export reads disk, not unsaved browser edits. Wait for the editor's **saved**
-status before exporting.
-
 ## Models and providers
 
-The model ID prefix determines the provider and is case-sensitive.
+In [Agent > Model](#choosing-a-model), choose a hosted model by provider or
+[connect a local server](#local-models-on-vllm-and-ollama). Semagentic uses
+the model ID's case-sensitive prefix to route text requests. [Voice calls](#voice-calls)
+use a separate connection.
 
 | Model id | Provider | Default endpoint |
 | --- | --- | --- |
@@ -969,58 +1124,45 @@ Bare local tags such as `qwen3.5` or `codellama:13b` route to Ollama.
 Tasks using OpenAI-compatible or Ollama models can set `base_url`. Anthropic,
 Gemini, Fireworks, and Mistral use their fixed hosted endpoints.
 
-Fireworks model ids are full resource names, such as
-`accounts/fireworks/models/kimi-k3`, which the editor shows as `kimi-k3`. Type any
-other one under **Local model…**. An
-account needs a Fireworks key of its own: an OpenAI key does not work there, and
-a Fireworks key stored as `OPENAI_API_KEY` is sent to OpenAI, not Fireworks.
+For **Fireworks**, use the full resource name, such as
+`accounts/fireworks/models/kimi-k3`. The editor shows the shorter name
+`kimi-k3`. Store the key as [`FIREWORKS_API_KEY`](#api-keys).
 
-`kimi-k3-fast` is the lower-latency option listed for Kimi K3. Hover over
-its cost mark to see the price in your project's model list.
+For **Mistral**, include the prefix, as in `mistral/mistral-large-4`.
+The editor shows `mistral-large-4`. A bare name such as `mistral` routes
+to Ollama. Store the key as [`MISTRAL_API_KEY`](#api-keys).
 
-A Fireworks model's earlier reasoning is sent back with each request, so it counts
-toward the input tokens you pay for.
-
-Mistral model ids start with `mistral/`, such as `mistral/mistral-large-4`, which
-the editor shows as `mistral-large-4`. The prefix is needed because a bare name
-like `mistral` or `mistral-nemo` is an Ollama tag, and those still run on Ollama.
-Type any other Mistral model under **Local model…** with the prefix, such as
-`mistral/ministral-14b-2512`. Mistral needs its own `MISTRAL_API_KEY`. A Mistral
-model's earlier reasoning is sent back with each request, as Mistral asks, so it
-counts toward the input tokens you pay for. Images in a message or read by a tool
-are sent to Mistral models.
+To enter an unlisted Fireworks or Mistral model, choose **Local model…**
+and enter its full ID without adding an engine prefix. Both providers
+receive earlier reasoning with each request, which counts toward input
+tokens. Semagentic also sends Mistral images from messages and tools.
 
 Semagentic asks Gemini to skip saving requests for later retrieval by
 sending `store: false`. Check the provider's terms for how it handles the
 content it receives. See [Google's Gemini API terms](https://ai.google.dev/gemini-api/terms)
 and [What is sent to the voice model's provider](#what-is-sent-to-the-voice-models-provider).
 
-The gateway attaches hosted provider credentials only to their provider's
-host (including its `www.` match), not arbitrary OpenAI-compatible endpoints.
-An unauthenticated local vLLM/Ollama server needs no hosted API key; configuring
-an `OPENAI_API_KEY` does not authenticate a custom model server.
+The [gateway](#gateway-and-egress) attaches a hosted API key only to
+requests for its provider's host or its `www.` equivalent. Setting
+`OPENAI_API_KEY` won't authenticate a custom model server.
 
-Semagentic asks Ollama for the model's full context length through
-`/api/show` and requests that length for chat responses. If the lookup
-fails, Ollama chooses the length. Left to
-itself, Ollama sizes the context from GPU memory, as small as 4k tokens, and
-cuts the start of a longer prompt: the system prompt and the tool list. The cost
-is memory. A model with a long context, such as 256k tokens, needs much more
-than at 4k, and on a small GPU it may spill to the CPU and run slowly, or fail
-to load. Pick a model whose full context fits your machine. `ollama ps` shows
-the context a loaded model runs at and how much of it is on the GPU. Earlier
-reasoning goes back with each request, and images in a message or read by a
-tool are sent to the model.
+For **Ollama**, Semagentic requests the full context length reported by
+`/api/show`. If the lookup fails, Ollama chooses a length. A short context
+can cut off the beginning of a prompt, including instructions and tools.
+A long context can make the model slow or prevent it from loading.
+Use `ollama ps` to check the loaded model's context and GPU usage.
+Ollama also receives earlier reasoning and images from messages and tools.
 
 ### Thinking
 
-The **Thinking level** menu lists the model's named thinking levels. It is
+**Thinking** controls whether a model can spend tokens reasoning before
+answering. **Thinking level** controls how much effort it uses. It is
 grayed out while thinking is off, or when the model has no named levels.
 Choose **Default** to let the provider pick its own level. **Off** is
 available where the model has an off setting. Claude Sonnet 5.5 calls this
 **Between tools only** because it can still reason after a tool call.
 
-In a task's YAML, use `thinking_level` for a named level or `thinking_budget`
+In a task’s [YAML configuration](#workflowyaml), use `thinking_level` for a named level or `thinking_budget`
 for a numeric setting. Leave both unset to use the provider's default.
 A zero budget asks for off where available. Haiku 4.5 uses a positive budget
 for manual extended thinking. The OpenAI and Fireworks adapters map positive
@@ -1045,9 +1187,9 @@ from its requests.
 
 ### The known models list
 
-Hosted picker entries come from `<project>/system/known_models.yaml`, seeded
-by `init` and editable without a server restart. The same file lists the
-embedding models the **Documents** tab offers. Reload the page after editing:
+The editor reads hosted models from `<project>/system/known_models.yaml`.
+Each project gets a copy at creation. Edit this copy and reload the editor
+to see changes. You can add a model under `models` using this format.
 
 ```yaml
 models:
@@ -1073,17 +1215,8 @@ models:
 | `supports_temperature` | Optional. Whether the Claude Messages API accepts custom temperature for this model. |
 | `kind: unlisted` | Holds capabilities for a model entered by id. The picker omits the entry and token limits are optional. |
 
-From a source checkout, run `python tools/update_known_models.py` to preview
-catalog changes. Add `--write` to apply prices and published reasoning
-options. Add `--file <project>/system/known_models.yaml` to update an existing
-project's copy. `--write-limits` also applies upstream token limits.
-`--metadata FILE` takes a YAML mapping of model IDs to fields and applies them
-after the catalog values on a write. It can set provider-verified defaults
-and project-specific labels or token limits. A partial `thinking` mapping
-updates just the fields it names.
-
-The picker marks each priced model by its cached input price. The ranges are the
-same for every provider, so marks can be compared across providers:
+Hover over a cost mark in the picker to see the price recorded in your
+project's list. Use the marks to compare models across providers.
 
 | Mark | Meaning | Dollars per million cached input tokens |
 | --- | --- | --- |
@@ -1091,19 +1224,17 @@ same for every provider, so marks can be compared across providers:
 | `$$` | Moderate | 0.05 to under 0.20 |
 | `$$$` | Expensive | 0.20 and up |
 
-Voice models have no cached input price, so their marks are set by hand. `gpt-live-1`
-is `$$$`, at $0.05 a minute plus any backend model and tools. `gemini-3.8-live` is `$$`,
-at $0.005 a minute of audio in and $0.018 a minute out.
+The marks are estimates. Check the provider's current prices before
+budgeting a run. [Voice models](#voice-models) use a manually assigned band
+and a note about audio pricing. Models with neither a price nor a band have
+no mark. The shipped list sorts each provider's priced models from lowest
+to highest cached input price, followed by voice models.
 
-Hover over a mark to see the model's price. The prices are a guide. The list is
-updated from time to time, so a provider's current price may differ. A model with neither a price nor a band shows no mark.
-
-The shipped list orders each provider cheapest first, by `cached_input_price`. A
-voice model has no such price, so it goes last.
-
-An entry with `kind: embedding` is an embedding model, offered only on the
-**Documents** tab. Entries record a price per million input tokens and omit
-the chat model's context and output limits.
+An **embedding model** turns text into numbers so searches can match
+meaning as well as keywords. Entries with `kind: embedding` supply the
+choices for [document indexes](#building-and-managing-an-index) and
+[visitor memory](#memory-settings-and-users). They use input prices and
+omit chat model limits.
 
 ```yaml
   - provider: OpenAI
@@ -1115,48 +1246,51 @@ the chat model's context and output limits.
 
 | Field | Meaning |
 | --- | --- |
-| `provider` | Menu section. Only providers whose embedding endpoint semagentic knows are offered: OpenAI. |
+| `provider` | Menu section. Semagentic supports OpenAI for embeddings. |
 | `model` | The provider in lower case, a slash, and the id sent to the provider. Saved in the document folder's `index.embedding` setting under the task's `sources` field. |
 | `kind` | `embedding`. |
 | `label` | Optional. The name the **Documents** tab shows. Defaults to `model`. |
 | `input_price` | Optional. The provider's standard US dollars per million input tokens. Sets the cost mark, over the same ranges as above. |
 | `cost_band`, `cost_note` | Optional. As above, for a model with no input price. |
 
-A build with a model the list does not offer is refused. An index already built
-with one still answers searches. With no embedding entry in the list, **Keyword
-and vector search** is off. A project made before embedding entries existed has
-none: copy the two from the shipped list, or delete the project's copy to get it. The embedding entries go after the others,
-grouped and sorted the same way.
-Existing projects keep their own copy, so delete `system/known_models.yaml` to get
-a newer shipped list. Any edits you made to it are lost.
+If the list has no embedding entries, **Keyword and vector search** is
+unavailable for new document indexes. Existing indexes can still answer
+searches. To restore missing entries, copy them from the
+[shipped list](../../semagentic/known_models.yaml).
 
-To check the list against current prices and releases, run
-`tools/update_known_models.py`. It reads the models.dev catalog, which lists
-each provider's models with the provider's own prices and limits. With no
-options it only prints a report. The report shows price changes, limits that
-differ, listed models the catalog lacks, and new models released after the
-newest one listed for each provider. Embedding entries are checked by their
-input price, and new embedding models are listed apart, for each provider the
-file has one for. `--write` puts the catalog's prices into the file and sorts it
-again. `--add ID` adds a catalog model. Give an embedding model's id as the file
-writes it, such as `openai/text-embedding-3-large`. The catalog's
-limits are often wrong, so the script never writes them over yours, and you
-should check a new model's limits on the provider's model page. It checks the
-shipped list unless `--file` names another, such as a project's copy:
+**Editing and updating the list**
+
+The picker follows file order. It skips invalid entries. If the file
+can't be read or parsed, the hosted list is empty. A missing file is
+recreated from the shipped list. To start over, **back up your edited
+copy** and move it out of `system/` before reloading. [Project reset](#project-reset)
+also restores the shipped list and deletes project data.
+
+A listed label takes priority over a bare Ollama tag. For example, use
+`ollama/kimi-k3` to select the local model explicitly. Hover over the
+model button to see its full ID.
+
+From a [source checkout](#from-a-source-checkout), preview changes against
+the models.dev catalog. Without `--file`, the script checks the repository's
+shipped list. To check your project's copy, run the first command. Run
+the second only after reviewing the report.
 
 ```bash
-python tools/update_known_models.py
-python tools/update_known_models.py --write --add claude-fable-5-2
-python tools/update_known_models.py --file ~/bots/gameday/system/known_models.yaml --write
+python tools/update_known_models.py --file ~/bots/first/system/known_models.yaml
+python tools/update_known_models.py --file ~/bots/first/system/known_models.yaml --write
 ```
 
-Entries remain in file order. Missing fields or non-positive/non-integer
-numbers skip an entry; unreadable/malformed YAML leaves the hosted picker
-empty. A missing file is seeded again. Typing an unlisted id still works, and it
-shows as typed. A label takes priority over a bare Ollama tag of the same name:
-write `ollama/kimi-k3` to reach the local one. Hover over the model button to see
-the full id.
-Reset/re-initialization restores the shipped list.
+- The report lists price and limit differences, missing entries, and new
+  releases. Use `--since YYYY-MM-DD` to set the release cutoff.
+- `--write` updates prices and capabilities and sorts the file. It keeps
+  existing token limits by default. Check limits against the provider's
+  documentation before using `--write-limits`, which also applies catalog
+  limits and implies `--write`.
+- `--add ID` adds a catalog model and implies `--write`. For an embedding
+  model, include the provider, as in `openai/text-embedding-3-large`.
+- `--metadata FILE` applies a YAML mapping of model IDs to field overrides
+  after catalog values. A partial `thinking` mapping changes only the fields
+  you specify. Include `--write` to save the changes.
 
 ### Local models on vLLM and Ollama
 
@@ -1165,9 +1299,9 @@ or `ollama`. Enter the model name as it appears on the server, then press Enter.
 The picker starts with the engine's default address and remembers the last
 address you entered for each engine.
 
-In `workflow.yaml`, set `config.model` using the engine prefix. If the model
+If [editing YAML](#workflowyaml) directly, set `config.model` using the engine prefix. If the model
 server listens at a different address, enter it in the picker or set the
-task's `config.base_url`. The gateway makes model requests, so `localhost`
+task's `config.base_url`. The [gateway](#gateway-and-egress) makes model requests, so `localhost`
 refers to the machine running Semagentic. Loopback requests bypass the proxy.
 The Semagentic editor usually runs on port `8080`. See
 [the editor's server address](#the-server-and-the-address-it-prints).
@@ -1234,10 +1368,10 @@ the connection. Ollama loads the model on demand.
 
 ## Chat server
 
-Choose **Chat server** to give visitors a separate page where they can send
-messages and receive text and images. Visitors can use the workflow without
-access to the editor. For voice calls, tool approval cards and interactive
-maps, use the editor's **Chat** channel.
+Choose **Chat server** to give visitors a separate page for text, images
+and optional [interactive Mapbox maps](#interactive-maps-from-mcp-servers).
+They don't need access to the editor. [Voice calls](#voice-calls) use the
+editor's **Chat** channel. [Tool approvals](#tool-permissions) stay with the operator.
 
 - **[Built-in hosting](#built-in-hosting)** runs with Semagentic. Try the
   visitor page on your computer or share it temporarily with someone else.
@@ -1277,17 +1411,19 @@ server** selected and **Built-in** hosting.
 ### Local and remote access
 
 **Local only** and **Remote access** choose how the browser reaches the
-same running workflow. **Memory** determines whether the visitor needs a
+same running workflow. [Memory](#memory) determines whether the visitor needs a
 personal sign-in link.
 
 | What you want to do | Memory off | Memory on |
 | --- | --- | --- |
 | Try it on this computer | Click **Open chat** in the sidebar. | Choose **Local only** and create a [visitor sign-in link](#visitor-sign-in). |
-| Let someone try it on another device | Click **…** and then **Start sharing**. Send the shared link. | Choose **Remote access** and create a private sign-in link for that visitor. |
+| Let someone try it on another device | Click **…** and then **Start sharing**. Send the [shared link](#sharing-a-visitor-page). | Choose **Remote access** and create a private sign-in link for that visitor. |
 | Open it again from the sidebar | **Open chat** always opens a local anonymous chat, even while sharing. | **Open chat** uses the last available link for the selected connection. If there isn't one, it opens the options. |
 
-**Local only** uses the address and port you used to reach the editor,
-including a port forwarded through SSH or VS Code Remote. A `localhost`
+**Local only** opens a project-specific `chat-….localhost` address on the
+editor port, including a port forwarded through SSH or VS Code Remote.
+Open the editor through `127.0.0.1`, `localhost` or `[::1]` for local chat.
+The visitor page has its own cookies and browser storage. A `localhost`
 link opened on a phone points to the phone itself. Use **Remote access**
 to test from the phone.
 
@@ -1301,21 +1437,21 @@ Remote access is off every time the server starts. The tunnel opens when
 you click **Start sharing** or create a remote sign-in link. Semagentic
 reuses the tunnel across visitors. Closing the dialog or choosing **Local
 only** leaves it running. Click **Stop sharing** to close it for everyone
-and keep local chat running.
+and keep local chat running. If a URL fails, see [Troubleshooting visitor links](#troubleshooting-visitor-links).
 
 ### Sharing a visitor page
 
-With **memory off**, click **…**. **Local chat** beside **Local only**
-opens the same anonymous page as the sidebar shortcut. For a remote test,
-click **Start sharing**.
+With **memory off**, click **…** in the sidebar. Click **Open chat** beside
+**Local only** to open the same anonymous page as the sidebar shortcut.
+For a remote test, click **Start sharing** under **Remote access**.
 
-![Open chat dialog centered over the dimmed Agent tab, with Local chat and Start sharing available. The Open chat split button is visible above Stop server in the sidebar.](images/chat_open.jpg)
+![Open chat dialog over the dimmed Agent tab with Open chat beside Local only and Start sharing beside Remote access](images/chat_open.jpg)
 
 When the shared address appears, click **Open chat** beside it to test
 the remote page yourself. Click **Copy link** to send the full address
 to a visitor. The drawings shorten addresses and codes with `…`.
 
-![Open chat dialog over the editor with Open chat and Copy link beside the temporary shared address and Stop sharing below it](images/chat_shared.jpg)
+![Open chat dialog with one Open chat button beside Local only and another beside the shared address, followed by Copy link and Stop sharing below](images/chat_shared.jpg)
 
 Anyone with this link can reach the page. Each browser has its own chat.
 Review [admission and invites](#admission-and-invites) before distributing
@@ -1326,7 +1462,8 @@ per minute, and each address can open 30 chats per hour.
 
 With **memory on**, both local and remote chats require sign-in. The first
 click on **Open chat** opens the same dialog as **…**. You can create a
-link before the visitor has any saved memory.
+link before the visitor has any saved memory. If access is restricted,
+new visitors also need an [invite](#inviting-visitors).
 
 **Try it locally**
 
@@ -1380,7 +1517,9 @@ that address later loses the code.
 
 An **invite** controls who may use the workflow. A **sign-in link**
 identifies whose memory to use. With **Invited users only** and memory
-enabled, a new visitor needs both.
+enabled, a new visitor needs both. The invite admits the current browser
+chat. A different browser can need another invite for the same account.
+**End this chat** keeps admission in the same browser chat.
 
 1. Open **Workflow > Channels > Chat server** and set **Who can use
    this bot** to **Invited users only**.
@@ -1404,14 +1543,24 @@ personal link and send the invite command separately.
 
 The conversation stays centered up to 1,200 pixels wide. The upper left
 shows **Chat** for anonymous visitors or the signed-in visitor's account
-ID. In the upper right, the clipboard icon copies the conversation.
+ID. Replies, progress messages, images and maps show the interactive
+task's name, such as `navigator`. The clipboard icon in the upper right
+copies the conversation with those labels.
 Signed-in visitors can also click **Sign out** to end their session in
 this browser.
 
 ![Full visitor page with green circles around the account ID alex at the upper left, Sign out and the clipboard icon at the upper right, and End this chat below the message box.](images/chat_visitor.jpg)
 
-Press **Enter** or click the up-arrow button to send a message.
-Press **Shift+Enter** to start a new line.
+By default, **Enter** sends a message and **Shift+Enter** starts a new line.
+Use the sliders icon for **Chat settings**. Choose appearance, text size,
+spacing and whether **Enter** sends or starts a new line. The up-arrow
+button always sends. On interactive channels you can choose map size and
+whether new maps open automatically in the visible tab. Reopening a chat
+leaves saved maps closed. **Reset settings** restores the defaults.
+
+Preferences stay in this browser for this address, project and account or
+guest profile. A different sharing address or local port has its own settings.
+Changing them leaves the workflow and other visitors' settings alone.
 
 **End this chat** clears the conversation. The next message starts a
 new one. The visitor stays signed in and keeps their saved memory.
@@ -1440,32 +1589,47 @@ memory leaves chat history intact.
 | The sidebar opens a local chat while sharing | With memory off, this is the shortcut's usual behavior. Click **…** and use **Open chat** beside the shared address. |
 | The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **…** for the current address. If sharing stopped, create and send a fresh remote link. |
 | The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
+| The page says “sender is not allowed” or asks for an invitation | Have the host [create an invite](#inviting-visitors). Send `/invite CODE` with that code in the same visitor tab. After “You're connected,” resend the original message. The server can keep running. |
 | The sign-in link is invalid or expired | Check the account and connection. Create a new link for the same ID if the old one expired, was replaced or was revoked. |
-| The agent doesn't recall a detail | Check the account ID in the page header and look for a saved fact or profile under **System > Visitors**. This row appears only after the project has stored visitor memory. |
+| The agent doesn't recall a detail | Check the account ID in the page header and look for a saved fact or profile under [System > Visitors](#managing-visitors). This row appears only after the project has stored visitor memory. |
 
 ### External hosting
 
-Choose **External** to run the chat bubble on your website with your site's
-login. The relay connects out to the website, so the install can run behind
-a router. Each host keeps its own message queue. Built-in accounts have
-separate memories from website accounts, even when their IDs match.
+Use **External** when you run the chat server on your own site. Semagentic
+connects to the site to collect messages and send replies, so the machine
+running the workflow can stay behind a router. Each host has its own queue.
+Website accounts and built-in accounts have separate [memories](#memory),
+even when their IDs match.
 
 ![Chat server settings with External hosting selected, the token name, and the chat server address](images/chat_server.jpg)
 
-1. Set up the chat server on your website, as
-   [Putting the chat on your website](#putting-the-chat-on-your-website)
-   describes. It prints the chat server token and the chat server address.
-2. Store the token as `CHAT_SERVER_TOKEN` with **Manage secrets**.
-3. Under **Workflow > Channels > Chat server**, enter the **Chat server address**:
-   the chat server's API address, such as
-   `https://shop.example/chat/api`. The chat server prints it, and shows
-   it on its demo page, when it is started with `--public-url`. It must be
-   HTTPS on port 443, with no user name, query or fragment. It cannot be this
-   machine's own address, such as `localhost`: the relay reaches the chat
-   server through the egress proxy, as it reaches Discord or Slack. To test
-   with a chat server on this machine, give it a public HTTPS address with a
-   tunnel.
-4. Select **Chat server** as the workflow's channel and start the server.
+1. [Set up your website](#putting-the-chat-on-your-website) or
+   [try the standalone demo](../../chat_serv/README.md#try-it-on-your-own-machine).
+   Keep the chat server running.
+2. In the editor, press **Stop server** if the workflow is running.
+   Store the chat server token in [Manage secrets](#api-keys).
+3. Under **Workflow > Settings**, choose **Chat server** and click **Configure**.
+   Set **Hosting** to **External**, check the token name, and enter the
+   **Chat server address**.
+4. Check [who can use the chat](#admission-and-invites), press **Start server**,
+   then send a test message from your website or the demo page.
+
+| Value | Where to use it |
+| --- | --- |
+| Chat server token | Save it as `CHAT_SERVER_TOKEN`. It authenticates Semagentic to the server. Keep it private. |
+| API address, e.g. `https://shop.example/chat/api` | Paste this into **Chat server address**. The server prints it when given `--public-url`. |
+| Website or demo URL, e.g. `https://shop.example/chat/demo` with `--demo` | Open it in a browser to chat. Visitors never need the server token. |
+
+The token belongs to the chat database. If the demo tunnel changes address,
+update the API address in the editor. You can keep the same token as long
+as you use the same database and haven't replaced the token.
+
+The [relay connects through the proxy](#gateway-and-egress). It needs a public
+HTTPS address on port 443, without a username, query, or fragment. For a
+standalone server on the same machine, use the demo tunnel to provide that
+address.
+
+**What visitors see**
 
 - Each visitor gets a chat of their own. **×** hides the panel; **End chat**
   clears it and ends the conversation on Semagentic. The next message starts
@@ -1476,8 +1640,7 @@ separate memories from website accounts, even when their IDs match.
   site with `?chat_invite=CODE` added to its address.
 - Replies are sent as text and images. The bubble shows simple Markdown
   formatting, and each image under the text. A map tool's image is sent like
-  any other; interactive maps are not shown, so the channel's rendering is
-  always static.
+  any other. The external website bubble always uses static rendering.
 - An image is PNG, JPEG, WebP or GIF, up to 10 MiB. The website's web server
   must let requests of about 14 MiB through to the chat server; the chat
   server's README says how.
@@ -1489,7 +1652,8 @@ separate memories from website accounts, even when their IDs match.
   runs. A new address or token name starts afresh from the chat server's
   latest message.
 - Long replies split at 16,000 characters.
-- To remember signed-in visitors across chats, turn on [Memory](#memory).
+- To remember visitors across chats, enable [Memory](#memory) and have your
+  site [identify signed-in visitors](#telling-the-chat-who-is-signed-in).
 
 ### Putting the chat on your website
 
@@ -1508,11 +1672,9 @@ visitor's browser ──► https://shop.example          your pages, with the c
                                   Semagentic install ────┘ collects messages, sends replies
 ```
 
-The chat server is a small program that comes with Semagentic. It runs on
-the same server as the website and keeps the chats. The website hands it
-every address that starts with `https://shop.example/chat/`. The Semagentic
-install connects to that same address to collect visitors' messages and to
-send the workflow's replies.
+Your web server forwards requests under `/chat/` to the chat server. The
+chat server keeps each visitor's messages. Semagentic connects to the
+same site at `/chat/api` to collect messages and deliver replies.
 
 **Before you start**
 
@@ -1520,8 +1682,9 @@ send the workflow's replies.
 - The website must already be served over HTTPS, here by nginx. Another web
   server works the same way; the chat server's
   [README](../../chat_serv/README.md) has the details.
-- A site on a site builder such as Shopify or Wix cannot run programs, so this
-  does not work there.
+- You need permission to run a Python service and configure forwarding
+  for `/chat/`. If your hosting plan doesn't allow that, use
+  [built-in hosting](#built-in-hosting) for testing.
 
 **1. Copy the chat server code to your server**
 
@@ -1560,9 +1723,9 @@ To make a new token later, such as when the old one is lost, run
 python3 -m chat_serv make-token --database /srv/chats.sqlite3
 ```
 
-It prints the new token once. The old token stops working at once, and the
-chat server does not need a restart. Send the new token to the Semagentic
-owner, who stores it as `CHAT_SERVER_TOKEN`.
+The new token appears once and replaces the old one immediately. The chat
+server keeps running. Update `CHAT_SERVER_TOKEN` in [Manage secrets](#api-keys)
+and restart the workflow so it uses the new token.
 
 **3. Keep it running**
 
@@ -2462,91 +2625,6 @@ these hosts to agent shell commands.
 | Slack | `slack.com`, `*.slack.com` |
 | [Chat server](#chat-server) | The website host for external hosting. Built-in hosting uses a private socket. |
 
-## Secrets
-
-### API keys
-
-Semagentic reads credentials from the OS user's shared Semagentic keychain
-store.
-
-Open **System > Settings > Danger zone > Manage secrets**. Built-in fields are
-grouped under **Models**, **Tools**, and **Channels**; keys you name yourself
-are under **Custom**.
-
-![Manage secrets dialog showing masked credentials under Models, Tools, Channels, and Custom](images/secrets.jpg)
-
-- **OK** writes the whole set for the OS user. Changes apply to every project
-  using that account. A blank built-in field removes that key.
-- **Clear** blanks the fields and removes custom rows on screen; nothing is
-  written until you press **OK**.
-- **Add secret** adds a custom key. Names use uppercase letters, digits and
-  `_`, start with a letter, and are at most 48 characters, such as
-  `ACME_API_KEY`. Built-in names are reserved. The shared store holds up to
-  24 custom secrets. Each row needs a value. Remove a row and press **OK**
-  to delete it.
-- On Linux, reading existing secrets asks for their passphrase. A changed set
-  asks for a passphrase again before writing: use the same one to keep it, or
-  a different one to rotate it. A fresh store needs only the write prompt.
-  macOS does not use this encrypted-file passphrase dialog.
-
-On a project's first browser attachment, an empty shared store opens **Manage
-secrets** automatically. Dismissing it does not prevent running a local model,
-and it is not offered again for that project; the Danger zone button remains
-available.
-
-| Field name | Used for |
-| --- | --- |
-| `ANTHROPIC_API_KEY` | Anthropic models |
-| `OPENAI_API_KEY` | Requests to OpenAI's hosted API, and [voice calls](#voice-calls) on GPT-Live |
-| `GEMINI_API_KEY` | Gemini models, and [voice calls](#voice-calls) on them |
-| `FIREWORKS_API_KEY` | Open-weight models hosted by Fireworks |
-| `MISTRAL_API_KEY` | Models hosted by Mistral |
-| `PARALLEL_API_KEY` | WebSearch via Parallel |
-| `BRAVE_SEARCH_API_KEY` | WebSearch via Brave |
-| `TAVILY_API_KEY` | WebSearch via Tavily |
-| `TELEGRAM_BOT_TOKEN` | Telegram relay |
-| `DISCORD_BOT_TOKEN` | Discord relay |
-| `SLACK_BOT_TOKEN` | Slack bot token (`xoxb-...`) |
-| `SLACK_APP_TOKEN` | Slack app-level token (`xapp-...`) |
-| `CHAT_SERVER_TOKEN` | The chat server channel's token, made by the chat server |
-
-Custom secrets supply [MCP servers](#mcp-servers) and can hold separate bot
-tokens. For example, save `TELEGRAM_BOT_TOKEN_WORK` in **Manage secrets**, then
-enter that name under **Workflow → Channels → Telegram → Bot token name**. Use
-the same naming rule for Discord, Slack and Chat server, including Slack's separate app
-token. Channel token selections are set locally in each project. Restart the
-server to pick up changes to its channel's token.
-
-### Where secrets are stored
-
-All projects run by the same OS user share one Semagentic credential store.
-Project initialization and import leave the shared store in place.
-
-| Platform | Store |
-| --- | --- |
-| Linux, including WSL2 | `keyrings.cryptfile`: a passphrase-encrypted file, normally `~/.local/share/python_keyring/semagentic.cfg`. It works without a desktop keyring daemon. |
-| macOS | The backend selected by `keyring`, normally the login Keychain, under service `semagentic`. |
-
-The store is outside the project folder, so exporting or copying that folder
-does not carry credentials. Platform selection is built in; there is no
-Semagentic setting or environment variable for changing it.
-
-#### The keychain passphrase (Linux)
-
-When an existing encrypted store is locked, the browser asks for its
-passphrase before opening the editor. You get three attempts. An absent or
-cleared store needs no startup prompt.
-
-The gateway and relay each unlock their own copy. Their unlocked stores last
-while the project is served, across server starts, chats, and browser
-reconnects. Restarting `serve` or either credential-reading process requires
-another unlock. The browser and root do not retain the passphrase.
-
-Open the editor served by `semagentic serve`, unlock the keychain, and press
-**Start server**. Starting the server requires an unlocked keychain. To start
-with nobody at the browser, see
-[Running with nobody at the editor](#running-with-nobody-at-the-editor).
-
 ## Running on a schedule
 
 A schedule starts its task and every task connected to it, in either
@@ -2792,11 +2870,44 @@ A mapping MCP server such as Mapbox can return an interactive map as a tool
 result. Add the server under **Workflow > MCP servers**, review and approve
 its tools, and grant the task its map-rendering tool. See [Adding a server](#adding-a-server).
 
-In browser conversations and retained task tests, compatible results show
+In visitor chats with interactive rendering, editor conversations and retained task tests, compatible results show
 **Open interactive map**. For example, Mapbox returns maps through
 `render_map_tool`. Select **Open interactive map** to pan and zoom in the
 read-only viewer, and **Close interactive map** when you're done. Use static
 image attachments to share maps on external channels.
+
+**Try the [map navigator playbook](../../playbook/map_nav.yaml)**
+
+Import the playbook, configure its model and store the hosted Mapbox MCP
+credential as `MAPBOX_API_KEY` under **Manage secrets > Custom**. Review
+and approve the Mapbox tools, including the viewer metadata.
+
+The built-in visitor page needs only `MAPBOX_API_KEY` for both local and
+remote access. The gateway uses it for the Mapbox MCP server, directions,
+place searches and [map tiles](https://docs.mapbox.com/api/maps/static-tiles/).
+Visitors receive map data and images. The gateway keeps the key private.
+If your organization uses an outbound proxy, allow `mcp.mapbox.com` and
+`api.mapbox.com` for the gateway.
+
+1. Check **Workflow > Channels > Chat server**. The playbook selects
+   **Built-in**, **Interactive** and **Invited users only**.
+2. **Create invite**, **Start server**, then **Open chat**. Send the
+   displayed `/invite CODE` command once, even for a local test.
+3. Ask for driving directions between two places. Respond to any approval
+   prompts in the editor. Open the map to explore the route. Pan and zoom,
+   click markers or the route, or switch between Streets, Satellite and
+   Dark. **Fit map** returns to the route. **Expand** and **Fullscreen**
+   give the map more room.
+
+The built-in page can display the approved `render_map_tool` from the
+[hosted Mapbox MCP server](https://docs.mapbox.com/location-ai/mcp-servers/mcp-server/).
+Opening a route fetches fresh directions using the saved waypoints, so the
+route can change with traffic. Panning, zooming and changing styles can
+load more tiles. Mapbox bills these requests to your account. If Mapbox
+denies access, check that the key permits the requested API, including
+the [`styles:tiles` scope](https://docs.mapbox.com/accounts/guides/tokens/)
+for tiles. Reopen the map after fixing access. For expired maps or
+unsupported layers, request a new route or a static image.
 
 ![Browser conversation with an interactive Mapbox driving route from the San Francisco Ferry Building to the Palace of Fine Arts](images/map_navigator_chat.jpg)
 
@@ -2805,19 +2916,23 @@ Map data © [Mapbox](https://www.mapbox.com/about/maps) and © [OpenStreetMap co
 Review the server again if you approved it before its tool definitions included
 map metadata. Regenerate maps after changing the server configuration or
 approval. Semagentic saves up to 16 map resources and 4 MiB of map data with
-the conversation. The browser loads up to 1 MiB of viewer HTML when you open
-the map. Map photos come from the saved resources. Unavailable, expired, or
-oversized data produces an error beside the result.
+the conversation. The built-in visitor page uses an isolated viewer
+installed with Semagentic. It supports route lines, GeoJSON layers,
+locations and search results.
 
-The map runs in an isolated frame with no editor credentials or tool-calling
-access. Mapbox viewers use a browser-visible public token, load scripts,
-styles, and tiles from `api.mapbox.com`, and can connect to `events.mapbox.com`.
-These browser requests bypass the agent's egress proxy.
+Direct editor conversations and task tests use Mapbox's hosted viewer.
+The editor loads up to 1 MiB of viewer HTML into an isolated frame without
+editor credentials or tool access. This viewer can use a browser-visible
+public token, load scripts, styles and tiles from `api.mapbox.com`, and
+connect to `events.mapbox.com`. Those editor browser requests bypass the
+agent's egress proxy.
 
 ### Static images
 
-**Rendering mode** under each external channel chooses **Static images**
-(default) or **HTML**. The **Chat** channel uses HTML and has no setting.
+**Rendering mode** defaults to **Static** on new Chat server configurations.
+Stop the server to select **Interactive** for built-in hosting. Switching
+to external hosting restores **Static**. The editor's **Chat** channel
+uses interactive rendering and has no setting.
 The choice is added to task instructions when a runtime starts; restart
 existing chats/tests to apply a change.
 

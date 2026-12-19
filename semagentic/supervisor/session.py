@@ -28,6 +28,7 @@ from dataclasses import asdict, replace
 from typing import Callable, Iterator, List, Optional
 
 from ..config import AgentConfig, validate_permissions
+from ..egress import LIVE_HOSTS, effective_allowlist
 from ..graph.envelope import Envelope
 from ..graph.layout import delete_history, empty_inbox, empty_outbox, outbox_dir
 from ..graph.mailbox import Mailbox
@@ -42,7 +43,7 @@ from .backends import SandboxBackend
 from .call import TestCall, VoiceEnabledRunner, allow_live_hosts
 from .gateway_process import GatewayProcess
 from .models import remember_model, resolve_known_model, unlisted_model_capabilities
-from .proxy_process import apply_workflow_allowlist
+from .proxy_process import apply_workflow_allowlist, provider_host
 from .runner import GraphRunner, clear_queue, mint_session_id, mint_session_token, with_gateway_app
 from .channel_store import rendering_for_input
 from .workspace import (
@@ -413,10 +414,20 @@ class Session:
         # Before either, because the mount, the runtime's file tools and the
         # node's own copy of its spec all need the folder to be there already.
         cfg = self._cfg_for(spec)
-        if spec.voice_model:
-            allow_live_hosts(self.proxy, [spec])
-        elif self.proxy is not None:
-            self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)
+        live = live_provider_class(spec.voice_model) if spec.voice_model else None
+        proxy_options = {}
+        if self.proxy is not None:
+            url = f"https://{LIVE_HOSTS[live.name]}" if live else build_provider(cfg.model, cfg).base_url
+            if self._testing:
+                # Tests can run before the first graph pass and alongside other tests.
+                # A session grant keeps their policies independent.
+                allowlist = effective_allowlist(settings.egress_allowlist)
+                host = provider_host(url)
+                if host and host not in allowlist:
+                    allowlist.append(host)
+                proxy_options["allowlist"] = allowlist
+            else:
+                self.proxy.allow_provider_url(url)
         # Recorded here because this is where the chain ends: what a client
         # asked for, what the node's spec says and what the install defaults to
         # have all been applied, so this is the id the session will run with.
@@ -444,7 +455,7 @@ class Session:
         network = None
         try:
             if self.proxy is not None:
-                self.proxy.register_session(session_id, proxy_token, node=spec.name)
+                self.proxy.register_session(session_id, proxy_token, node=spec.name, **proxy_options)
                 # Allocate a session network for the containerized runtime.
                 network = self.proxy.network_for(session_id)
             # Where the gateway listens and which session this is: the two
@@ -463,8 +474,8 @@ class Session:
             self.backend.start_session(
                 cfg, lambda _rid, n, i: approver(_rid, n, i), endpoint, rid, network
             )
-            if spec.voice_model:
-                self.gateway.grant_voice(session_id, live_provider_class(spec.voice_model).name, rid)
+            if live:
+                self.gateway.grant_voice(session_id, live.name, rid)
         except Exception:
             # A session that never started must leave nothing behind: no live
             # grant at the gateway, and no link still bound in the runtime.

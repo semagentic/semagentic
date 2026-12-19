@@ -69,6 +69,9 @@ def asset_for(path: str) -> Optional[Tuple[bytes, str]]:
         return None
     name, content_type = route
     try:
+        if name == "mcp-apps.js":
+            from chat_serv.app import STATIC_DIR
+            return (STATIC_DIR / name).read_bytes(), content_type
         return (_ASSETS / name).read_bytes(), content_type
     except OSError:
         # An install missing one of its own files, or holding one it cannot

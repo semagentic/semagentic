@@ -3,8 +3,8 @@
 Semagentic is under the MIT License in [LICENSE](LICENSE).
 
 This repository also contains works from other projects, each under its own
-license. The table lists them. The files under `semagentic/` also ship in the
-wheel, and this file ships with them.
+license. The table lists them. The wheel includes the runtime assets under
+`semagentic/` and `chat_serv/` together with this notice.
 
 | Work | Files | License |
 | --- | --- | --- |
@@ -14,6 +14,8 @@ wheel, and this file ships with them.
 | [Inter 4.001](https://github.com/rsms/inter/tree/66647c0bb), by The Inter Project Authors | `semagentic/web/inter.woff2` | SIL OFL 1.1 |
 | [JetBrains Mono 2.211](https://github.com/JetBrains/JetBrainsMono), by The JetBrains Mono Project Authors | `semagentic/web/jetbrains-mono.woff2` | SIL OFL 1.1 |
 | [models.dev model catalog](https://github.com/sst/models.dev) | `semagentic/known_models.yaml` | MIT |
+| [Leaflet 1.9.4](https://github.com/Leaflet/Leaflet/tree/v1.9.4), by Volodymyr Agafonkin and CloudMade | `chat_serv/static/vendor/leaflet.js` and `leaflet.css` | [BSD 2-Clause](chat_serv/static/vendor/leaflet.LICENSE.txt) |
+| Mapbox attribution logo, from the Mapbox GL JS 3.14.0 stylesheet | `chat_serv/static/vendor/mapbox-logo.css` | [Mapbox attribution](https://docs.mapbox.com/help/dive-deeper/attribution/) |
 
 ## CodeMirror and Lezer
 

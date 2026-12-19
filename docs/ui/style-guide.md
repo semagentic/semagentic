@@ -85,7 +85,7 @@ and status rows.
   light green **Open chat …** split button with white text above **Stop server**.
   The ellipsis always opens the chat options. With
   memory off, the main action opens anonymous local chat even during
-  sharing. Pair **Local only** with **Local chat** and **Remote access**
+  sharing. Pair **Local only** with **Open chat** and **Remote access**
   with **Start sharing** in the dialog. With memory on, use the same two
   rows as radio choices above a single visitor sign-in form. Default to
   **Local only**. Show the delay notice only for **Remote access**. Keep
@@ -111,10 +111,19 @@ and status rows.
   actions distinct and allow buttons to wrap.
 - **Visitor chat and the demo page** ship independently of the editor.
   Match the editor's surfaces, message colors, spacing and font stacks
-  within the chat script's shadow root. Follow the device theme and use
+  within the chat script's shadow root. Default to the device theme and use
   system fonts when Inter or JetBrains Mono is unavailable. Preserve
   `data-color` overrides. The widget must work without requesting any
   assets from the editor or changing styles on the host website.
+  On the standalone page, label replies with the interactive task's name
+  as written in the workflow. Place **Chat settings** with the copy and
+  sign-out actions. Use labelled selects in a native modal, with immediate preview,
+  **Reset settings** and **Done**. Keep map controls in the message, outside
+  the frame. Group **Fit map**, the map style selector and **Fullscreen**
+  with **Expand**. Keep attribution visible under the map, including in
+  fullscreen mode. Show the Mapbox connection notice before opening a map. Leave
+  route text readable when the viewer closes or fails. Wrap actions at narrow
+  widths and keep the input and **End this chat** reachable.
 
 ## Verify a change
 
