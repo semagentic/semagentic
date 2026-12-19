@@ -111,7 +111,7 @@ def _spec(model="gemini-3.8-live", **voice) -> NodeSpec:
 
 
 class Rig:
-    def __init__(self, tmp_path, agent=None, voice=None, opens=None):
+    def __init__(self, tmp_path, agent=None, voice=None, opens=None, runtime=None):
         self.agent = agent or FakeAgent()
         self.channels = opens if opens is not None else [Channel()]
         self.opened = list(self.channels)
@@ -119,7 +119,8 @@ class Rig:
         self.stdin = Stdin()
         self.frames: "queue.Queue" = queue.Queue()
         self.all_frames: list = []
-        runtime = SimpleNamespace(
+        runtime = runtime or SimpleNamespace(
+            memory_context=lambda rid: "",
             spec=_spec(**(voice or {})),
             cfg=SimpleNamespace(working_dir=str(tmp_path), published_dirs={}, publish_dir=""),
             node=SimpleNamespace(agent=self.agent, history=lambda: [m.to_wire() for m in self.agent.history]),
@@ -200,6 +201,15 @@ def test_setup_names_the_model_and_tools_and_asks_for_transcripts(tmp_path):
     assert declared["Emit"]["description"] != "typed-turn wording"
     assert "additionalProperties" not in declared["Emit"]["parameters"]
     assert declared["Emit"]["behavior"] == "NON_BLOCKING"
+    rig.end()
+
+
+def test_a_call_includes_the_visitors_granted_memory_context(tmp_path):
+    rig = Rig(tmp_path)
+    rig.call.runtime.memory_context = lambda rid: "Remember the visitor's time zone."
+    rig.start()
+    setup = rig.first().next("setup")
+    assert "Remember the visitor's time zone." in setup["systemInstruction"]["parts"][0]["text"]
     rig.end()
 
 

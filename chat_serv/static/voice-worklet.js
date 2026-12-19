@@ -1,4 +1,4 @@
-/* The microphone, as the frames a voice call sends.
+/* Microphone frames for editor and visitor calls.
  *
  * Runs on the browser's audio thread. The page's audio context stays at whatever
  * rate the hardware uses, because a context at another rate cannot take a

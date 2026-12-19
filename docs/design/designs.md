@@ -2895,8 +2895,9 @@ runtime cannot read. A session without a grant gets
 **The runtime adds what the gateway offered.** When a session starts, the
 runtime looks for the memory tools in the gateway's catalog. If any are there,
 it adds them to the session's allowed tools, removes them from its disallowed
-tools, and fetches `memory_context` once. `build_system_prompt` puts that
-section after the task's own prompt. The memory tools never ask for approval.
+tools, and fetches `memory_context` once per typed session or voice call.
+`build_system_prompt` puts that section after the task's own prompt.
+The memory tools never ask for approval.
 
 ### The files
 
@@ -3023,10 +3024,12 @@ Chat server's memory settings and no user data.
   on its own when the task cannot use memory. That view never requests user
   data. `get_channel` returns the settings and embedding model choices.
 - **System > Visitors** shows editable profiles and read-only facts even while
-  the workflow is stopped. The editor checks `has_visitor_memory` on connection
-  and after chat and compaction runs. The sidebar needs only a boolean indicating
-  whether a visitor has a nonempty profile or a saved fact. The task saves
-  settings with `set_channel_memory`.
+  the workflow is stopped. The sidebar shows the row only when the project
+  has a saved fact or nonempty profile. It checks `has_visitor_memory` on
+  connection, after successful memory writes and after chat or compaction runs.
+  Checking the sidebar requires no account details. The editor refreshes
+  the open Visitors page when a chat starts, a memory write succeeds or
+  a chat or compaction pass finishes. The task saves settings with `set_channel_memory`.
   The Visitors page uses `list_memory_users` and `get_user_memory` for its
   list and Markdown previews. Raw view reads a fact's original Markdown
   through `read_user_memory_fact` with the visitor and fact IDs. Refresh
@@ -3819,8 +3822,10 @@ task has one model. `VoiceEnabledRunner._ready` never offers a voice task a type
 what reaches its ports between calls stays queued until `Call.feed` passes it into the next
 call. Each place typing could start from refuses: root's `run_graph` handler
 (`root.server.voice_task_call_only`), `Session.run_turn` for a Test session
-(`supervisor.session.voice_task_call_only`), and `GraphSpec._voice_problems` for a
-workflow whose input is a chat service (`voice_not_local`). The agent still builds a typed
+(`supervisor.session.voice_task_call_only`), and `ChannelDriver` for visitors outside
+a call. `GraphSpec._voice_problems` limits voice to Chat and Chat server.
+`chat_server_problems` checks built-in hosting and the single interactive task
+against project settings. The agent still builds a typed
 provider it never calls, and `_allow_model_host` keeps that provider's address out of the
 egress allowlist. An event a voice task listens to starts no turn, and its text is lost.
 
@@ -3833,11 +3838,23 @@ turns them away and `status` answers from what it held when the call started. En
 hangs up first. Audio comes in through `Dispatcher._read_from`, named by `node` rather than `job_id`.
 Nothing answers what the task emits, so each spoken turn's Emits are only shown.
 
-**Hanging up ends the conversation, once its pass has finished.** `hang_up` marks the pending
+**Hanging up in the editor ends the conversation once its pass has finished.** `hang_up` marks the pending
 pass, and `_event` ends the conversation at `pass_complete`, after publishing. Ending it at
 once would stop the child, and discard what connected tasks are still working on and what
 they publish. A call that ends any other way (no audio, or the provider closing it) leaves
 the conversation open, so a person can call again. Only then can a message wait for a next call.
+
+**Visitor calls use the admitted chat.** The [built-in server](chat-server.md#built-in-hosting)
+pairs the visitor's socket with a private relay connection. `ChannelDriver`
+submits a call on the open input's task. The same chat and call request ID
+must match the pending pass for audio or hang-up to reach its child. Audio
+is unlogged and goes only to that visitor. Spoken text is recorded as
+`call_said` and sent through the chat reply path. Each new call reads the
+current profile through the session's memory grant. A reconnect within
+the same call keeps the same prompt. GPT-Live receives explicit instructions
+to delegate introductions and memory lookups to its tool model when memory
+is available. Hanging up finishes the pass and leaves the conversation open
+until the visitor ends the chat or it times out.
 
 **Voice has its own code path.** The rule to keep is that a workflow with no voice
 task runs no voice code, and that typed code has no branch for a call:
@@ -3849,7 +3866,7 @@ task runs no voice code, and that typed code has no branch for a call:
 | Runtime | `runtime/live.py` | The `call` verb, and dropping call frames outside a call |
 | Gateway | `gateway/live.py` | One method in `_serve_frame`, the grant in `_Sessions` |
 | Root | Parts of `conversations.py` | A `call` field on a pending pass, like `chain` and `wake` |
-| Page | `web/voice.js`, `web/voice-worklet.js` | The Call button, and drawing the call's events |
+| Page | `web/voice.js` and `chat_serv/static/call.js` | Call controls with shared `voice-audio.js` and `voice-worklet.js` |
 
 **A call is one pass, and each spoken exchange is one turn.** A turn is the same thing
 it is for a typed node: one round of a node's work, with its output collected at the

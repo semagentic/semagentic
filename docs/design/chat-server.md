@@ -28,9 +28,8 @@ written §n.n are [semagentic-architecture.md](semagentic-architecture.md)'s.
 
 New Chat server configurations use **Built-in**. Saved website
 configurations keep **External**. The separate **Chat** workflow input
-continues to serve the operator in the editor, including voice calls,
-tool approvals and interactive maps. Keep that input until the visitor
-channel supports voice and there is a migration for operator workflows.
+serves the operator in the editor. Both the editor and built-in visitor
+page support voice calls and interactive maps. Tool approvals stay in the editor.
 
 ```
 Preview tab ────► /chat/ on the editor port ─► visitor.sock ─┐
@@ -58,7 +57,7 @@ browser resolves it against the editor's origin, including any local port
 assigned by SSH or VS Code. For a loopback editor address the listener
 redirects the launch path to `chat-<project>.localhost` on that port.
 The visitor host serves only the matching preview and rejects editor
-assets and upgrades. Only there does the listener exchange the launch
+assets and editor WebSocket upgrades. Only there does the listener exchange the launch
 secret for a project-scoped, HTTP-only cookie and redirect to a clean URL. The
 visitor's chat cookie has its own lifetime. Shared sign-in links use the
 public HTTPS address. When memory is on, root starts the built-in server
@@ -125,6 +124,36 @@ replayed and copied replies. The browser stores only validated
 display preferences in a versioned local storage entry scoped by origin,
 project path and a digest of the account ID or the guest profile. Storage
 failure leaves in-memory preferences usable.
+
+**Voice calls.** When the sole interactive task uses a voice model, root
+passes the adapter's input and output sample rates to the container at
+startup. The session advertises them as `capabilities.voice`. The page
+opens the microphone on a click, then posts to `api/visitor/call` to
+establish the chat cookie and check sign-in and rate limits.
+
+The browser opens a WebSocket at the same path. The preview checks the
+launch cookie, host and origin and writes its own handshake. On the public
+socket the container checks the tunnel host and HTTPS origin and writes the
+handshake. The container resolves the visitor cookies, allows one call per
+chat and records a call request in the inbound queue. The message ID
+identifies this attempt, including when the visitor calls again in the same chat.
+
+The relay claims the live request on `relay.sock` with its chat and message
+IDs. Only a matching, unclaimed socket can start a call, so replaying the
+queue after a restart cannot dial the model. The container forwards bytes
+between the pair and rechecks the session and chat end marker during the call.
+The private socket reports the input rate. The relay accepts 40 milliseconds
+of mono PCM16 per frame, with a one-second burst allowance, and gives root
+the same scoped chat and account as for a typed message. Root checks admission
+and capacity before starting the call and rechecks admission once a second
+while receiving audio. The browser supplies only microphone samples on this socket.
+
+Audio, playback interruptions and call state use the live connection.
+Both speakers' transcripts travel as ordinary relay replies, keyed to the
+call request. A visitor speech row displays as the visitor's words while
+its outbound direction keeps it out of the relay's input queue. Ending
+the chat invalidates late replies through the usual message ID check.
+The external protocol has no call endpoint.
 
 **Interactive maps.** Built-in hosting with `rendering: html` advertises
 `interactive_maps: true` on the session endpoint. A map is one private

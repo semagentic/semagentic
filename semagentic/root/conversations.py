@@ -65,9 +65,9 @@ from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS, DEFAULT_S
 from ..mcp.apps import MAPBOX_APP_URI
 from ..mcp.spec import split_tool_name
 from ..relay.message import InboundMessage, OutboundImage, OutboundMessage
-from ..relay.spec import CHAT_SERVER
+from ..relay.spec import ADMIT_ANYONE, CHAT_SERVER
 from ..runtime.errors import EigenError, MemoryIdentityError
-from ..supervisor.channel_store import read_chats
+from ..supervisor.channel_store import read_channel_config, read_chats
 from ..supervisor.media import MediaStore
 from ..supervisor.workspace import authored_graph_file, conversations_root, snapshot_graph
 from ..system_settings import system_settings
@@ -119,6 +119,9 @@ class _Pending:
     wake: tuple = ()
     # A pass that is a voice call: the task it is on. It stays open until the call ends.
     call: str = ""
+    call_started: bool = False
+    disconnected: bool = False
+    next_access_check: float = 0
     # Whether the conversation ends when this pass does, because the user hung up.
     end_when_done: bool = False
     maps: list[str] = field(default_factory=list)
@@ -366,6 +369,9 @@ class ConversationSupervisors:
             job = self._jobs.get(self._job_of.get(key, ""))
             if job is None:
                 return
+            if event.get("type") == "call_requested" and message.starts_call:
+                job.update(prompt="Voice call", sender_label=message.sender_label,
+                           conversation_label=message.conversation_label)
             if event.get("type") == "workflow_prompt":
                 # A browser job is listed as the message that started it:
                 # later messages are passes within it, not a new subject. A
@@ -389,7 +395,7 @@ class ConversationSupervisors:
             folder = self._folders.get(job["job_id"])
             if folder is not None:
                 _append_transcript(folder, event)
-                if event.get("type") == "workflow_prompt":
+                if event.get("type") in ("workflow_prompt", "call_requested"):
                     _write_record(folder, job, message.conversation)
 
     def _end_job(self, key: tuple[str, str]) -> None:
@@ -541,6 +547,40 @@ class ConversationSupervisors:
         if child is not None:
             child.call_frame({"method": "call_audio", "params": {"data": data}, "unlogged": True})
 
+    def visitor_call_frame(self, event: dict) -> None:
+        """Bind audio and disconnects to the exact admitted call, even across redials."""
+        key = (CHAT_SERVER, event["conversation"])
+        child = self._children.get(key)
+        pending = self._pending.get(child)
+        marker = event["message_id"]
+        if not pending or not pending.message.starts_call or pending.message.message_id != marker:
+            if event["type"] == "visitor_hangup" and key in self._queues:
+                self._queues[key] = deque(p for p in self._queues[key]
+                                          if not (p.message.starts_call and p.message.message_id == marker))
+            return
+        if pending.disconnected:
+            return
+        hangup = event["type"] == "visitor_hangup"
+        if not hangup and time.monotonic() >= pending.next_access_check:
+            # Admission can change mid-call. Check it at most once a second
+            # instead of reading the project settings for every audio frame.
+            pending.next_access_check = time.monotonic() + 1
+            try:
+                spec = read_channel_config(CHAT_SERVER)
+            except EigenError:
+                spec = None
+            if not (child.is_running() and spec and spec.builtin and (
+                spec.admission == ADMIT_ANYONE or pending.message.sender in spec.allow_from
+            )):
+                self.relay.send_call(pending.message, ended=True)
+                hangup = True
+        if hangup:
+            pending.disconnected = True
+            if pending.call_started:
+                child.call_frame({"method": "call_end"})
+        elif pending.call_started:
+            child.call_frame({"method": "call_audio", "params": {"data": event["data"]}, "unlogged": True})
+
     def hang_up(self, job_id: str, rid: Optional[int] = None) -> None:
         """End the voice call of ``job_id``, and with it the conversation.
 
@@ -563,8 +603,13 @@ class ConversationSupervisors:
 
     def typed_into_call(self, message: InboundMessage) -> bool:
         """Give a typed message to the conversation's open call. False if it has none."""
-        child = self._open_call(message.conversation) if message.channel == BROWSER_CHANNEL else None
-        if child is None:
+        child = self._children.get((message.channel, message.conversation))
+        pending = self._pending.get(child)
+        if not pending or not pending.call or pending.disconnected:
+            return False
+        if message.channel != BROWSER_CHANNEL and (
+            not pending.call_started or not pending.message.starts_call or message.user_account != pending.message.user_account
+        ):
             return False
         self._job_event(message, {"type": "workflow_prompt", "text": message.text,
                         "origin": {"channel": message.channel, "sender_label": message.sender_label}})
@@ -619,13 +664,15 @@ class ConversationSupervisors:
             submitted = child.run_graph({"method": "run_graph", "params": params}, pending.rid)
         if not submitted:
             self._pending.pop(child, None)
+            if message.starts_call:
+                self.relay.send_call(message, ended=True)
             if key in self._scheduled:
                 self._finish_scheduled(key, OUTCOME_FAILED, "the run's supervisor did not accept its pass")
                 return
             self._notice(message, "Could not start your request. Please try again.", status="waiting_for_input")
             self._arm_idle(key)
             return
-        if _is_chat(message.channel) and not pending.wake:
+        if _is_chat(message.channel) and not pending.wake and not pending.call:
             self._notice(message, "Working on your request.")
 
     def _refresh_publishers(self, key: tuple[str, str], child: SupervisorProcess) -> bool:
@@ -710,12 +757,16 @@ class ConversationSupervisors:
             self._idle_seconds.pop(key, None)
             child = self._retire(key, rid)
             if child is not None:
-                self._pending.pop(child, None)
-                self._queues.pop(key, None)
+                self._drop_passes(key, child)
             elif key not in self._job_of:
                 return
             self._end_job(key)
             self._trim()
+
+    def _drop_passes(self, key, child):
+        for pending in (self._pending.pop(child, None), *self._queues.pop(key, ())):
+            if pending and pending.message.starts_call:
+                self.relay.send_call(pending.message, ended=True)
 
     def end_job(self, job_id: str, rid: Optional[int] = None) -> None:
         """End the conversation ``job_id`` names, from the browser or a channel.
@@ -741,8 +792,7 @@ class ConversationSupervisors:
             child = self._retire(key, rid)
             if child is None:
                 return
-            self._pending.pop(child, None)
-            self._queues.pop(key, None)
+            self._drop_passes(key, child)
             with self._jobs_lock:
                 job = self._jobs.get(self._job_of.get(key, ""))
                 folder = None
@@ -1038,6 +1088,8 @@ class ConversationSupervisors:
         event.pop("published_maps", None)
         event.pop("visitor_map", None)
         node = event.get("node")
+        if pending.message.starts_call and node == pending.call:
+            self._visitor_voice_event(pending, event)
         if not self.interactive_maps or not node or pending.endpoint != f"{node}:input":
             return event
         kind = event.get("type")
@@ -1065,6 +1117,24 @@ class ConversationSupervisors:
         elif kind == "agent_finished":
             pending.maps, pending.map_error = [], False
         return event
+
+    def _visitor_voice_event(self, pending, event):
+        message = pending.message
+        kind = event.get("type")
+        if kind == "call_started":
+            pending.call_started = True
+            if pending.disconnected:
+                child = self._children.get((message.channel, message.conversation))
+                if child:
+                    child.call_frame({"method": "call_end"})
+            else:
+                self.relay.send_call(message, started=True)
+        elif kind == "call_said" and event.get("role") in ("user", "model") and event.get("text"):
+            self.relay.send(OutboundMessage(message.channel, message.conversation, str(event["text"]),
+                                           reply_to=message.reply_to, visitor_speech=event["role"] == "user"))
+        elif kind == "call_ended":
+            pending.disconnected = True
+            self.relay.send_call(message, ended=True)
 
     def visitor_map(self, conversation: str, key: str) -> dict:
         """Resolve a publication in the current chat, including while frozen."""
@@ -1110,7 +1180,12 @@ class ConversationSupervisors:
                     self._finish_scheduled(key, outcome, detail, ran=_ran(event.get("result")))
                     return
                 self._finish_pass(key, child, pending, event.get("result"))
-                if _is_chat(message.channel) and not pending.replied and not pending.wake:
+                if message.starts_call:
+                    if not pending.disconnected:
+                        self.relay.send_call(message, ended=True)
+                    if _pass_failure(event.get("result")):
+                        self._notice(message, "The voice call failed. Try again or ask the host to check the server.")
+                elif _is_chat(message.channel) and not pending.replied and not pending.wake:
                     self._notice(message, "This request finished without a reply. Please try again.")
                 if pending.end_when_done:
                     self.end(*key, rid=pending.rid)
@@ -1148,14 +1223,21 @@ class ConversationSupervisors:
     def _call_audio_out(self, child: SupervisorProcess, frame: dict) -> None:
         """Pass what the call says to the page. Kept nowhere: the transcript is the record."""
         pending = self._pending.get(child)
-        if pending is None or self.on_job_event is None:
+        if pending is None or not pending.call:
             return
         message = pending.message
+        audio = {key: frame[key] for key in ("data", "clear") if key in frame}
+        if message.starts_call:
+            if not pending.disconnected:
+                self.relay.send_call(message, **audio)
+            return
+        if self.on_job_event is None:
+            return
         job_id = self._job_of.get((message.channel, message.conversation))
         if job_id is not None:
             self.on_job_event({
                 "type": "call_audio", "job_id": job_id, "unlogged": True,
-                **{key: frame[key] for key in ("data", "clear") if key in frame},
+                **audio,
             })
 
     # -- scheduled runs -------------------------------------------------------

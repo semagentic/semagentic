@@ -70,13 +70,23 @@ def test_a_function_task_is_never_a_voice_task():
     assert spec.voice_model == ""
 
 
-def test_a_voice_task_needs_a_local_chat():
+def test_a_voice_task_needs_editor_chat_or_builtin_hosting():
+    from semagentic.supervisor.channel_store import set_channel_service_url
+    from semagentic.supervisor.workspace import chat_server_problems
+
     spec = NodeSpec.from_dict("a", {"can_interact": True, "config": {"model": MODEL}})
     spec.prompt = "p"
     local = GraphSpec(nodes={"a": spec}, edges=()).derive_ports()
     assert "voice_not_local" not in _codes(local.problems())
     service = GraphSpec(nodes={"a": spec}, edges=(), settings=WorkflowSettings(input="slack")).derive_ports()
     assert "voice_not_local" in _codes(service.problems())
+    visitor = GraphSpec(nodes={"a": spec}, edges=(), settings=WorkflowSettings(input="chat_server")).derive_ports()
+    assert not visitor.problems() and not chat_server_problems(visitor)
+    other = NodeSpec.from_dict("b", {"can_interact": True})
+    multiple = GraphSpec(nodes={"a": spec, "b": other}, edges=(), settings=visitor.settings).derive_ports()
+    assert "voice_input" in _codes(chat_server_problems(multiple))
+    set_channel_service_url("chat_server", "https://shop.example/chat/api")
+    assert "voice_external" in _codes(chat_server_problems(visitor))
 
 
 def test_a_bad_voice_block_is_refused():

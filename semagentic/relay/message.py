@@ -25,6 +25,7 @@ class InboundMessage:
     # who was not logged in. Root keeps them; no task receives them.
     user_account: str = ""
     user_email: str = ""
+    starts_call: bool = False
 
     def to_wire(self) -> dict:
         return {
@@ -39,6 +40,7 @@ class InboundMessage:
             "reply_to": self.reply_to,
             "user_account": self.user_account,
             "user_email": self.user_email,
+            **({"starts_call": True} if self.starts_call else {}),
         }
 
     @classmethod
@@ -55,6 +57,7 @@ class InboundMessage:
             ends_chat=data.get("type") == "chat_end",
             user_account=str(data.get("user_account") or ""),
             user_email=str(data.get("user_email") or ""),
+            starts_call=data.get("starts_call") is True,
         )
 
 
@@ -90,6 +93,7 @@ class OutboundMessage:
     images: Tuple[OutboundImage, ...] = field(default_factory=tuple)
     # References issued by root for this built-in chat's published maps.
     maps: Tuple[str, ...] = ()
+    visitor_speech: bool = False
 
     def to_wire(self) -> dict:
         return {
@@ -101,6 +105,7 @@ class OutboundMessage:
             "reply_to": self.reply_to,
             "images": [image.to_wire() for image in self.images],
             **({"maps": list(self.maps)} if self.maps else {}),
+            **({"visitor_speech": True} if self.visitor_speech else {}),
         }
 
     @classmethod
@@ -109,6 +114,7 @@ class OutboundMessage:
         maps = data.get("maps")
         return cls(
             id=str(data.get("id") or ""),
+            visitor_speech=data.get("visitor_speech") is True,
             maps=tuple(key for key in maps if isinstance(key, str)) if isinstance(maps, list) else (),
             channel=str(data.get("channel") or ""),
             conversation=str(data.get("conversation") or ""),

@@ -89,6 +89,7 @@ class Row:
     account: str = ""
     email: str = ""
     content_id: str = ""
+    kind: str = ""
 
 
 @dataclass(frozen=True)
@@ -125,6 +126,8 @@ class Store:
                 db.execute("ALTER TABLE messages ADD COLUMN ended INTEGER NOT NULL DEFAULT 0")
             if "content_id" not in columns:
                 db.execute("ALTER TABLE messages ADD COLUMN content_id TEXT")
+            if "kind" not in columns:
+                db.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_by_content ON messages(content_id) "
                        "WHERE content_id IS NOT NULL")
             visitor_columns = {column[1] for column in db.execute("PRAGMA table_info(visitors)")}
@@ -197,12 +200,12 @@ class Store:
 
     # -- messages ------------------------------------------------------------
 
-    def add_message(self, chat: str, text: str, name: str = "") -> int:
+    def add_message(self, chat: str, text: str, name: str = "", *, kind: str = "") -> int:
         """Write a visitor's message. Returns its message id."""
         with self._write() as db:
             cursor = db.execute(
-                "INSERT INTO messages (chat, direction, name, text, created_at) VALUES (?, 'in', ?, ?, ?)",
-                (chat, name, text, _now()))
+                "INSERT INTO messages (chat, direction, name, text, created_at, kind) VALUES (?, 'in', ?, ?, ?, ?)",
+                (chat, name, text, _now(), kind))
             return int(cursor.lastrowid)
 
     def end_chat(self, chat: str) -> Optional[int]:
@@ -220,9 +223,14 @@ class Store:
                 (chat, _now()))
             return int(cursor.lastrowid)
 
+    def ended_since(self, chat: str, message_id: int) -> bool:
+        return self._db().execute(
+            "SELECT 1 FROM messages WHERE chat = ? AND ended AND id >= ? LIMIT 1",
+            (chat, message_id)).fetchone() is not None
+
     def add_reply(self, reply_id: str, chat: str, text: str,
                   image: Optional[Tuple[str, bytes, str]] = None, *,
-                  in_reply_to: Optional[int] = None, content_id: Optional[str] = None) -> Optional[int]:
+                  in_reply_to: Optional[int] = None, content_id: Optional[str] = None, kind: str = "") -> Optional[int]:
         """Write a reply, find it by ``reply_id``, or return ``None`` for an ended chat.
 
         ``image`` is ``(type, bytes, what it shows)``, for a reply that is an image.
@@ -238,15 +246,12 @@ class Store:
             if last and last[1]:
                 return None
             # A reply to an old prompt can arrive after the next conversation starts.
-            if last and in_reply_to is not None and in_reply_to < last[0] and db.execute(
-                "SELECT 1 FROM messages WHERE chat = ? AND ended AND id >= ? LIMIT 1",
-                (chat, in_reply_to),
-            ).fetchone():
+            if last and in_reply_to is not None and in_reply_to < last[0] and self.ended_since(chat, in_reply_to):
                 return None
             cursor = db.execute(
-                "INSERT INTO messages (chat, direction, text, reply_id, created_at, image_type, image, alt, content_id) "
-                "VALUES (?, 'out', ?, ?, ?, ?, ?, ?, ?)",
-                (chat, text, reply_id, _now(), image_type, data, alt, content_id))
+                "INSERT INTO messages (chat, direction, text, reply_id, created_at, image_type, image, alt, content_id, kind) "
+                "VALUES (?, 'out', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (chat, text, reply_id, _now(), image_type, data, alt, content_id, kind))
             return int(cursor.lastrowid)
 
     def owns_content(self, chat: str, content_id: str) -> bool:
@@ -274,10 +279,10 @@ class Store:
         Each carries the store account and email its chat started with.
         """
         query = ("SELECT m.id, m.chat, m.direction, m.name, m.text, m.created_at, m.image_type, m.alt, m.ended, "
-                 "COALESCE(v.account, ''), COALESCE(v.email, '') "
+                 "COALESCE(v.account, ''), COALESCE(v.email, ''), m.kind "
                  "FROM messages m LEFT JOIN visitors v ON v.chat = m.chat "
                  "WHERE m.direction = 'in' AND m.id > ? ORDER BY m.id LIMIT ?")
-        return [Row(*row[:8], ended=bool(row[8]), account=row[9], email=row[10])
+        return [Row(*row[:8], ended=bool(row[8]), account=row[9], email=row[10], kind=row[11])
                 for row in self._db().execute(query, (after, limit))]
 
     def chat_after(self, chat: str, after: int, limit: int) -> List[Row]:
@@ -319,9 +324,10 @@ class Store:
 
     def _rows(self, where: str, params: tuple) -> List[Row]:
         # Never the image's bytes: a listing names an image, and the page loads it apart.
-        query = ("SELECT id, chat, direction, name, text, created_at, image_type, alt, ended, content_id "
+        query = ("SELECT id, chat, direction, name, text, created_at, image_type, alt, ended, content_id, kind "
                  "FROM messages " + where)
-        return [Row(*row[:8], ended=bool(row[8]), content_id=row[9] or "") for row in self._db().execute(query, params)]
+        return [Row(*row[:8], ended=bool(row[8]), content_id=row[9] or "", kind=row[10])
+                for row in self._db().execute(query, params)]
 
     def _db(self) -> sqlite3.Connection:
         db = getattr(self._local, "db", None)

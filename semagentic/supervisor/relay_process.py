@@ -120,6 +120,10 @@ class RelayProcess:
     def send(self, message: OutboundMessage) -> bool:
         return self._enqueue(message.to_wire())
 
+    def send_call(self, message, **frame) -> bool:
+        return self._enqueue({"type": "visitor_call", "unlogged": True, "frame": frame,
+                              "conversation": message.conversation, "message_id": message.message_id})
+
     def send_content(self, request: dict, result: dict) -> bool:
         return self._enqueue({"type": "content_response", "unlogged": True, "result": result,
                               "conversation": request["conversation"], "request": request["request"],

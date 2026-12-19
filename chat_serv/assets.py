@@ -4,7 +4,8 @@ from .app import STATIC_DIR
 
 FILES = {"/": "chat.html", "/semagentic-chat.js": "semagentic-chat.js",
          "/visitor.js": "visitor.js", "/maps.js": "maps.js", "/settings.js": "settings.js",
-         "/map-host.html": "map-host.html"}
+         "/map-host.html": "map-host.html", "/voice-audio.js": "voice-audio.js",
+         "/voice-worklet.js": "voice-worklet.js", "/call.js": "call.js"}
 
 PAGE_POLICY = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'"
 HOST_POLICY = (

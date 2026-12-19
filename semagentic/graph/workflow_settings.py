@@ -20,6 +20,7 @@ MAX_SAVED_CONVERSATIONS_CEILING = 256
 
 # The input of a workflow whose conversations are the browser client's own chat.
 INPUT_LOCAL = "local"
+CHAT_SERVER = "chat_server"
 
 # A schedule's name: the same shape as a task's, because both are written into
 # records and shown as labels.

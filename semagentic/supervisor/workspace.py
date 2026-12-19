@@ -332,7 +332,7 @@ def check_graph(graph_path: Optional[str] = None) -> dict:
     """
     graph = read_graph(graph_path)
     described = graph.describe()
-    missing = source_problems(graph) + memory_problems(graph)
+    missing = source_problems(graph) + chat_server_problems(graph)
     described["problems"] = list(described["problems"]) + missing
     described["problem_details"] = problem_details(described["problems"])
     return described
@@ -374,14 +374,20 @@ def source_problems(graph: GraphSpec) -> List[Problem]:
     return found
 
 
-def memory_problems(graph: GraphSpec) -> List[Problem]:
-    """The interactive task needs instructions when the project's Chat server has memory enabled."""
+def chat_server_problems(graph: GraphSpec) -> List[Problem]:
+    """Check the workflow against the project's hosting and memory settings."""
     if graph.settings.input != CHAT_SERVER:
         return []
     spec = read_channel_config(CHAT_SERVER)
+    found = []
+    if graph.voice_tasks():
+        if spec is not None and not spec.builtin:
+            found.append(Problem("voice_external", "voice calls need built-in Chat server hosting"))
+        if len(graph.open_inputs()) != 1:
+            found.append(Problem("voice_input", "visitor calls need exactly one interactive task"))
     if spec is None or not spec.memory.enabled:
-        return []
-    return [
+        return found
+    return found + [
         Problem(
             "memory_instructions_missing",
             f"task '{name}': memory is on, so the task needs memory instructions. "
@@ -431,7 +437,7 @@ def save_graph(params: dict, graph_path: Optional[str] = None, *, code_locked: b
     path = graph_paths(graph_path)
     names = sorted(graph.nodes)
     sources = _make_source_dirs(names)
-    problems = graph.problems() + source_problems(graph) + memory_problems(graph)
+    problems = graph.problems() + source_problems(graph) + chat_server_problems(graph)
     return {
         "path": str(write_workflow(graph, path)),
         "nodes": names,

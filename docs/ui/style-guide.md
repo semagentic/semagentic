@@ -118,7 +118,10 @@ and status rows.
   On the standalone page, label replies with the interactive task's name
   as written in the workflow. Place **Chat settings** with the copy and
   sign-out actions. Use labelled selects in a native modal, with immediate preview,
-  **Reset settings** and **Done**. Keep map controls in the message, outside
+  **Reset settings** and **Done**. For a voice task, put **Call** next to
+  **End this chat** and change it to **Hang up** while the microphone is
+  open. Keep the call status visible and allow the footer to wrap.
+  Keep map controls in the message, outside
   the frame. Group **Fit map**, the map style selector and **Fullscreen**
   with **Expand**. Keep attribution visible under the map, including in
   fullscreen mode. Show the Mapbox connection notice before opening a map. Leave

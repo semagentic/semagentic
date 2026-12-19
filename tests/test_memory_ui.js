@@ -114,6 +114,22 @@ function interactionEditor(options) {
   };
 }
 
+test("a built-in voice task can switch memory on and off while staying interactive", async () => {
+  const { run, show, html, select } = interactionEditor({ memory: false });
+  run(`channelInfo("chat_server").settings.builtin = true;
+       workflow.voiceModelPrefixes = ["voice-"];
+       taskByNode("assistant").agent.model = "voice-1";`);
+  show("assistant", "agent");
+  assert.doesNotMatch(html(), /id="acceptUserSelect" disabled/);
+  assert.match(html(), /value="no" disabled/);
+  await select("memory");
+  assert.match(html(), /value="memory" selected/);
+  await select("no");
+  assert.equal(run('nodeSpec(taskByNode("assistant")).can_interact'), true);
+  await select("yes");
+  assert.match(html(), /value="yes" selected/);
+});
+
 test("Interaction offers a third choice only on Chat server, including from No", async () => {
   const { run, show, tabs, html, select } = interactionEditor({ memory: false });
   show("assistant", "agent");
@@ -405,6 +421,35 @@ test("System Visitors manages profiles and facts even with the task's memory swi
   assert.match(run("memoryFactsHtml()"), /Loves trains/);
   run('memoryPage.filter = "boats"');
   assert.match(run("memoryFactsHtml()"), /No matching facts/);
+});
+
+test("Visitors shows a new caller and refreshes the open profile during the call", async () => {
+  const { run, element } = visitorEditor();
+  run(`render = drawDetail;
+       showServerState = () => {};
+       let visitors = [{user_id: "u_0", account_label: "Ben", facts: 1}], profile = "";
+       session.conn = {async request(method) {
+         if (method === "list_memory_users") return { users: visitors };
+         if (method === "get_user_memory") return {user: visitors[0], profile, facts: [], unreadable: []};
+         throw new Error(method);
+       }};
+       const notify = (seq, event) => updateJob({
+         job_id: "call", channel: MEMORY_CHANNEL, status: "running", seq, event,
+       });
+       selectPanel("users");`);
+  await new Promise(resolve => setImmediate(resolve));
+  run(`visitors.unshift({ user_id: "u_1", account_label: "Ana", facts: 0, profile_chars: 0 });
+       notify(1, {type: "call_requested"});`);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(element("detailPanel").innerHTML, /Ana/);
+  await run('openMemoryUser("u_1")');
+  for (const [seq, name] of [[2, "Ana"], [3, "Annie"]]) {
+    run(`profile = "Call me ${name}";
+         visitors[0].profile_chars = profile.length;
+         notify(${seq}, {type: "tool_result", name: "MemoryUpdateProfile", is_error: false});`);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(element("memoryDocumentBody").textContent, "Call me " + name);
+  }
 });
 
 test("a conflicting profile save shows the latest profile and keeps the draft for merging", async () => {

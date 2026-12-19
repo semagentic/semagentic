@@ -2121,7 +2121,8 @@ function otherInteractiveTask(task) {
 /** Why the whole Interaction menu or a particular choice is unavailable. */
 function interactionLock(task, choice = "") {
   if (isScheduled(task)) return "A schedule starts this task with nobody there to reply";
-  if (isVoiceModel(task.agent.model)) return "A voice model takes calls from people";
+  if (isVoiceModel(task.agent.model) && (choice === "no" || workflow.input !== MEMORY_CHANNEL ||
+      !channelInfo(MEMORY_CHANNEL).settings?.builtin)) return "A voice model takes calls from people";
   if (workflow.input !== MEMORY_CHANNEL) return "";
   const other = otherInteractiveTask(task);
   if (other && (!task.agent.canInteract || (choice && choice !== "no"))) {
@@ -4644,6 +4645,7 @@ function wireChannelSettings(channel) {
         info.settings = await session.conn.request("set_chat_hosting", { channel, builtin: hosting.value === "builtin" });
         info.error = "";
         channelInvite = null;
+        await checkGraphProblems(session.conn);
       } catch (error) {
         info.error = errorText(error);
       }
@@ -4986,16 +4988,16 @@ function saveCompactionSchedule(change) {
   return saveCompactionSettings({ schedule: compactionScheduleForFile(schedule) });
 }
 
-/** Check the sidebar without fetching account identities or disturbing the open panel. */
+/** Fetch account details only when the operator is looking at Visitors. */
 async function refreshVisitorMemory() {
   const conn = session.conn;
   if (!conn) return;
+  if (view.panel === "users") return loadMemoryUsers(true);
   try {
     const { has_memory } = await conn.request("has_visitor_memory", {}, true);
     if (session.conn !== conn || memoryPage.hasMemory === has_memory) return;
     memoryPage.hasMemory = has_memory;
     renderSidebarPanels("sbSystem", SYSTEM_PANELS);
-    if (view.panel === "users") loadMemoryUsers(true);
   } catch (error) {
     if (session.conn === conn) console.warn("Could not check visitor memory", errorText(error));
   }

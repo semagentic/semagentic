@@ -322,6 +322,7 @@ def test_local_chat_is_anonymous_without_signing_out_another_tab(docker_chat):
                 guest = context.new_page()
                 guest.goto(origin + chat.url)
                 guest.get_by_role("textbox", name="Message").wait_for()
+                assert guest.get_by_role("button", name="Call", exact=True).count() == 0
                 assert guest.get_by_text("Sign out").count() == 0
                 guest.get_by_role("textbox", name="Message").fill("anonymous hello")
                 guest.get_by_role("button", name="Send message").click()
@@ -442,6 +443,128 @@ raise SystemExit(__main__.main())
                         lambda **kwargs: ConversationSupervisors(process_factory=FakeProcess, **kwargs))
 
 
+@pytest.mark.parametrize("model,rate,desktop", [("gemini-3.8-live", 16000, False), ("gpt-live-1", 24000, True)])
+def test_visitor_call_with_a_real_microphone_worklet_and_relay(docker_chat, monkeypatch, local_relay, model, rate, desktop):
+    from support import declare_graph
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    declare_graph({"desk": {"can_interact": True, "config": {"model": model}}}, input="chat_server")
+    if desktop:
+        monkeypatch.setattr(builtin_chat, "_desktop_sockets", lambda: True)
+    FakeProcess.instances = []
+    frames = []
+    monkeypatch.setattr(FakeProcess, "call_frame", lambda self, frame: frames.append(frame), raising=False)
+
+    def wait_for(method):
+        for _ in range(200):
+            for frame in frames.copy():
+                if frame["method"] == method:
+                    return frame
+            time.sleep(0.03)
+        pytest.fail(f"no {method} from the browser")
+
+    with playwright.sync_playwright() as api:
+        if not Path(api.chromium.executable_path).exists():
+            pytest.skip("Chromium is not installed")
+        srv = _Server(monkeypatch)
+        try:
+            tab = srv.tab()
+            tab.send_json({"id": 1, "method": "start_server", "params": {}})
+            while (answer := tab.read_json())["type"] != "result":
+                pass
+            assert answer["ok"], answer
+            tab.send_json({"id": 2, "method": "open_chat", "params": {"channel": "chat_server"}})
+            while (answer := tab.read_json())["type"] != "result":
+                pass
+            url = f"http://127.0.0.1:{srv.listener.port}" + answer["result"]["url"]
+            with api.chromium.launch(args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]) as browser:
+                page = browser.new_page(viewport={"width": 320 if desktop else 1440, "height": 800},
+                                        color_scheme="dark" if desktop else "light")
+                page.set_default_timeout(8000)
+                page.add_init_script("""
+                    const play = AudioBufferSourceNode.prototype.start;
+                    AudioBufferSourceNode.prototype.start = function (...args) {
+                      document.body.dataset.played = this.buffer.sampleRate;
+                      return play.apply(this, args);
+                    };
+                    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+                    navigator.mediaDevices.getUserMedia = async options => {
+                      if (!window.allowed) throw new DOMException("Denied", "NotAllowedError");
+                      return window.mic = await open(options);
+                    };
+                """)
+                page.goto(url)
+                call = page.get_by_role("button", name="Call", exact=True)
+                call.wait_for()
+                message = page.get_by_role("textbox", name="Message")
+                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
+                message.fill("And in Paris?")
+                page.get_by_role("button", name="Send message").click()
+                page.get_by_text("Press Call to start talking", exact=False).wait_for()
+                assert message.input_value() == "And in Paris?"
+                call.click()
+                page.get_by_text("Allow microphone access", exact=False).wait_for()
+                assert not FakeProcess.instances
+                page.evaluate("window.allowed = true")
+                call.click()
+                page.locator(".visitor").filter(has_text="Voice call").wait_for()
+                for _ in range(200):
+                    if FakeProcess.instances and FakeProcess.instances[0].requests:
+                        break
+                    time.sleep(0.03)
+                child, = FakeProcess.instances
+                params = child.requests[0]["params"]
+                assert params["call"] == "desk" and params["inputs"] == {}
+                assert params["origin"]["conversation"].startswith("~c_")
+
+                def event(kind, **detail):
+                    child.on_event({"type": "workflow_event", "event": {
+                        "event": {"type": kind, "node": "desk", **detail},
+                    }})
+
+                event("call_started")
+                page.get_by_text("on a call", exact=True).wait_for()
+                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
+                for label in ("Hang up", "End this chat"):
+                    bounds = page.get_by_role("button", name=label).bounding_box()
+                    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= page.viewport_size["width"]
+                audio = wait_for("call_audio")
+                assert audio["unlogged"] and len(base64.b64decode(audio["params"]["data"])) == rate * 2 // 25
+                child.on_event({"type": "call_audio", "data": "AAAAAA==", "unlogged": True})
+                page.locator("body[data-played='24000']").wait_for(state="attached")
+                event("call_said", role="user", text="What time is it?")
+                event("call_said", role="model", text="Noon.")
+                page.locator(".visitor").filter(has_text="What time is it?").wait_for()
+                page.get_by_text("Noon.", exact=True).wait_for()
+                assert not any(f["method"] == "call_input" for f in frames)
+                page.get_by_role("button", name="Send message").click()
+                assert wait_for("call_input")["params"]["text"] == "And in Paris?"
+                page.get_by_role("button", name="Hang up").click()
+                wait_for("call_end")
+                assert page.evaluate("window.mic.getTracks().every(track => track.readyState === 'ended')")
+                event("call_ended")
+                event("pass_complete")
+                page.reload()
+                page.get_by_text("Noon.", exact=True).wait_for()
+                assert len(child.requests) == 1
+                page.evaluate("window.allowed = true")
+                call.click()
+                for _ in range(200):
+                    if len(child.requests) == 2:
+                        break
+                    time.sleep(0.03)
+                assert len(child.requests) == 2
+                event("call_started")
+                page.get_by_text("on a call", exact=True).wait_for()
+                page.get_by_role("button", name="End this chat").click()
+                page.get_by_text("Chat ended. Press Call to start a new one.", exact=True).wait_for()
+                assert page.evaluate("window.mic.getTracks().every(track => track.readyState === 'ended')")
+                assert not page.get_by_text("Noon.", exact=True).count()
+            _close(tab)
+        finally:
+            srv.stop()
+
+
 @pytest.mark.parametrize("desktop", [False, True] if hasattr(os, "O_PATH") and not builtin_chat._desktop_sockets() else [True])
 def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, monkeypatch, desktop, capsys, local_relay):
     monkeypatch.setattr(builtin_chat, "_desktop_sockets", lambda: desktop)
@@ -497,10 +620,15 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 message = page.get_by_role("textbox", name="Message")
                 end = page.get_by_role("button", name="End this chat")
                 assert end.is_disabled()
+                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
                 single_line = message.bounding_box()["height"]
                 message.fill("one\ntwo\nthree")
                 assert message.bounding_box()["height"] > single_line
+                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
+                message.fill("line\n" * 25)
+                assert message.evaluate("box => box.scrollHeight > box.clientHeight")
                 message.fill("hello")
+                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
                 page.get_by_role("button", name="Send message").click()
                 page.get_by_text("Working on your request.").wait_for()
                 assert not page.url.endswith(frame["result"]["url"].split("#")[-1])
@@ -538,7 +666,7 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 for _ in range(20):
                     revoked = tab.read_json()
                     if revoked.get("type") == "result":
-                        assert revoked["ok"]
+                        assert revoked["ok"], revoked
                         break
                 else:
                     pytest.fail("revoking sign-in did not return")

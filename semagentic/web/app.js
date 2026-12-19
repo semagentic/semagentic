@@ -611,9 +611,14 @@ function updateJob(frame) {
       typeof endCallFor === "function") endCallFor(frame.job_id);
   if (statusChanged) showServerState();
   const ev = frame.event;
-  if (job.channel && (ev?.type === "pass_complete" || (statusChanged && frame.status === "ended")) &&
-      (job.channel === MEMORY_CHANNEL ||
-       (job.channel === SCHEDULE_CHANNEL && job.conversationLabel === COMPACTION_SCHEDULE))) {
+  // A visitor can join and update their profile long before a voice call ends.
+  const completed = ev?.type === "pass_complete" || (statusChanged && frame.status === "ended");
+  const memoryWrite = ev?.type === "tool_result" && !ev.is_error &&
+    ["MemorySave", "MemoryUpdateProfile", "MemoryForget"].includes(ev.name);
+  if (job.channel && (
+    (job.channel === MEMORY_CHANNEL && (completed || memoryWrite || (started && view.panel === "users"))) ||
+    (completed && job.channel === SCHEDULE_CHANNEL && job.conversationLabel === COMPACTION_SCHEDULE)
+  )) {
     refreshVisitorMemory();
   }
   if (ev) {

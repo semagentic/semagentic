@@ -181,9 +181,9 @@ search and compare it with ordinary tools.
 ```
 
 **The profile** is one Markdown file, rewritten whole. Its default cap is 4,000
-characters. It is read once when the interactive task's session starts and
-placed in its system prompt. The prompt then stays the same for every turn of
-the conversation, so prompt caching works.
+characters. The runtime reads it once per typed session or voice call for
+the system prompt. The prompt stays the same between turns, so prompt caching
+works. Redialing in the same chat loads the current profile.
 
 When a live chat starts with an empty profile, the gateway includes a
 **Recent saved facts** section if any facts qualify. It selects the five
@@ -436,7 +436,7 @@ Gateway (worker.py, gateway/memory.py)
   ▼
 Interactive task's sandbox (runtime/server.py)
   • adds the advertised memory tools to its allowed tools
-  • fetches the # User memory section once per session, for the system prompt
+  • fetches the # User memory section once per typed session or voice call
   • has no memory mount and never sees the account or email
 ```
 
@@ -539,8 +539,9 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 ### Runtime (`runtime/server.py`)
 
 - `start_session` adds the advertised memory tools to `cfg.allowed_tools`, as
-  `_include_code_grant` does. It fetches the `# User memory` section once with
-  `GatewayLink.memory_context` and passes it to `build_system_prompt`.
+  `_include_code_grant` does. The runtime fetches the `# User memory` section
+  through `GatewayLink.memory_context` at typed session start or when
+  `LiveCall.run` starts a call.
 - `build_system_prompt` puts the task's system prompt first, then that
   section.
 
@@ -568,7 +569,8 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   The last pass's outcome comes from `list_schedules`, under
   the reserved name `:compaction`.
 - **System > Visitors** appears when any visitor has a saved fact or a
-  nonempty profile. It lists each account label or email. The document viewer
+  nonempty profile, including while a call is in progress. It lists each
+  account label or email. The document viewer
   opens the editable profile first. It lists facts by category and text,
   supports filtering, and reads the original Markdown on demand
   for raw view. Root looks up the visitor by ID and reads the fact by ID
@@ -647,7 +649,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 
 | Source | How it reaches the model | What it is for |
 | --- | --- | --- |
-| Profile | Included once in the session prompt | Stable details useful in most conversations |
+| Profile | Included once per typed session or voice call | Stable details useful in most conversations |
 | User facts | Recent facts when the profile is empty, plus `MemorySearch` | Personal history relevant to this turn |
 | Task documents | Selected by `DocumentSearch` | Reference material supplied by the workflow author |
 

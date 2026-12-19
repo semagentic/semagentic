@@ -737,7 +737,7 @@ when they're due.
 | Selected channel | How to start a conversation |
 | --- | --- |
 | **Chat** | In [System > History](#history), click **Begin chat** for text or **Call** for a [voice task](#voice-calls). |
-| **Chat server** with **Built-in** hosting | Click **Open chat** above **Stop server**. Click **…** to choose [local or remote access](#local-and-remote-access) or create a [visitor sign-in link](#visitor-sign-in). |
+| **Chat server** with **Built-in** hosting | Click **Open chat** above **Stop server**. For a [voice task](#voice-calls), press **Call** on the visitor page. Click **…** to choose [local or remote access](#local-and-remote-access) or create a [visitor sign-in link](#visitor-sign-in). |
 | **Chat server** with **External** hosting | Open the visitor page on [your own server](#external-hosting). |
 | **Telegram**, **Discord**, or **Slack** | Send a message to the [configured bot or app](#channels). |
 
@@ -1374,8 +1374,8 @@ the connection. Ollama loads the model on demand.
 
 Choose **Chat server** to give visitors a separate page for text, images
 and optional [interactive Mapbox maps](#interactive-maps-from-mcp-servers).
-They don't need access to the editor. [Voice calls](#voice-calls) use the
-editor's **Chat** channel. [Tool approvals](#tool-permissions) stay with the operator.
+They don't need access to the editor. Built-in hosting also supports
+[voice calls](#voice-calls). [Tool approvals](#tool-permissions) stay with the operator.
 
 - **[Built-in hosting](#built-in-hosting)** runs with Semagentic. Try the
   visitor page on your computer or share it temporarily with someone else.
@@ -1553,6 +1553,11 @@ copies the conversation with those labels.
 Signed-in visitors can also click **Sign out** to end their session in
 this browser.
 
+For a [voice task](#voice-calls), press **Call** and allow microphone
+access. You can send an invitation code before calling. Other typed messages
+stay in the box until you send them during a call. **Hang up** stops the
+microphone and leaves the conversation open.
+
 ![Full visitor page with green circles around the account ID alex at the upper left, Sign out and the clipboard icon at the upper right, and End this chat below the message box.](images/chat_visitor.jpg)
 
 By default, **Enter** sends a message and **Shift+Enter** starts a new line.
@@ -1595,7 +1600,7 @@ memory leaves chat history intact.
 | The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
 | The page says “sender is not allowed” or asks for an invitation | Have the host [create an invite](#inviting-visitors). Send `/invite CODE` with that code in the same visitor tab. After “You're connected,” resend the original message. The server can keep running. |
 | The sign-in link is invalid or expired | Check the account and connection. Create a new link for the same ID if the old one expired, was replaced or was revoked. |
-| The agent doesn't recall a detail | Check the account ID in the page header and look for a saved fact or profile under [System > Visitors](#managing-visitors). This row appears only after the project has stored visitor memory. |
+| The agent doesn't recall a detail | Check the account ID in the page header and ask the agent to remember the detail. [System > Visitors](#managing-visitors) appears after the first saved fact or profile. Check the entry there, then start a new call or chat with the same account. |
 
 ### External hosting
 
@@ -1919,18 +1924,20 @@ is instructed to remove it from the profile and delete matching facts.
 Deleting saved memory cannot retract text already in an open chat, message
 history, an audit log or a request sent to a model.
 
-At the start of each signed-in chat, the task receives the memory instructions
-and the visitor's profile. If the profile is empty, the task also receives
+At the start of each signed-in chat or voice call, the task receives the memory
+instructions and the visitor's current profile. Redialing in the same chat
+also reloads the profile. If the profile is empty, the task also receives
 up to five recent facts that have no expiration date and fit within the
 profile size limit. This lets it use a saved preference, such as what to
 call the visitor, before the first profile update. It can search the other
 facts as needed.
 
-The agent is instructed to keep stable details such as a preferred name
-in the profile when your memory instructions permit it. You can check what
-the agent saved under **System > Visitors**. The task treats saved details as
-data from earlier conversations. The sign-in account ID and email stay
-outside the task.
+When your memory instructions permit it, the agent is asked to save stable
+details such as a preferred name as soon as the visitor introduces themselves.
+A new chat has access to saved memory. It doesn't receive the transcript of
+an ended chat. You can check what the agent saved under **System > Visitors**.
+The task treats saved details as data from earlier conversations.
+The sign-in account ID and email stay outside the task.
 
 ### Telling the chat who is signed in
 
@@ -2017,7 +2024,8 @@ passes in a row, compaction pauses until you press **Resume**.
 ### Managing visitors
 
 **System > Visitors** appears when the project has at least one saved fact
-or a nonempty visitor profile. You can review memory even with the server
+or a nonempty visitor profile. The row can appear during a call as soon as
+the agent saves something. You can review memory even with the server
 stopped. To create or revoke a link, use [Visitor sign-in](#visitor-sign-in)
 in the sidebar's **Open chat …** dialog.
 
@@ -2125,8 +2133,8 @@ Weekly sync with Dana, every Monday at 09:00.
 
 ## Voice calls
 
-A task on a [voice model](#voice-models) is a voice task: a person talks to it out
-loud through the editor's **Chat** channel. It keeps its prompt, conversation
+A task on a [voice model](#voice-models) takes calls in the editor's **Chat**
+channel or on the built-in visitor page. It keeps its prompt, conversation
 history and connections to other tasks. The other tasks in the workflow work as they always do and do not know
 a call is happening.
 
@@ -2134,20 +2142,29 @@ a call is happening.
 
 To set one up:
 
-1. Select **Chat** under **Workflow > Settings > Channel** and add the voice
-   model's key under **Manage secrets**.
+1. Under **Workflow > Settings > Channel**, select **Chat** for the editor or
+   **Chat server** with [Built-in hosting](#built-in-hosting) for visitors.
+   Add the voice model's key under **Manage secrets**.
 2. On the task's **Agent** tab, choose a voice model under **Model** and write
    a **System prompt**. Voice models have a microphone beside their name.
-   **Interaction** changes to **Yes** and stays grayed out until you choose
-   another model.
-3. Press **Start server**, open **System > History**, then press **Call**.
-   For voice workflows, **Call** takes the place of **Begin chat**.
-   Allow the browser to use your microphone. The chat page opens and shows what
-   each of you says.
+   **Interaction** changes to **Yes**. For visitors, make this the only
+   interactive task and choose whether it [remembers users](#turning-memory-on).
+3. Press **Start server**. In the editor, open **System > History** and press
+   **Call**. For visitors, choose **Open chat** and press **Call** on the
+   visitor page. Allow microphone access when the browser asks.
 
-Press **Hang up** to end the call and the conversation. The page goes back to
-**History**, where the ended chat keeps its transcript. Press **Call** there to start a
-new one. In `workflow.yaml`, choose a voice model in the task's `config.model`.
+**On the visitor page**, both local and shared links support calls. Use the
+visitor sign-in link when memory is on. If the chat requires an invitation,
+send `/invite CODE` in the message box first. The page shows both sides of
+the conversation. **Hang up** releases the microphone and leaves the transcript
+open. Press **Call** to continue or **End this chat** to clear the page and
+finish the conversation. Reloading the page stops the call.
+
+**In the editor**, **Hang up** ends the call and the conversation and returns
+to **History**, where the ended chat keeps its transcript. Press **Call** there
+to start a new one.
+
+In `workflow.yaml`, choose a voice model in the task's `config.model`.
 Use the optional `voice` block to choose its voice and add speaking instructions.
 
 ```yaml
@@ -2204,7 +2221,7 @@ the entry to that file, or type the name under **Local model…**.
   exchange ends. On Gemini, speaking over the model interrupts its reply.
 - **The task can use its tools on a call.** The task carries on talking while a tool runs, and
   tells you what it found once it has finished what it was saying. Tools run one at a time, and
-  each appears in the chat.
+  each appears in the editor. Visitors see the conversation and the task's replies.
 - **A tool that needs approval is not available on a call**, because nothing can ask you for it
   during one. Under `permissions: ask`, that rules out `Bash`, `WriteFiles`, `Edit`, and registered task code
   tools. Under `auto` the task has all its granted tools. If you turn one of these on
@@ -2222,13 +2239,13 @@ the entry to that file, or type the name under **Local model…**.
   task. The task then tells you what it says. With no edge back, nothing comes back.
   Images in a message are not passed on to the call.
 - **Typing works during a call.** A message you type goes into the call. It does not queue.
-- **A call is one pass.** Work handed to connected tasks finishes after you hang up, and the
-  conversation ends once it has. What those tasks publish is published then. A reply that
+- **A call is one pass.** Work handed to connected tasks finishes after you hang up.
+  What those tasks publish is published then. A reply that
   arrives after you hang up has nobody to go to.
   If any task fails during the call, nothing is published, as with any pass.
 - **A call started while the chat is working waits** for that work to finish.
 
-Only one call can be open per chat, and one per browser page. If a workflow has
+Only one call can be open per chat, and one per browser page. If an editor workflow has
 several voice tasks, the call goes to the first by name.
 
 Closing the page is the same as hanging up. A call can also end without you hanging up: a
@@ -2247,23 +2264,31 @@ message it intended to send. No other task runs, so nothing replies to that mess
 A voice task works only during a call, because a voice model cannot take a typed
 turn. So:
 
-- The chat's message box is disabled until you press **Call**.
+- The editor's message box is disabled until you press **Call**. Visitors
+  can enter invitation codes before a call and type messages during it.
 - If a call ended without you hanging up, a message that reaches the task before you call
   again waits and goes into that call. Calls in one chat share one conversation history.
   What the model keeps of a call is the transcript, not the audio.
-- The workflow's channel has to be **Chat**, and the task cannot have a schedule.
+- Calls require **Chat** or **Chat server** with **Built-in** hosting.
+  A voice task cannot have a schedule.
 
 ### What is sent to the voice model's provider
 
 During a call, your audio, the task's prompt, its conversation history and the
-results of its tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
+results of its tools go to the provider of its voice model. When visitor memory
+is enabled, the prompt includes the visitor's profile and the task's memory
+instructions. On GPT-Live, the task's prompt, its
 tools' descriptions and their results also go to the `gpt-6-luna` model at OpenAI.
 
 Check your provider's data-use terms before putting private information in
 a call. Google's Gemini API terms describe how billing and region affect
 its use of content. See [Google's Gemini API terms](https://ai.google.dev/gemini-api/terms).
 
-Audio is not written to the logs or to the conversation's record.
+Audio is not written to the logs or to the conversation's record. The built-in
+server saves transcripts alongside typed messages in the chat database.
+The host can read transcripts in **History**. Before sharing a visitor link,
+review [who can call](#inviting-visitors), the task's tools and the concurrent
+chat limit. Each call uses the host's model credit.
 
 ## Searching documents
 
@@ -3273,7 +3298,7 @@ apply across the execution.
 | `prompt` | Required, non-blank system objective for an agent. |
 | `can_interact` | `false` by default; `true` opens `input` and `output` to the outside. |
 | `schedules` | At most one [schedule](#running-on-a-schedule), written under the task it starts. |
-| `voice` | Lets people [call this task](#voice-calls), on the voice model it names. Needs `can_interact: true`. Unset by default. |
+| `voice` | Optional voice name and speaking instructions for [calls](#voice-calls). Choose the voice model in `config.model` and set `can_interact: true`. |
 | `uses_files_from` | Publishing tasks, those granted `PublishFiles`, whose files this task may read; defaults to none. |
 | `sources` | The [document folders](#searching-documents) this task needs, each listed by `name`. Add `index` to make the folder searchable. Defaults to none. |
 | `code` | Optional [Python bundle and tool registrations](#tasks-with-functional-code) for an agent task. |
@@ -3365,9 +3390,10 @@ See [Gateway and egress](#gateway-and-egress).
 | `this task works only on a call` | The task is on a voice model. Press **Call** to talk to it. |
 | `cannot run shell commands on a voice call`, or another action | Nobody can approve a tool during a call. Change **Tool's permission** to **Auto** under **Workflow > Settings**, or turn the action off under **Actions allowed**. |
 | `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
-| Call button does not appear | Calls require the **Chat** channel and a voice task in the workflow. |
+| Call button does not appear | Choose a voice model on the interactive task, save and restart the server. Use **Chat** in the editor or **Chat server** with **Built-in** hosting for visitors. Reopen the visitor page after changing models. |
+| The visitor call disconnected or failed | Check microphone access and the connection to the visitor page. The host can check **History** for provider errors. Only one tab can call from the same chat at a time. |
 | `the microphone was not allowed` | The call did not start, and you are back in **History**. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
-| A call ends by itself | The page stopped sending audio for 30 seconds, or the connection to the voice model ended and could not be resumed. The chat says which. |
+| A call ends by itself | The page stopped sending audio for 30 seconds, the connection ended, or the visitor's sign-in expired or was revoked. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |
 | `--passphrase-file ...: other users may read or change this file` (also `--token-file`) | Run `chmod 600` on the file. |
 | `--passphrase-file ...: the keychain did not open with that passphrase` | The file does not hold the passphrase for the shared store. The server did not start. |

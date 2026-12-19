@@ -316,6 +316,8 @@
 
   // Tabler outline paths from semagentic/web/icons.js (MIT, see NOTICE.md).
   const icons = {
+    microphone: "M9 5a3 3 0 0 1 6 0v5a3 3 0 0 1 -6 0z M5 10a7 7 0 0 0 14 0 M8 21h8 M12 17v4",
+    phone: "M5 4h4l2 5l-2.5 1.5a11 11 0 0 0 5 5l1.5 -2.5l5 2v4a2 2 0 0 1 -2 2a16 16 0 0 1 -15 -15a2 2 0 0 1 2 -2",
     settings: "M4 6h16 M4 12h16 M4 18h16 M8 4v4 M16 10v4 M10 16v4",
     chat: "M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 " +
       "11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1",
@@ -347,8 +349,8 @@
     }
   }
 
-  function errorText(error) {
-    return error instanceof ProtocolError ? error.message : "Cannot reach the chat server. Please try again.";
+  function errorText(error, fallback = "Cannot reach the chat server. Please try again.") {
+    return error instanceof ProtocolError ? error.message : fallback;
   }
 
   function mount(options) {
@@ -411,6 +413,7 @@
       footer.append(chatState, end);
       panel.append(footer);
       input.addEventListener("input", resizeInput);
+      window.addEventListener("resize", resizeInput);
       copy.addEventListener("click", copyConversation);
     } else {
       end.textContent = "End chat";
@@ -456,7 +459,7 @@
     }
 
     function resizeInput() {
-      if (!page) return;
+      if (!page || panel.hidden) return;
       input.style.height = "auto";
       input.style.height = input.scrollHeight + input.offsetHeight - input.clientHeight + "px";
     }
@@ -500,7 +503,8 @@
       send.disabled = state.busy || state.refused;
       end.disabled = state.busy || !state.active;
       if (page) {
-        const label = state.busy ? "working" : !state.loaded ? "connecting" : state.active ? "waiting" : "new";
+        const label = page.call?.update(state) ||
+          (state.busy ? "working" : !state.loaded ? "connecting" : state.active ? "waiting" : "new");
         if (chatState.textContent !== label) chatState.textContent = label;
         chatState.classList.toggle("busy", state.busy || !state.loaded);
       }
@@ -623,7 +627,7 @@
         clearChat();
         input.value = "";
         resizeInput();
-        say("Chat ended. Send a message to start a new one.", false);
+        say(page?.call ? "Chat ended. Press Call to start a new one." : "Chat ended. Send a message to start a new one.", false);
         if (state.open) input.focus();
       } catch (error) {
         if (REFUSED_NOTE.has(error.code)) askToReload();
@@ -641,6 +645,7 @@
       bubble.setAttribute("aria-expanded", String(open));
       if (open) {
         dot.hidden = true;
+        resizeInput();
         input.focus();
       }
       poll();
@@ -660,6 +665,7 @@
       const draft = input.value;
       const text = draft.trim();
       if (!text || send.disabled) return;
+      if (page?.call && !page.call.canSend(text)) return;
       if (await submit(text) && input.value === draft) {
         input.value = "";
         resizeInput();
@@ -668,7 +674,8 @@
     document.addEventListener("visibilitychange", () => { if (state.loaded || state.open) poll(); });
 
     if (page) {
-      page.start({ host, root, actions, header, request, say, resizeInput }).then(begin).catch((error) => {
+      page.start({ host, root, actions, header, request, say, resizeInput,
+                   end, input, poll, updateButtons }).then(begin).catch((error) => {
         state.refused = true;
         panel.hidden = false;
         input.disabled = send.disabled = true;
@@ -695,6 +702,6 @@
   }
 
   if (document.currentScript?.dataset.core !== undefined) {
-    window.chatClient = { mount, element, icon, errorText };
+    window.chatClient = { mount, element, icon, errorText, ProtocolError };
   } else start();
 })();

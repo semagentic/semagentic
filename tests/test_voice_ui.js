@@ -7,6 +7,7 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 
 const WEB = path.join(__dirname, "../semagentic/web");
+const shared = (name) => fs.readFileSync(path.join(__dirname, "../chat_serv/static", name), "utf8");
 const read = (name) => fs.readFileSync(path.join(WEB, name), "utf8");
 
 function worklet(rate, outRate = 16000) {
@@ -19,7 +20,7 @@ function worklet(rate, outRate = 16000) {
     AudioWorkletProcessor: class { constructor() { this.port = { postMessage: (m) => posted.push(m) }; } },
     registerProcessor(name, cls) { processor = new cls({ processorOptions: { rate: outRate } }); },
   });
-  vm.runInContext(read("voice-worklet.js"), context);
+  vm.runInContext(shared("voice-worklet.js"), context);
   return { processor, posted };
 }
 
@@ -126,6 +127,7 @@ function voicePage({ mic = true, startCall = true, refuseStart = false } = {}) {
     say: (text, kind) => said.push([text, kind]),
     errorText: (e) => e.message,
   });
+  vm.runInContext(shared("voice-audio.js"), context);
   vm.runInContext(read("voice.js"), context);
   return {
     context, requests, said, sources, audioSent, job, run: (code) => vm.runInContext(code, context),

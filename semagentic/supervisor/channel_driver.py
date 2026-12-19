@@ -123,8 +123,20 @@ class ChannelDriver:
         if len(inputs) != 1:
             self._refuse(message, "The server needs a workflow with exactly one open input.")
             return
+        node = inputs[0].partition(":")[0]
+        voice = node in graph.voice_tasks()
+        if message.starts_call and not (
+            message.channel == CHAT_SERVER and spec.builtin and voice
+            and message.sender == message.conversation and message.conversation.startswith("~")
+        ):
+            self._refuse(message, "This chat cannot take voice calls.")
+            return
         if self._over_cap(message, spec):
             self._refuse(message, "Too many people are chatting right now. Please try again in a few minutes.")
+            return
+        if voice and not message.starts_call:
+            if not self.conversations.typed_into_call(message):
+                self._refuse(message, "Press Call to talk to this task. You can type during a call.")
             return
         # Admitted, so the chat is one an event is delivered in. A
         # list that cannot be written costs that, not this message.
@@ -133,7 +145,10 @@ class ChannelDriver:
         except EigenError:
             pass
         try:
-            self.conversations.submit(message, inputs[0])
+            if message.starts_call:
+                self.conversations.submit(message, inputs[0], call=node)
+            else:
+                self.conversations.submit(message, inputs[0])
         except MemoryIdentityError:
             # The chat server starts a new chat when the page's sign-in
             # changes, so this is a chat server that did not.
@@ -141,6 +156,10 @@ class ChannelDriver:
         except MemoryStoreError as error:
             _LOG.error("Could not find the user of a chat [%s]: %s", error_code(error), error)
             self._refuse(message, "The server could not accept this message.")
+        except EigenError:
+            if not message.starts_call:
+                raise
+            self._refuse(message, "Could not start the call. Please try again.")
 
     def _end_chat(self, message: InboundMessage) -> None:
         # A visitor can stop their own chat even if they can no longer send to it.
@@ -171,6 +190,9 @@ class ChannelDriver:
     def _refuse(self, message: InboundMessage, reason: str) -> None:
         if not reason:
             reason = "The server could not accept this message."
+        if message.starts_call:
+            self.relay.send_call(message, ended=True, error=reason, code="supervisor.channel_driver.call_refused")
+            return
         self.relay.send(OutboundMessage(
             channel=message.channel,
             conversation=message.conversation,

@@ -278,6 +278,33 @@ def test_a_late_raw_fact_reply_cannot_replace_another_visitors_profile(editor):
     assert page.locator("#memoryDocumentBody").inner_text() == "Profile for ben"
 
 
+@pytest.mark.parametrize("tool", ["MemorySave", "MemoryUpdateProfile"])
+def test_visitors_appears_on_first_save_during_a_voice_call(editor, tool):
+    page = editor
+    page.evaluate("""tool => {
+      workflow.input = "chat_server";
+      channelInfo("chat_server").settings = {builtin: true, running: true, memory: {enabled: true}};
+      window.hasSavedMemory = false;
+      session.conn = {async request(method) {
+        if (method === "has_visitor_memory") return {has_memory: hasSavedMemory};
+        throw new Error(method);
+      }};
+      render();
+      window.callEvent = (seq, event) => updateJob({job_id: "chat", channel: "chat_server",
+                                                   seq, status: "running", event});
+      callEvent(1, {type: "call_requested"});
+      callEvent(2, {type: "tool_result", name: tool, is_error: true});
+    }""", tool)
+    visitors = page.locator("#sbSystem").get_by_text("Visitors", exact=True)
+    assert not visitors.is_visible()
+    page.evaluate("""tool => {
+      hasSavedMemory = true;
+      callEvent(3, {type: "tool_result", name: tool, is_error: false});
+    }""", tool)
+    assert visitors.is_visible()
+    assert page.locator("#promptInput").is_visible()
+
+
 def test_visitor_sidebar_follows_saved_memory_without_switching_panels(editor):
     page = editor
     page.evaluate("""async () => {

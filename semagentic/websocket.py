@@ -3,7 +3,8 @@
 Two processes speak this wire. The supervisor is the server a browser client
 connects to, and ``supervisor/httprequest.py`` has that handshake. The relay is
 the client of a chat service that pushes messages over a socket it holds open,
-and ``relay/channel_ws.py`` has that one. The frames are the same at both ends
+and ``relay/channel_ws.py`` has that one. The relay also reads visitor calls
+as a server behind the built-in chat socket. The frames are the same at both ends
 but for one rule: a client masks every frame it sends and a server masks none.
 
 Only what those two need, and deliberately no more: text messages, the control
@@ -90,11 +91,13 @@ class WebSocketConnection:
     dead, and it is nothing to the protocol above.
     """
 
-    def __init__(self, reader: IO[bytes], writer: IO[bytes], *, client: bool = False, binary_as_text: bool = False):
+    def __init__(self, reader: IO[bytes], writer: IO[bytes], *, client: bool = False, binary_as_text: bool = False,
+                 max_message_bytes: int = MAX_MESSAGE_BYTES):
         self._reader = reader
         self._writer = writer
         self._client = client
         self._binary_as_text = binary_as_text
+        self._max_message_bytes = max_message_bytes
         self._closed = False
         # A ping is answered from the thread that reads, while another thread
         # may be sending. Two frames written at once would interleave.
@@ -186,7 +189,7 @@ class WebSocketConnection:
                 raise WebSocketError(f"unsupported opcode: {opcode}", code="websocket.unsupported_opcode")
 
             pending += payload
-            if len(pending) > MAX_MESSAGE_BYTES:
+            if len(pending) > self._max_message_bytes:
                 raise WebSocketError("message is larger than this end will assemble", code="websocket.message_larger_end_will")
             if fin:
                 return pending.decode("utf-8", "replace")
@@ -225,7 +228,7 @@ class WebSocketConnection:
             # says otherwise is not speaking this protocol.
             if not fin or length > _MAX_CONTROL_BYTES:
                 raise WebSocketError("malformed control frame", code="websocket.malformed_control_frame")
-        if length > MAX_MESSAGE_BYTES:
+        if length > self._max_message_bytes:
             raise WebSocketError("frame is larger than this end will read", code="websocket.frame_larger_end_will")
         # Every client-to-server frame must be masked and no server-to-client
         # frame may be (RFC 6455 §5.1). The other kind is a peer that is

@@ -651,8 +651,7 @@ def _serve_tool_frame(
             if method == "embed":
                 result = _embed(grant, req.get("texts"))
             elif method == "memory_context":
-                # The part of the system prompt the memory tools come with,
-                # read once when the session starts.
+                # The memory section for one typed session or voice call.
                 if grant.memory is None:
                     raise GatewaySessionError("this session has no memory grant",
                                               code="gateway.worker.no_memory_grant")

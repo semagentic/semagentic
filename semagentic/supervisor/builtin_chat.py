@@ -87,8 +87,9 @@ class _DesktopForward(socketserver.BaseRequestHandler):
         args = [container_cli(), "exec", "-i", self.server.container,
                 "python", "-m", "chat_serv.forward", self.server.endpoint]
         with subprocess.Popen(args, stdin=self.request, stdout=self.request) as proc:
+            # During a call the bridge exits on EOF or 40 seconds without traffic.
             try:
-                proc.wait(timeout=90)
+                proc.wait(timeout=None if self.server.voice else 90)
             except subprocess.TimeoutExpired:
                 proc.kill()
 
@@ -96,10 +97,11 @@ class _DesktopForward(socketserver.BaseRequestHandler):
 class _DesktopSocket(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, links, container, endpoint):
+    def __init__(self, links, container, endpoint, *, voice):
         super().__init__(str(links / (endpoint + ".sock")), _DesktopForward)
         self.container = container
         self.endpoint = endpoint
+        self.voice = voice
         threading.Thread(target=self.serve_forever, args=(0.1,), daemon=True).start()
 
 
@@ -125,7 +127,7 @@ class BuiltinChat:
         preview = self.local_preview or self.preview
         return preview.url if preview else ""
 
-    def visitor_response(self, request, reader):
+    def visitor_response(self, request, reader, connection=None):
         preview = self.preview
         local = self.local_preview
         if local and request.path.startswith(local.prefix + "/"):
@@ -140,7 +142,7 @@ class BuiltinChat:
             return http_response("303 See Other", "", headers=(("Location", location),))
         if host.partition(":")[0] != visitor:
             return http_response("403 Forbidden", "Open chat from a local editor port or use a shared visitor link.")
-        return preview.response(request, reader)
+        return preview.response(request, reader, connection)
 
     def _command(self, **options):
         try:
@@ -155,7 +157,7 @@ class BuiltinChat:
         raise EigenError("The built-in chat server did not respond. Check Docker and the server log.",
                          code="supervisor.builtin_chat.no_response")
 
-    def start(self, *, require_signin=False, interactive_maps=False, task_name=""):
+    def start(self, *, require_signin=False, interactive_maps=False, task_name="", voice=None):
         if self.running:
             return
         self.close()
@@ -184,10 +186,10 @@ class BuiltinChat:
                 "--name", container, *sockets, AGENT_RUNTIME_IMAGE, "python", "-m", "chat_serv.builtin",
             ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
             self._command(prefix=self.prefix, require_signin=require_signin, interactive_maps=interactive_maps,
-                          task_name=task_name)
+                          task_name=task_name, voice=voice)
             if desktop:
                 for endpoint in ("visitor", "public", "relay"):
-                    self.bridges.append(_DesktopSocket(links, container, endpoint))
+                    self.bridges.append(_DesktopSocket(links, container, endpoint, voice=bool(voice)))
             socket_path = str(links / "visitor.sock")
             self.preview = ChatPreview(self.prefix, socket_path)
             if not require_signin:

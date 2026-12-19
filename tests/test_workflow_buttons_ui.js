@@ -278,10 +278,11 @@ test("built-in chat options offer visitor sign-in only with memory enabled", () 
   }
 });
 
-test("changing hosting clears the invite from the previous chat server", async () => {
+test("changing hosting clears the invite and rechecks which workflows can run", async () => {
   const run = editor();
   run(`const requests = [];
        globalThis.render = () => {};
+       globalThis.checkGraphProblems = conn => conn.request("check_graph", {});
        channelInvite = {channel: "chat_server", code: "sample"};
        session.conn = {request: async (method, params) => { requests.push([method, params]); return {builtin: false}; }};
        channelInfo("chat_server").settings = {builtin: true, running: false};
@@ -291,6 +292,7 @@ test("changing hosting clears the invite from the previous chat server", async (
   await run("hosting.onchange()");
   assert.deepEqual(JSON.parse(run("JSON.stringify(requests)")), [
     ["set_chat_hosting", {channel: "chat_server", builtin: false}],
+    ["check_graph", {}],
   ]);
   assert.equal(run('channelInfo("chat_server").settings.builtin'), false);
   assert.equal(run("channelInvite"), null);

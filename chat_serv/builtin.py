@@ -19,6 +19,7 @@ from .app import (
 from .assets import FILES, asset
 from .content import ContentRequests
 from .store import Store, _hash
+from .voice import Calls
 
 LINK_SECONDS = 86400
 SESSION_SECONDS = 86400
@@ -85,15 +86,18 @@ class BuiltinServer(ChatServer):
     public = ""
     require_signin = False
 
-    def __init__(self, config, store, *, interactive_maps=False, task_name=""):
+    def __init__(self, config, store, *, interactive_maps=False, task_name="", voice=None):
         super().__init__(config, store)
         self.interactive_maps = interactive_maps
         self.task_name = task_name
+        self.voice = voice
+        self.calls = Calls(self) if voice else None
         self.content = ContentRequests()
 
     def _session(self, account, headers):
         return _json(200, {"account": account, "task_name": self.task_name, "capabilities": {
             "images": True, "interactive_maps": self.interactive_maps,
+            **({"voice": self.voice} if self.voice else {}),
         }}, headers)
 
     def _content_owner(self, environ, key):
@@ -134,9 +138,16 @@ class BuiltinServer(ChatServer):
         path = environ["PATH_INFO"].removeprefix(self.prefix + "/api/")
         method = environ["REQUEST_METHOD"]
         content = self.interactive_maps and (path == "relay/content" or path.startswith("visitor/content/"))
-        if path == "visitor/session" or content:
+        call = self.calls and path == "visitor/call"
+        if path == "visitor/session" or content or call:
             if protocol_major(environ.get(VERSION_HEADER, "")) != protocol_major(PROTOCOL_VERSION):
                 raise HttpError(400, "Incompatible chat version.", "incompatible_version")
+        if call and method == "POST":
+            self.store.delete_old_now_and_then()
+            chat, headers = self._prepare_message(environ)
+            if chat in self.calls.active:
+                raise HttpError(409, "This chat already has a call open.", "call_open")
+            return _json(200, {}, headers)
         if content:
             if path == "relay/content":
                 self._check_token(environ)
@@ -202,6 +213,21 @@ class _Server(socketserver.ThreadingMixIn, WSGIServer):
 
 
 class _Handler(WSGIRequestHandler):
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        calls = getattr(self.server, "calls", None)
+        if not calls or self.command != "GET" or self.headers.get("Upgrade", "").lower() != "websocket":
+            return True
+        try:
+            if self.server.role == "relay":
+                calls.attach(self)
+            else:
+                calls.visit(self, public=self.server.role == "public")
+        except (HttpError, OSError):
+            pass  # Refused or disconnected. Finish without entering WSGI.
+        return False
+
     def log_message(self, *args):
         # The launch address contains a capability.
         pass
@@ -266,6 +292,7 @@ def relay_app(app: ChatServer):
             respond("404 Not Found", [])
             return []
         env["PATH_INFO"] = app.prefix + "/api" + env["PATH_INFO"]
+        env["semagentic.private"] = True
         env["HTTP_AUTHORIZATION"] = "Bearer " + token
         return app(env, respond)
 
@@ -276,7 +303,8 @@ def main():
     options = json.loads(sys.stdin.readline())
     store = BuiltinStore("/data/chats.sqlite3")
     app = BuiltinServer(Config(database=store.path, prefix=options["prefix"]), store,
-                        interactive_maps=options.get("interactive_maps", False), task_name=options.get("task_name", ""))
+                        interactive_maps=options.get("interactive_maps", False), task_name=options.get("task_name", ""),
+                        voice=options.get("voice"))
     app.require_signin = options["require_signin"]
     with (_Server("/links/relay.sock", _Handler) as relay,
           _Server("/links/visitor.sock", _Handler) as visitor,
@@ -284,7 +312,8 @@ def main():
         relay.set_app(relay_app(app))
         visitor.set_app(preview_app(app))
         public.set_app(public_app(app))
-        for server in (relay, visitor, public):
+        for server, role in ((relay, "relay"), (visitor, "visitor"), (public, "public")):
+            server.calls, server.role = app.calls, role
             threading.Thread(target=server.serve_forever, daemon=True).start()
         print("ready", flush=True)
         # EOF also stops the container if the project exits unexpectedly.

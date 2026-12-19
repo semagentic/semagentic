@@ -11,12 +11,19 @@ import pytest
 import yaml
 
 import semagentic
+from semagentic.config import AgentConfig
 from semagentic.gateway import live as gateway_live
-from semagentic.graph.spec import VoiceSpec
+from semagentic.graph.layout import prepare_workspace
+from semagentic.graph.spec import MEMORY_TOOLS, GraphSpec, NodeSpec, VoiceSpec
+from semagentic.relay.message import InboundMessage
+from semagentic.relay.spec import MemoryConfig
+from semagentic.root.memory import has_visitor_memory, memory_binding, user_for_message
 from semagentic.runtime.errors import GatewayClientError
 from semagentic.runtime.live_providers import Failed, ToolCall, WorkFailed, live_provider_class
 from semagentic.runtime.live_providers.openai import OpenAILive, seed_items, split_for_append
+from semagentic.runtime.server import RuntimeServer
 from semagentic.runtime.types import Message, ToolDef
+from support import RunningGateway
 from test_voice_gateway import FakeGemini, Rig as GatewayRig, _echo, worker_mod
 from test_voice_runtime import FakeAgent, Rig, ToolResultContent, _until
 
@@ -57,6 +64,19 @@ def test_a_task_with_no_tools_offers_none():
     session = _adapter().opening("be brief", [], [])[0]["session"]
     assert session["instructions"] == "be brief"
     assert "tools" not in session["delegation"]["responses"]
+
+
+@pytest.mark.parametrize("model,trigger", [("gpt-live-1", "Generate <|SpawnThinking|>"),
+                                           ("gpt-live-1.2", "Delegate to the backend")])
+def test_a_preferred_name_triggers_delegation_only_with_memory(model, trigger):
+    provider = OpenAILive(model, VoiceSpec())
+    plain = provider.opening("brief", [_tool()], [])[0]["session"]
+    assert "preferred name" not in plain["instructions"]
+    session = provider.opening("brief", [_tool(name) for name in MEMORY_TOOLS], [])[0]["session"]
+    assert trigger in session["instructions"]
+    assert "preferred name" in session["instructions"]
+    assert "MemoryUpdateProfile" in session["delegation"]["responses"]["instructions"]
+    assert "<|SpawnThinking|>" not in session["delegation"]["responses"]["instructions"]
 
 
 def test_a_voice_name_is_passed_on():
@@ -150,6 +170,62 @@ def test_a_result_is_sent_and_the_model_resumed(is_error):
 
 
 # -- a whole call -------------------------------------------------------------
+
+
+def test_signed_in_caller_gets_memory_on_redial_and_in_a_new_chat(tmp_path):
+    node = NodeSpec.from_dict("desk", {"can_interact": True, "config": {"model": MODEL},
+                                      "memory_instructions": "Remember preferred names."})
+    graph = GraphSpec(nodes={"desk": node})
+    gateway = RunningGateway(register=False)
+    runtime = RuntimeServer()
+
+    def start_chat(rid, account="private-id"):
+        folder = tmp_path / str(rid)
+        chat = f"~c_{rid:016x}"
+        message = InboundMessage("chat_server", chat, chat, "1", starts_call=True, user_account="\0builtin:" + account)
+        binding = memory_binding(user_for_message(message), graph, MemoryConfig(enabled=True), chat)
+        prepare_workspace(folder, node)
+        gateway.process.register_session(gateway.session_id, gateway.token, rid, memory=binding.grant, allowed_tools=[])
+        runtime.start_session(AgentConfig(model=MODEL, working_dir=str(folder), allowed_tools=[]), None, gateway.link, rid)
+
+    try:
+        start_chat(1)
+        first = Rig(tmp_path, runtime=runtime).start()
+        model = first.first()
+        initial = model.next("session")
+        assert {tool["name"] for tool in initial["delegation"]["responses"]["tools"]} == set(MEMORY_TOOLS)
+        assert "private-id" not in str(initial)
+        model.say(type="session.started")
+        model.say(type="session.input_transcript.delta", delta="My name is Sam.")
+        model.say(type="response.event", delegation_id="d1",
+                  event=_function_call(name="MemoryUpdateProfile", arguments='{"profile":"Preferred name: Sam"}'))
+        assert not first.event("tool_result")["is_error"]
+        first.end()
+        assert has_visitor_memory()
+
+        for new_chat in (False, True):
+            if new_chat:
+                runtime.stop_session()
+                gateway.process.end_session(gateway.session_id, 2)
+                start_chat(3)
+            again = Rig(tmp_path, runtime=runtime).start()
+            session = again.first().next("session")
+            again.end()
+            assert "Preferred name: Sam" in session["instructions"]
+            assert "Preferred name: Sam" in session["delegation"]["responses"]["instructions"]
+            assert ("input" in session) == (not new_chat)
+
+        runtime.stop_session()
+        gateway.process.end_session(gateway.session_id, 4)
+        start_chat(5, "different-account")
+        other = Rig(tmp_path, runtime=runtime).start()
+        session = other.first().next("session")
+        other.end()
+        assert "Sam" not in str(session)
+        assert "different-account" not in str(session)
+    finally:
+        runtime.stop_session()
+        gateway.close(6)
 
 
 class Call:

@@ -91,8 +91,11 @@ const PROBLEM_MESSAGES = {
     `${problemTaskName(p.task)} cannot ${problemToolActions(p.tools)} on a voice call because nobody can approve them. ` +
     "To allow this, change Tool's permission to Auto under Workflow > Settings, or turn these off under Actions allowed.",
   voice_not_local: (p) =>
-    `${problemTaskName(p.task)} uses a voice model that takes calls through the editor's Chat channel. ` +
-    "Choose another model, or set the workflow's channel to Chat.",
+    `${problemTaskName(p.task)} takes voice calls. Choose Chat or the built-in Chat server, or change the model.`,
+  voice_external: () =>
+    "Voice calls need built-in hosting. Choose Built-in under Channels > Chat server or use a text model.",
+  voice_input: () =>
+    "Visitor calls need exactly one interactive task. Turn off Interaction for the other tasks.",
   scheduled_interactive: (p) =>
     `${problemTaskName(p.task)} runs on a schedule, so it cannot be interactive. Set Interaction to No.`,
   interactive_in_scheduled_run: (p) =>

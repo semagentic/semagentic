@@ -9,7 +9,7 @@ from typing import Optional, Tuple
 from urllib.parse import urlsplit
 
 from ..graph.rendering import RENDER_STATIC, RENDERINGS
-from ..graph.workflow_settings import Schedule
+from ..graph.workflow_settings import CHAT_SERVER, Schedule
 from ..index.embed import embedding_model
 from ..runtime.errors import EigenError, GraphError
 
@@ -23,11 +23,6 @@ DEFAULT_PROVIDER_HOSTS = {
     # file uploads.
     "slack": ("slack.com", "*.slack.com"),
 }
-
-# The chat server channel: the relay asks a chat server on the owner's own
-# site for new messages. Its one host is the host of the chat server's
-# address, so it has no entry in ``DEFAULT_PROVIDER_HOSTS``.
-CHAT_SERVER = "chat_server"
 
 # The keychain entry each built-in channel's credential is stored under, by
 # the name a user sets it with. Its keys are the channels an install can

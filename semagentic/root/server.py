@@ -73,7 +73,7 @@ from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # 
 from ..supervisor.settings import load_system_settings
 from ..supervisor.workspace import (
     DOCS_DIR,
-    memory_problems,
+    chat_server_problems,
     prepare_workflow_code,
     read_graph,
     reset_project as clear_project,
@@ -1561,6 +1561,9 @@ def serve_clients(
             relay.send_content(event, result)
 
     def on_relay_event(event: dict) -> None:
+        if event.get("type") in ("visitor_audio", "visitor_hangup"):
+            conversations.visitor_call_frame(event)
+            return
         if event.get("type") == "content_request":
             # The relay reader also carries messages and end markers.
             slots = tile_reads if event.get("tile") else map_reads
@@ -1586,8 +1589,11 @@ def serve_clients(
         # Use the same single open input that ChannelDriver routes messages to.
         inputs = graph.open_inputs()
         task_name = inputs[0].partition(":")[0] if len(inputs) == 1 else ""
+        task = graph.nodes.get(task_name)
+        provider = live_provider_class(task.voice_model) if task and task.voice_model else None
+        voice = {"input_rate": provider.input_rate, "output_rate": provider.output_rate} if provider else None
         builtin_chat.start(require_signin=chat.memory.enabled, interactive_maps=chat.rendering == "html",
-                           task_name=task_name)
+                           task_name=task_name, voice=voice)
 
     def configure_channels() -> None:
         nonlocal session, channel_driver, relay_channels
@@ -1652,7 +1658,7 @@ def serve_clients(
         # author gave it, and nothing in its answers would say so. A channel
         # that cannot connect would take no messages, and say so only in its
         # status line.
-        missing = source_problems(graph) + memory_problems(graph) + channel_problems(graph.settings.input)
+        missing = source_problems(graph) + chat_server_problems(graph) + channel_problems(graph.settings.input)
         if missing:
             raise WorkflowRefused(missing)
         conversations.wait_for_ended()
@@ -1714,6 +1720,9 @@ def serve_clients(
         try:
             graph = read_graph()
             if graph.settings.input == CHAT_SERVER:
+                problems = chat_server_problems(graph)
+                if problems:
+                    raise WorkflowRefused(problems)
                 chat = ensure_channel(CHAT_SERVER)
                 if chat.builtin:
                     start_builtin_chat(graph, chat)

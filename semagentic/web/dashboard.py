@@ -39,6 +39,7 @@ _ROUTES = {
     "/mcp-apps.js": ("mcp-apps.js", "text/javascript; charset=utf-8"),
     "/messages.js": ("messages.js", "text/javascript; charset=utf-8"),
     "/voice.js": ("voice.js", "text/javascript; charset=utf-8"),
+    "/voice-audio.js": ("voice-audio.js", "text/javascript; charset=utf-8"),
     "/voice-worklet.js": ("voice-worklet.js", "text/javascript; charset=utf-8"),
     # The two faces the page is designed in. Served from here rather than
     # linked from a font CDN: a page served from loopback must not need
@@ -69,7 +70,7 @@ def asset_for(path: str) -> Optional[Tuple[bytes, str]]:
         return None
     name, content_type = route
     try:
-        if name == "mcp-apps.js":
+        if name in ("mcp-apps.js", "voice-audio.js", "voice-worklet.js"):
             from chat_serv.app import STATIC_DIR
             return (STATIC_DIR / name).read_bytes(), content_type
         return (_ASSETS / name).read_bytes(), content_type

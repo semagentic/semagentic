@@ -858,7 +858,9 @@ class SupervisorListener:
         """
         try:
             waiting = self._admit(conn)
-            if waiting and waiting.request and not waiting.request.wants_upgrade():
+            if waiting and waiting.request and (
+                waiting.request.path.startswith("/chat/") or not waiting.request.wants_upgrade()
+            ):
                 self._start_visitor(waiting)
                 return
         except (OSError, WebSocketError):
@@ -897,8 +899,12 @@ class SupervisorListener:
     def _serve_visitor(self, waiting: _Waiting) -> None:
         try:
             with waiting.conn, waiting.reader, waiting.writer:
-                reply = self._visitor_handler(waiting.request, waiting.reader)
-                self._respond(waiting.writer, reply)
+                if waiting.request.wants_upgrade():
+                    reply = self._visitor_handler(waiting.request, waiting.reader, waiting.conn)
+                else:
+                    reply = self._visitor_handler(waiting.request, waiting.reader)
+                if reply is not None:
+                    self._respond(waiting.writer, reply)
         except OSError:
             pass  # The tab closed or cancelled its poll.
         finally:
@@ -909,7 +915,7 @@ class SupervisorListener:
         # browser's Host, never with the server-side end of the forward.
         host = request.header("host")
         origin = request.header("origin")
-        if not host or (request.method == "POST" and not origin):
+        if not host or ((request.method == "POST" or request.wants_upgrade()) and not origin):
             return False
         if _VISITOR_HOST.fullmatch(host):
             return not origin or origin == "http://" + host
@@ -987,7 +993,8 @@ class SupervisorListener:
             if self._visitor_handler is None:
                 self._respond(writer, http_response("404 Not Found", _NOT_SERVED))
                 return None
-            if request.wants_upgrade() or not self._visitor_origin_allowed(request):
+            if ((request.wants_upgrade() and not request.path.endswith("/api/visitor/call"))
+                    or not self._visitor_origin_allowed(request)):
                 self._respond(writer, http_response("403 Forbidden", "Invalid visitor request."))
                 return None
             return _Waiting(conn, reader, writer, request)

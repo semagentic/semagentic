@@ -40,7 +40,7 @@ from ..runtime.tools import ToolRegistry
 from .events import EVENT_FINISH_TURN, EVENTS, EventRef
 from .problems import Problem, problem_details
 from .task_code import CODE_TOOL, TaskCode
-from .workflow_settings import INPUT_LOCAL, Schedule, WorkflowSettings, schedules_from
+from .workflow_settings import CHAT_SERVER, INPUT_LOCAL, Schedule, WorkflowSettings, schedules_from
 
 # What a name may be. A node's name is a folder under the workspace root and a
 # filename under the nodes directory, and a port's name is a folder in a node's
@@ -1175,7 +1175,7 @@ class GraphSpec:
     def _voice_problems(self) -> List[str]:
         """Whether each voice task can be reached, sends to one worker at most, and can run its tools.
 
-        Voice tasks take calls through the editor's Chat channel.
+        The project checks the chat server's hosting mode separately.
 
         A tool the author ticked and a call cannot run would otherwise be missing with
         nothing to say so: the model is not told of it, and says it cannot do the work.
@@ -1186,10 +1186,10 @@ class GraphSpec:
         """
         found: List[str] = []
         for name in sorted(self.voice_tasks()):
-            if self.settings.input != INPUT_LOCAL:
+            if self.settings.input not in (INPUT_LOCAL, CHAT_SERVER):
                 found.append(Problem(
                     "voice_not_local",
-                    f"task '{name}' is on a voice model, which takes calls only on the Chat channel",
+                    f"task '{name}' takes calls only on Chat or the built-in Chat server",
                     task=name,
                 ))
             edges = self.edges_from(name)

@@ -45,7 +45,7 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from ..graph.layout import write_history
-from ..graph.spec import EMIT_TOOL, NodeSpec
+from ..graph.spec import EMIT_TOOL, MEMORY_UPDATE_PROFILE_TOOL, NodeSpec
 from ..logger import log_message
 from .agent import Agent, Notice, ToolResultEvent, ToolCallEvent
 from .errors import EigenError, FatalError, ProviderError, error_code
@@ -188,6 +188,7 @@ class LiveCall:
         self.provider = provider(self.spec.voice_model, self.spec.voice)
 
         self._channel = None
+        self._memory = ""
         # Audio is sent only once the model is ready for it. It is dropped until
         # then: nobody wants to hear what they said a moment ago, late.
         self._ready = threading.Event()
@@ -222,6 +223,9 @@ class LiveCall:
             threading.Thread(target=self._run_tools, name="live-tools", daemon=True),
         ]
         try:
+            # Redialling reuses a runtime. A reconnect within this call keeps
+            # the same prompt and the profile revision the model saw.
+            self._memory = self.runtime.memory_context(self.rid)
             self._channel = self.open_channel(self.rid, self.provider.name)
             self._send_opening()
             threads.append(threading.Thread(target=self._read_model, name="live-read", daemon=True))
@@ -326,9 +330,16 @@ class LiveCall:
         cfg = self.runtime.cfg
         files = {"published_dirs": cfg.published_dirs, "publish_dir": cfg.publish_dir} if has_tools else {}
         parts = [
-            build_system_prompt(self.spec.prompt, names, **files),
+            build_system_prompt(self.spec.prompt, names, memory=self._memory, **files),
             _call_instructions(self.spec, has_tools),
         ]
+        if self._memory:
+            parts.append(
+                "Use the caller's saved preferences when talking to them. If they introduce themselves "
+                "or tell you what to call them, treat that as a preferred name. When the memory instructions "
+                f"permit it, use {MEMORY_UPDATE_PROFILE_TOOL} right away, preserving the rest of the profile. "
+                "Clarify an uncertain name first. Only say something was saved after the tool succeeds."
+            )
         if self.spec.voice.prompt.strip():
             parts.append(self.spec.voice.prompt.strip())
         return "\n\n---\n\n".join(parts)

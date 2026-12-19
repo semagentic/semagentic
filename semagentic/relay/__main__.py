@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 
 from ..logger import child_output, log_fatal, log_message
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError, TransportError
@@ -15,12 +16,14 @@ from .spec import ChannelSpec
 
 _SUPERVISOR = "super"
 _RELAY = "relay"
+_output_lock = threading.Lock()
 
 
 def _emit(frame: dict) -> None:
     log_message(_RELAY, _SUPERVISOR, frame, "send")
-    sys.stdout.write(encode_frame(frame))
-    sys.stdout.flush()
+    with _output_lock:
+        sys.stdout.write(encode_frame(frame))
+        sys.stdout.flush()
 
 
 def _emit_keychain(relay: Relay) -> None:
@@ -57,6 +60,9 @@ def main() -> int:
                                 chat_socket=frame.get("chat_socket") or "")
             elif kind == "send":
                 relay.send(OutboundMessage.from_wire(frame))
+            elif kind == "visitor_call":
+                if relay.calls is not None:
+                    relay.calls.send(frame)
             elif kind == "content_response":
                 if relay.content is not None:
                     relay.content.answer(frame)
