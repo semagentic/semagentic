@@ -1002,8 +1002,12 @@ For a voice model, see [Testing a voice task](#testing-a-voice-task).
 With [Ask](#tool-permissions), approve or deny calls that need permission.
 After changing the model or configuration, end the test and start a new
 one. Use a conversation to view [static image attachments](#static-images).
-While the test is available, you can open [interactive maps](#interactive-maps-from-mcp-servers)
-from compatible MCP tools.
+While the test is available, you can open maps from compatible MCP tools.
+The Test tab loads up to 1 MiB of Mapbox viewer HTML in an isolated frame
+without editor credentials or tool access. The hosted viewer can use a
+browser-visible token and contact `api.mapbox.com` and `events.mapbox.com`
+outside the agent's egress proxy. To try the visitor experience, follow
+[Interactive maps from MCP servers](#interactive-maps-from-mcp-servers).
 
 ### The project file
 
@@ -2866,75 +2870,86 @@ tools and private input: an injected task can pass along anything it can read.
 
 ### Interactive maps from MCP servers
 
-A mapping MCP server such as Mapbox can return an interactive map as a tool
-result. Add the server under **Workflow > MCP servers**, review and approve
-its tools, and grant the task its map-rendering tool. See [Adding a server](#adding-a-server).
+The [map navigator playbook](../../playbook/map_nav.yaml) lets visitors
+ask for driving directions and explore the route on the
+[built-in chat server](#built-in-hosting). The `navigator` task replies
+with the distance and estimated driving time, followed by a map that
+opens in the conversation.
 
-In visitor chats with interactive rendering, editor conversations and retained task tests, compatible results show
-**Open interactive map**. For example, Mapbox returns maps through
-`render_map_tool`. Select **Open interactive map** to pan and zoom in the
-read-only viewer, and **Close interactive map** when you're done. Use static
-image attachments to share maps on external channels.
+**Set up the playbook**
 
-**Try the [map navigator playbook](../../playbook/map_nav.yaml)**
+1. [Import the playbook](#the-project-file) into a new project and choose
+   a model for `navigator`. Save your Mapbox key as `MAPBOX_API_KEY` under
+   **Manage secrets > Custom**.
+2. Open **Workflow > MCP servers > mapbox**. [Review and approve the tools](#adding-a-server),
+   including `render_map_tool` and its viewer metadata. The playbook already
+   grants the task its tools and allows `mcp.mapbox.com`.
+3. Under **Workflow > Channels > Chat server**, check that **Hosting** is
+   **Built-in**, **Rendering mode** is **Interactive** and **Who can use
+   this bot** is **Invited users only**.
+4. Click **Create invite** and copy the [invite command](#inviting-visitors).
+   Click **Start server**, then **Open chat**. On the visitor page, send
+   the `/invite CODE` command once, even when testing on your own computer.
 
-Import the playbook, configure its model and store the hosted Mapbox MCP
-credential as `MAPBOX_API_KEY` under **Manage secrets > Custom**. Review
-and approve the Mapbox tools, including the viewer metadata.
+**Try a route on the visitor page**
 
-The built-in visitor page needs only `MAPBOX_API_KEY` for both local and
-remote access. The gateway uses it for the Mapbox MCP server, directions,
-place searches and [map tiles](https://docs.mapbox.com/api/maps/static-tiles/).
-Visitors receive map data and images. The gateway keeps the key private.
-If your organization uses an outbound proxy, allow `mcp.mapbox.com` and
-`api.mapbox.com` for the gateway.
+Send this message in the visitor chat.
 
-1. Check **Workflow > Channels > Chat server**. The playbook selects
-   **Built-in**, **Interactive** and **Invited users only**.
-2. **Create invite**, **Start server**, then **Open chat**. Send the
-   displayed `/invite CODE` command once, even for a local test.
-3. Ask for driving directions between two places. Respond to any approval
-   prompts in the editor. Open the map to explore the route. Pan and zoom,
-   click markers or the route, or switch between Streets, Satellite and
-   Dark. **Fit map** returns to the route. **Expand** and **Fullscreen**
-   give the map more room.
+> Show me the driving route from the Ferry Building to the Palace of Fine Arts in San Francisco.
 
-The built-in page can display the approved `render_map_tool` from the
-[hosted Mapbox MCP server](https://docs.mapbox.com/location-ai/mcp-servers/mcp-server/).
-Opening a route fetches fresh directions using the saved waypoints, so the
-route can change with traffic. Panning, zooming and changing styles can
-load more tiles. Mapbox bills these requests to your account. If Mapbox
-denies access, check that the key permits the requested API, including
-the [`styles:tiles` scope](https://docs.mapbox.com/accounts/guides/tokens/)
-for tiles. Reopen the map after fixing access. For expired maps or
-unsupported layers, request a new route or a static image.
+The [approved Mapbox tools](#tool-permissions) run without another prompt.
+Look for **Interactive Mapbox map** below the route summary from **navigator**.
 
-![Browser conversation with an interactive Mapbox driving route from the San Francisco Ferry Building to the Palace of Fine Arts](images/map_navigator_chat.jpg)
+![Built-in visitor chat with Open interactive map circled below the route summary from navigator](images/map_navigator_prompt.jpg)
 
+Click **Open interactive map**. Drag to pan, zoom in to inspect a street,
+or click a marker to identify a stop. Click the route line to see its
+distance and driving time. **Fit map** brings the whole route back into view.
+
+![Visitor page showing the route from the Ferry Building (A) to the Palace of Fine Arts (B) with a popup showing 3.7 miles and 18 minutes](images/map_navigator_chat.jpg)
+
+*Illustrative route. Your directions and driving time may vary.*
 Map data © [Mapbox](https://www.mapbox.com/about/maps) and © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). [Improve this map](https://apps.mapbox.com/feedback/).
 
-Review the server again if you approved it before its tool definitions included
-map metadata. Regenerate maps after changing the server configuration or
-approval. Semagentic saves up to 16 map resources and 4 MiB of map data with
-the conversation. The built-in visitor page uses an isolated viewer
-installed with Semagentic. It supports route lines, GeoJSON layers,
-locations and search results.
+Use the **Streets** menu to switch to **Satellite** or **Dark**. Choose
+**Expand** or **Fullscreen** for more room. **Close interactive map** leaves
+the route summary in the chat.
 
-Direct editor conversations and task tests use Mapbox's hosted viewer.
-The editor loads up to 1 MiB of viewer HTML into an isolated frame without
-editor credentials or tool access. This viewer can use a browser-visible
-public token, load scripts, styles and tiles from `api.mapbox.com`, and
-connect to `events.mapbox.com`. Those editor browser requests bypass the
-agent's egress proxy.
+To open new maps automatically, click the sliders icon for
+[Chat settings](#using-the-visitor-page) and set **Interactive maps** to
+**Open automatically**. Choose **Standard** or **Large** under **Map size**.
+These preferences stay in your browser. Saved maps start closed
+when you return to a chat.
+
+**Map access and costs**
+
+The visitor page uses an isolated viewer installed with Semagentic. It
+displays routes, GeoJSON layers, locations and search results from the
+[hosted Mapbox MCP server](https://docs.mapbox.com/location-ai/mcp-servers/mcp-server/).
+The gateway keeps `MAPBOX_API_KEY` private. Both local and remote visitors
+receive map data and images through the chat server.
+
+Opening a route fetches fresh directions for the saved waypoints. Traffic
+can change the route or the time estimate. Panning, zooming and switching
+styles can fetch more [map tiles](https://docs.mapbox.com/api/maps/static-tiles/).
+Mapbox bills these requests to the account that owns the key.
+
+- If Mapbox denies access, check the key's permissions, including the
+  [`styles:tiles` scope](https://docs.mapbox.com/accounts/guides/tokens/)
+  for tiles. An outbound proxy must allow the gateway to reach
+  `mcp.mapbox.com` and `api.mapbox.com`. Reopen the map after fixing access.
+- If the approval predates the viewer metadata, review the tools again.
+  After a configuration or approval change, ask for a new route.
+- Semagentic saves up to 16 resources and 4 MiB per map with the conversation.
+  If a map expires or a layer is unsupported, ask for a new route or a
+  [static image](#static-images).
 
 ### Static images
 
 **Rendering mode** defaults to **Static** on new Chat server configurations.
 Stop the server to select **Interactive** for built-in hosting. Switching
-to external hosting restores **Static**. The editor's **Chat** channel
-uses interactive rendering and has no setting.
-The choice is added to task instructions when a runtime starts; restart
-existing chats/tests to apply a change.
+to external hosting restores **Static**. The runtime adds this choice to
+task instructions at startup. Restart existing chats to apply a change.
 
 An MCP tool's image is saved in the task's `media/` folder, and the model gets
 its path rather than the pixels. It can inspect the file with `ReadFiles`. To send
