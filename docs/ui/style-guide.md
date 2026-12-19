@@ -115,10 +115,13 @@ and status rows.
   system fonts when Inter or JetBrains Mono is unavailable. Preserve
   `data-color` overrides. The widget must work without requesting any
   assets from the editor or changing styles on the host website.
-  On the standalone page, place **Chat settings** with the copy and sign-out
-  actions. Use labelled selects in a native modal, with immediate preview,
+  On the standalone page, label replies with the interactive task's name
+  as written in the workflow. Place **Chat settings** with the copy and
+  sign-out actions. Use labelled selects in a native modal, with immediate preview,
   **Reset settings** and **Done**. Keep map controls in the message, outside
-  the frame. Show the Mapbox connection notice before opening a map. Leave
+  the frame. Group **Fit map**, the map style selector and **Fullscreen**
+  with **Expand**. Keep attribution visible under the map, including in
+  fullscreen mode. Show the Mapbox connection notice before opening a map. Leave
   route text readable when the viewer closes or fails. Wrap actions at narrow
   widths and keep the input and **End this chat** reachable.
 

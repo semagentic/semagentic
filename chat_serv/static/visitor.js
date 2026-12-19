@@ -100,6 +100,7 @@ async function start({ host, root, actions, header, request, say, resizeInput })
   maps = session.capabilities?.interactive_maps === true;
   settings = await preferences(host, root, actions, session.account, maps, resizeInput);
   fetchContent = (id, signal) => request("GET", "/visitor/content/" + id, null, signal);
+  return session.task_name;
 }
 
 function render(message, content, fresh) {

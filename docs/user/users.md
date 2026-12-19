@@ -993,6 +993,9 @@ For a voice model, see [Testing a voice task](#testing-a-voice-task).
   interactive `output` is the reply.
 - Each task's test has an independent runtime and transcript. Switching
   tasks does not end the earlier test; reopening a Test tab replays it.
+- With the managed proxy, **Test** uses the workflow's saved host allowed
+  list even before the first workflow run. After editing the list, end the
+  existing test and start a new one to pick up the change.
 - Tests start without saved model history. **End this test** or **End this
   chat** ends the selected test and clears its history, not the server.
 
@@ -1540,7 +1543,9 @@ personal link and send the invite command separately.
 
 The conversation stays centered up to 1,200 pixels wide. The upper left
 shows **Chat** for anonymous visitors or the signed-in visitor's account
-ID. In the upper right, the clipboard icon copies the conversation.
+ID. Replies, progress messages, images and maps show the interactive
+task's name, such as `navigator`. The clipboard icon in the upper right
+copies the conversation with those labels.
 Signed-in visitors can also click **Sign out** to end their session in
 this browser.
 
@@ -2875,28 +2880,34 @@ image attachments to share maps on external channels.
 
 Import the playbook, configure its model and store the hosted Mapbox MCP
 credential as `MAPBOX_API_KEY` under **Manage secrets > Custom**. Review
-and approve the Mapbox tools, including the viewer metadata. For visitor
-use, configure a separate public `pk.` token as the custom secret
-`MAPBOX_PUBLIC_TOKEN`. Semagentic substitutes this token for public tokens
-in the hosted viewer. If the viewer echoes the server credential, the
-gateway refuses delivery unless it can safely substitute a distinct public
-token. A private or temporary token cannot serve as the public token.
+and approve the Mapbox tools, including the viewer metadata.
+
+The built-in visitor page needs only `MAPBOX_API_KEY` for both local and
+remote access. The gateway uses it for the Mapbox MCP server, directions,
+place searches and [map tiles](https://docs.mapbox.com/api/maps/static-tiles/).
+Visitors receive map data and images. The gateway keeps the key private.
+If your organization uses an outbound proxy, allow `mcp.mapbox.com` and
+`api.mapbox.com` for the gateway.
 
 1. Check **Workflow > Channels > Chat server**. The playbook selects
    **Built-in**, **Interactive** and **Invited users only**.
 2. **Create invite**, **Start server**, then **Open chat**. Send the
    displayed `/invite CODE` command once, even for a local test.
 3. Ask for driving directions between two places. Respond to any approval
-   prompts in the editor. Open the map to explore the route. **Expand**
-   gives the map more room. If a map has expired or fails to load, ask
-   for a new route or a static image.
+   prompts in the editor. Open the map to explore the route. Pan and zoom,
+   click markers or the route, or switch between Streets, Satellite and
+   Dark. **Fit map** returns to the route. **Expand** and **Fullscreen**
+   give the map more room.
 
 The built-in page can display the approved `render_map_tool` from the
 [hosted Mapbox MCP server](https://docs.mapbox.com/location-ai/mcp-servers/mcp-server/).
-Visitors can inspect and reuse a browser token. Use a dedicated token
-with minimal public scopes and monitor usage. The viewer sends no page
-referrer, so [URL-restricted tokens](https://docs.mapbox.com/accounts/guides/tokens/)
-may return 403. Invites and server limits cannot cap direct browser usage.
+Opening a route fetches fresh directions using the saved waypoints, so the
+route can change with traffic. Panning, zooming and changing styles can
+load more tiles. Mapbox bills these requests to your account. If Mapbox
+denies access, check that the key permits the requested API, including
+the [`styles:tiles` scope](https://docs.mapbox.com/accounts/guides/tokens/)
+for tiles. Reopen the map after fixing access. For expired maps or
+unsupported layers, request a new route or a static image.
 
 ![Browser conversation with an interactive Mapbox driving route from the San Francisco Ferry Building to the Palace of Fine Arts](images/map_navigator_chat.jpg)
 
@@ -2905,14 +2916,16 @@ Map data © [Mapbox](https://www.mapbox.com/about/maps) and © [OpenStreetMap co
 Review the server again if you approved it before its tool definitions included
 map metadata. Regenerate maps after changing the server configuration or
 approval. Semagentic saves up to 16 map resources and 4 MiB of map data with
-the conversation. The browser loads up to 1 MiB of viewer HTML when you open
-the map. Map photos come from the saved resources. Unavailable, expired, or
-oversized data produces an error beside the result.
+the conversation. The built-in visitor page uses an isolated viewer
+installed with Semagentic. It supports route lines, GeoJSON layers,
+locations and search results.
 
-The map runs in an isolated frame with no editor credentials or tool-calling
-access. Mapbox viewers use a browser-visible public token, load scripts,
-styles, and tiles from `api.mapbox.com`, and can connect to `events.mapbox.com`.
-These browser requests bypass the agent's egress proxy.
+Direct editor conversations and task tests use Mapbox's hosted viewer.
+The editor loads up to 1 MiB of viewer HTML into an isolated frame without
+editor credentials or tool access. This viewer can use a browser-visible
+public token, load scripts, styles and tiles from `api.mapbox.com`, and
+connect to `events.mapbox.com`. Those editor browser requests bypass the
+agent's egress proxy.
 
 ### Static images
 

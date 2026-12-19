@@ -1,5 +1,6 @@
 """Integration between the managed server, its browser client and the ordinary chat relay."""
 
+import base64
 import http.client
 import json
 from email.message import Message
@@ -517,6 +518,8 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 page.get_by_role("button", name="Copy text to clipboard").click()
                 copied = page.evaluate("window.copied")
                 assert "hello" in copied and "answer" in copied and "ana" not in copied
+                assert page.locator(".msg-label").all_text_contents() == ["assistant", "assistant"]
+                assert "assistant" in copied and "Assistant" not in copied
                 page.set_viewport_size({"width": 360, "height": 640})
                 bounds = panel.bounding_box()
                 assert bounds["width"] == 344 and bounds["x"] == 8
@@ -560,13 +563,16 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
 
 def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay):
     from semagentic.graph.workflow_config import write_workflow
+    from semagentic.mcp import mapbox
     from semagentic.mcp.apps import MAPBOX_APP_URI, app_context
     from semagentic.mcp.spec import normalize_tools, tools_hash
     from semagentic.mcp.store import approve_server, write_server
     from semagentic.root.project_file import load_project_file
     from semagentic.supervisor.channel_store import create_invite, set_channel_admission
+    from semagentic.supervisor.gateway_process import GatewayClientError
     from semagentic.supervisor.workspace import graph_file
-    from test_mcp_apps import MAP_TOOL, REF
+    from test_mapbox_viewer import PARAMS, ROUTE, SECRET, route_request
+    from test_mcp_apps import MAP_TOOL
     from test_supervisor_transport import FakeGateway
 
     playwright = pytest.importorskip("playwright.sync_api")
@@ -584,40 +590,27 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay)
     fingerprint = tools_hash(tools)
     tool = "mcp__mapbox__render_map_tool"
     app = {"tool": tool, "hash": fingerprint, "uri": MAPBOX_APP_URI,
-           "context": app_context(spec.to_dict(), fingerprint), "result": {"marker": "route"},
-           "resources": {REF: {"contents": [{"uri": REF, "mimeType": "text/geo", "text": "route"}]}}}
-    viewer = """<!doctype html><body>Waiting<script>
-parent.postMessage({jsonrpc:'2.0',id:1,method:'ui/initialize',params:{protocolVersion:'2026-01-26'}}, '*');
-addEventListener('message',e=>{
-  if (e.data.id===1 && e.data.result) {
-    parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*');
-  }
-  if (e.data.method==='ui/notifications/tool-result') {
-    parent.postMessage({jsonrpc:'2.0',id:2,method:'resources/read',params:{uri:'mapbox://temp/route'}},'*');
-  }
-  if (e.data.id===2 && e.data.result.contents[0].text==='route') {
-    parent.postMessage({jsonrpc:'2.0',id:3,method:'tools/call',params:{}},'*');
-  }
-  if (e.data.id===3 && e.data.error) {
-    let isolated=false;
-    try { top.document.body; } catch { isolated=true; }
-    document.body.textContent = 'resource=ok tools=denied isolated=' + isolated + ' fullscreen=' + document.fullscreenEnabled;
-    const toggle = document.createElement('button');
-    toggle.textContent = 'Fullscreen';
-    toggle.onclick = () => parent.postMessage({jsonrpc:'2.0',id:4,method:'ui/request-display-mode',
-      params:{mode:toggle.textContent === 'Fullscreen' ? 'fullscreen' : 'inline'}},'*');
-    document.body.append(toggle);
-  }
-  if (e.data.id===4) {
-    document.querySelector('button').textContent = e.data.result.mode === 'fullscreen' ? 'Exit' : 'Fullscreen';
-  }
-});
-</script>"""
-    reads = []
+           "context": app_context(spec.to_dict(), fingerprint), **route_request(PARAMS)}
+    reads, tiles = [], []
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 
-    def read(self, source, name, approval, rid, *, visitor, proxy):
-        reads.append((source, name, approval, visitor))
-        return {"html": viewer}
+    def get(request, **options):
+        assert urlsplit(request.full_url).hostname == "api.mapbox.com"
+        assert SECRET in request.full_url and options["follow_redirects"] is False
+        if "/tiles/" in request.full_url:
+            return BytesIO(png)
+        return BytesIO(json.dumps({"routes": [ROUTE]}).encode())
+
+    monkeypatch.setattr(mapbox, "egress_urlopen", get)
+
+    def read(self, source, name, approval, rid, *, visitor, proxy, map_request):
+        if "tile" in map_request:
+            tiles.append(map_request["tile"])
+        else:
+            reads.append((source, name, approval, visitor))
+            if len(reads) == 1:
+                raise GatewayClientError("private diagnostic", code="mcp.mapbox.access")
+        return mapbox.render(map_request, SECRET)
 
     monkeypatch.setattr(FakeGateway, "read_mcp_app", read, raising=False)
     FakeProcess.instances = []
@@ -642,6 +635,9 @@ addEventListener('message',e=>{
             origin = f"http://127.0.0.1:{srv.listener.port}"
             with api.chromium.launch() as browser:
                 page = browser.new_page()
+                network_leaks = []
+                page.on("request", lambda request: network_leaks.append(True) if
+                        "mapbox.com" in request.url or SECRET in request.url else None)
                 page.set_default_timeout(10000)
                 page.goto(origin + url)
                 assert urlsplit(page.url).hostname.endswith(".localhost")
@@ -680,6 +676,13 @@ addEventListener('message',e=>{
                 publish({"type": "output", "output": {"node": "navigator", "port": "output", "text": "12 miles"}})
                 button = page.get_by_role("button", name="Open interactive map")
                 button.wait_for()
+                labels = page.locator(".msg.agent .msg-label")
+                assert set(labels.all_text_contents()) == {"navigator"}
+                assert page.locator(".msg.map .msg-label").text_content() == "navigator"
+                page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")
+                page.get_by_role("button", name="Copy text to clipboard").click()
+                copied = page.evaluate("window.copied")
+                assert "navigator\n[Interactive map]" in copied and "Assistant" not in copied
                 assert reads == []
                 history = page.evaluate("""fetch('api/visitor/chat', {headers: {'Semagentic-Chat-Server': '0.1.0'}})
                     .then(r => r.json())""")
@@ -690,23 +693,45 @@ addEventListener('message',e=>{
                 other = browser.new_page()
                 other.goto(origin + url)
                 assert other.evaluate(lookup, key) == 404
+                assert other.evaluate(lookup, key + "/tiles/streets/1/0/0") == 404
                 other.close()
                 button.click()
-                view = page.frame_locator("iframe").frame_locator("iframe")
-                view.get_by_text("resource=ok tools=denied isolated=true fullscreen=true").wait_for()
-                view.get_by_role("button", name="Fullscreen").click()
-                view.get_by_role("button", name="Exit").click()
-                view.get_by_role("button", name="Fullscreen").wait_for()
-                assert reads == [(spec, tool, fingerprint, True)]
+                page.get_by_text("MAPBOX_API_KEY", exact=False).wait_for()
+                assert not page.get_by_text("private diagnostic", exact=False).count()
+                assert not page.locator("iframe").count()
+                button.click()
+                view = page.frame_locator("iframe")
+                view.locator(".leaflet-tile-loaded").first.wait_for()
+                assert tiles and tiles[0].startswith("streets/")
+                view.locator("path.leaflet-interactive").last.wait_for()
+                assert page.locator("iframe").get_attribute("sandbox") == "allow-scripts"
+                view.locator(".map-pin.start").click()
+                view.locator(".leaflet-popup-content").get_by_text("Start").wait_for()
+                view.get_by_role("button", name="Zoom in").click()
+                page.get_by_role("button", name="Fit map").click()
+                with page.expect_response(lambda response: "/tiles/satellite/" in response.url and response.ok):
+                    page.get_by_label("Map style").select_option("satellite")
+                view.locator(".leaflet-tile-loaded").first.wait_for()
+                assert any(tile.startswith("satellite/") for tile in tiles)
+                page.get_by_role("button", name="Fullscreen").click()
+                page.get_by_role("button", name="Exit fullscreen").click()
+                page.get_by_role("button", name="Fullscreen").wait_for()
+                assert not network_leaks
+                assert reads == [(spec, tool, fingerprint, True)] * 2
                 page.get_by_role("button", name="Expand").click()
                 page.get_by_role("button", name="Collapse").click()
                 page.get_by_role("button", name="Close interactive map").click()
                 assert not page.locator("iframe").count()
                 page.reload()
                 button.click()
-                view.get_by_text("resource=ok", exact=False).wait_for()
+                view.locator(".map-pin.end").wait_for()
+                assert set(labels.all_text_contents()) == {"navigator"}
+                page.get_by_role("button", name="Chat settings").click()
+                page.get_by_label("Appearance").select_option("light")
+                page.get_by_role("button", name="Done").click()
                 page.set_viewport_size({"width": 360, "height": 640})
                 assert page.locator("iframe").bounding_box()["width"] <= 344
+                assert page.get_by_role("button", name="Fit map").bounding_box()["x"] >= 0
                 page.get_by_role("button", name="Chat settings").click()
                 page.get_by_role("button", name="Reset settings").click()
                 assert page.get_by_label("Enter key").input_value() == "send"
@@ -714,7 +739,8 @@ addEventListener('message',e=>{
                 page.get_by_role("button", name="End this chat").click()
                 page.locator("iframe").wait_for(state="detached")
                 assert page.evaluate(lookup, key) == 404
-                assert len(reads) == 2
+                assert page.evaluate(lookup, key + "/tiles/streets/1/0/0") == 404
+                assert len(reads) == 3
             command("stop_server", {})
             _close(tab)
         finally:

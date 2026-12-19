@@ -114,6 +114,19 @@ def apply_workflow_allowlist(proxy: Optional["EgressProxy"], settings) -> None:
     proxy.set_allowlist(effective_allowlist(settings.egress_allowlist if settings else ()))
 
 
+def provider_host(url: str) -> str:
+    """The host a configured model endpoint needs through the proxy."""
+    host = (urlsplit(url).hostname or "").lower()
+    if not host or host == "localhost":
+        return ""
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return ""
+    except ValueError:
+        pass
+    return host
+
+
 def session_network(session_id: str) -> str:
     return "semagentic-s-" + (_UNSAFE.sub("-", session_id)[:48] or "session")
 
@@ -247,14 +260,9 @@ class EgressProxy:
         """Allow one configured non-loopback model endpoint for this install."""
         if not self.managed:
             return
-        host = (urlsplit(url).hostname or "").lower()
-        if not host or host == "localhost":
+        host = provider_host(url)
+        if not host:
             return
-        try:
-            if ipaddress.ip_address(host).is_loopback:
-                return
-        except ValueError:
-            pass
 
         def add(state):
             if host not in state["allow"]:

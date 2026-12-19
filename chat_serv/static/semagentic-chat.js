@@ -398,6 +398,7 @@
     panel.append(header, log, status, form);
     const chatState = element("span", { class: "chat-state busy", role: "status" }, "connecting");
     const copy = element("button", { class: "copy", type: "button", hidden: "" });
+    let agentLabel = "Assistant";
     let copyTimer;
     if (page) {
       copyIcon("copy", "Copy text to clipboard");
@@ -469,9 +470,9 @@
     async function copyConversation() {
       const lines = Array.from(log.querySelectorAll(".msg"), (message) => {
         if (message.classList.contains("visitor")) return "You\n" + message.innerText;
-        if (message.classList.contains("map")) return "Assistant\n[Interactive map]";
+        if (message.classList.contains("map")) return agentLabel + "\n[Interactive map]";
         const image = message.querySelector("img");
-        return image ? "Assistant\n" + (image.alt || "[Image]") : message.innerText;
+        return image ? agentLabel + "\n" + (image.alt || "[Image]") : message.innerText;
       });
       try {
         await navigator.clipboard.writeText(lines.join("\n\n"));
@@ -538,7 +539,7 @@
       state.active = true;
       const fromAgent = item.from === "agent";
       const message = element("div", { class: "msg " + (fromAgent ? "agent" : "visitor") });
-      if (page && fromAgent) message.appendChild(element("div", { class: "msg-label" }, "Assistant"));
+      if (page && fromAgent) message.appendChild(element("div", { class: "msg-label" }, agentLabel));
       const image = fromAgent && item.image ? imagePath(options.api, item.id) : null;
       if (image) {
         const alt = String(item.image.alt || "");
@@ -675,7 +676,8 @@
       });
     } else begin();
 
-    function begin() {
+    function begin(taskName) {
+      if (taskName) agentLabel = taskName;
       const url = new URL(location.href);
       const code = url.searchParams.get(INVITE_PARAM);
       if (code !== null) {

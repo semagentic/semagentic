@@ -4379,7 +4379,7 @@ function renderChannelSettings(channel) {
     (!settings || (settings.builtin && settings.running) ? " disabled" : "") + ">" +
     '<option value="static"' + (html ? "" : " selected") + ">Static</option>" +
     '<option value="html"' + (html ? " selected" : "") + ">Interactive</option></select>" +
-    (settings?.builtin ? '<span class="panel-note">Interactive maps contact Mapbox and expose a public browser token. Stop the server to change this setting.</span>' : "") +
+    (settings?.builtin ? '<span class="panel-note">Interactive maps use your Mapbox account for routes and tiles. The gateway keeps the key private. Stop the server to change this setting.</span>' : "") +
     "</span></div>") +
     (error ? '<p class="secrets-error">' + esc(error) + "</p>" : "");
 }

@@ -15,6 +15,7 @@ from .app import HttpError
 class Read:
     chat: str
     content_id: str
+    tile: str = ""
     sent: bool = False
     answer: dict | None = None
 
@@ -24,18 +25,20 @@ class ContentRequests:
         self.changed = threading.Condition()
         self.reads: dict[str, Read] = {}
         self.recent: deque[tuple[float, str]] = deque()
+        self.tiles: deque[tuple[float, str]] = deque()
 
-    def load(self, chat: str, content_id: str) -> dict:
+    def load(self, chat: str, content_id: str, *, tile: str = "") -> dict:
         with self.changed:
             now = time.monotonic()
-            while self.recent and self.recent[0][0] <= now - 60:
-                self.recent.popleft()
-            if (len(self.reads) >= 4 or len(self.recent) >= 60
-                    or sum(owner == chat for _, owner in self.recent) >= 12):
-                raise HttpError(429, "Please wait before opening another map.", "map_limit")
-            self.recent.append((now, chat))
+            recent, total, per_chat = (self.tiles, 600, 180) if tile else (self.recent, 60, 12)
+            while recent and recent[0][0] <= now - 60:
+                recent.popleft()
+            if (sum(bool(r.tile) == bool(tile) for r in self.reads.values()) >= (8 if tile else 4)
+                    or len(recent) >= total or sum(owner == chat for _, owner in recent) >= per_chat):
+                raise HttpError(429, "Map request limit reached. Please try again shortly.", "map_limit")
+            recent.append((now, chat))
             key = secrets.token_hex(16)
-            read = self.reads[key] = Read(chat, content_id)
+            read = self.reads[key] = Read(chat, content_id, tile)
             self.changed.notify_all()
             try:
                 if not self.changed.wait_for(lambda: read.answer is not None, timeout=28):
@@ -52,7 +55,7 @@ class ContentRequests:
             for key, read in self.reads.items():
                 if not read.sent:
                     read.sent = True
-                    return {"request": key, "chat": read.chat, "id": read.content_id}
+                    return {"request": key, "chat": read.chat, "id": read.content_id, "tile": read.tile}
             return {}
 
     def complete(self, body: dict) -> None:

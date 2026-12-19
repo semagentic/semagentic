@@ -118,7 +118,10 @@ policies in `chat_serv/assets.py`. The standalone page loads the shared
 Markdown, message, keyboard and polling code in `semagentic-chat.js` with
 `data-core`. Its entry point is `visitor.js`. It exchanges sign-in codes,
 handles account changes across tabs and mounts content handlers according
-to the session response's `capabilities`. The browser stores only validated
+to the session response's `capabilities`. At startup root passes the name
+of the task with the workflow's single open input to the built-in server.
+The session response includes this `task_name` for the labels on live,
+replayed and copied replies. The browser stores only validated
 display preferences in a versioned local storage entry scoped by origin,
 project path and a digest of the account ID or the guest profile. Storage
 failure leaves in-memory preferences usable.
@@ -138,19 +141,25 @@ a resource URI, tool name, node or job ID to the server.
    header and chat cookies. The server verifies identity, ownership and
    absence of a later end marker before and after the read. The in-memory
    queue holds at most four pending requests for up to 28 seconds, with
-   limits of 12 opens per chat and 60 per project per minute.
+   limits of 12 opens per chat and 60 per project per minute. Tile reads
+   append `/tiles/<style>/<z>/<x>/<y>` to the same content path. They use
+   the same checks with a separate limit of eight concurrent reads, 180
+   tiles per chat and 600 per project per minute.
 3. On the private socket the relay polls `GET /relay/content` independently
    of the durable cursor. It returns a result by `POST /relay/content`.
    Request nonce, chat and content ID must all match. Neither path exists
    on the public listener. Root checks current admission and the publication
    in the active or suspended conversation, then checks again after fetching
-   the viewer through the [approved gateway grant](designs.md).
-4. Only the HTML document, render result and saved resources travel back
-   in the transient reply. The viewer runs in a nested opaque iframe.
-   The installed `map-host.html` accepts a private message port from its
-   parent on the visitor origin. Only this host has the Mapbox CSP.
-   The chat page keeps its self-only policy. Closing a map, ending the
-   chat or leaving the session removes the frame and cancels pending loads.
+   map data through the [approved gateway grant](designs.md).
+4. A transient reply carries map layers and markers, one image tile, or
+   a fixed failure category. The visitor receives no MCP document, raw
+   resource snapshot or Mapbox token. The installed `map-host.html`
+   combines the local Leaflet distribution, attribution logo and renderer
+   in an opaque sandbox with network connections disabled. A private
+   message port connects it to the visitor page. The page requests tiles
+   under the current map ID and provides fullscreen and style controls.
+   Closing a map, leaving the session or ending the chat cancels requests
+   and removes the frame.
 
 The rest of this document describes external deployment and the common
 visitor and relay protocol. The HTTPS provider rules apply to external

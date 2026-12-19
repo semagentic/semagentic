@@ -32,8 +32,10 @@ class ContentRelay:
                 if (isinstance(item, dict) and isinstance(item.get("chat"), str)
                         and re.fullmatch(r"c_[a-f0-9]{16}", item["chat"])
                         and isinstance(item.get("request"), str) and re.fullmatch(r"[a-f0-9]{32}", item["request"])
+                        and isinstance(item.get("tile", ""), str) and len(item.get("tile", "")) <= 40
                         and isinstance(item.get("id"), str) and re.fullmatch(r"m_[a-f0-9]{32}", item["id"])):
                     self.emit({"type": "content_request", "request": item["request"],
+                               "tile": item.get("tile", ""),
                                "conversation": "~" + item["chat"], "id": item["id"], "unlogged": True})
                 else:
                     self.stopping.wait(0.2)

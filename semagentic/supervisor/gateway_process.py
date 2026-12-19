@@ -330,14 +330,16 @@ class GatewayProcess:
 
     def read_mcp_app(
         self, spec: McpServerSpec, tool: str, fingerprint: str,
-        rid: Optional[int], proxy: str = "", *, visitor: bool = False,
+        rid: Optional[int], proxy: str = "", *, visitor: bool = False, map_request: Optional[dict] = None,
     ) -> dict:
-        """Fetch only a granted tool's approved app document, without logging HTML."""
-        return self._mcp_request(spec, rid, proxy, app_tool=tool, app_hash=fingerprint, visitor=visitor)
+        """Read a granted tool's editor document or a visitor map through the gateway."""
+        return self._mcp_request(spec, rid, proxy, app_tool=tool, app_hash=fingerprint,
+                                 visitor=visitor, map_request=map_request)
 
     def _mcp_request(
         self, spec: McpServerSpec, rid: Optional[int], proxy: str = "",
         *, app_tool: Optional[str] = None, app_hash: str = "", visitor: bool = False,
+        map_request: Optional[dict] = None,
     ) -> dict:
         """Review tools or read an approved app through a temporary socket grant.
 
@@ -371,6 +373,7 @@ class GatewayProcess:
                 "rid": rid, "method": "mcp_app" if app_tool is not None else "mcp_review",
                 "session_id": session_id, "token": token,
                 **({"tool": app_tool, "hash": app_hash} if app_tool is not None else {}),
+                **({"map_request": map_request} if visitor else {}),
             }
             try:
                 with socket.create_connection((host, port), timeout=_REVIEW_TIMEOUT_SECONDS) as conn:

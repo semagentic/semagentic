@@ -1,4 +1,4 @@
-/* Shared read-only Mapbox MCP Apps host. Viewer documents run only inside sandboxed frames. */
+/* Read-only Mapbox MCP Apps host for the editor. Viewer documents run only inside sandboxed frames. */
 "use strict";
 
 (function (global) {

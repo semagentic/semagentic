@@ -1527,8 +1527,9 @@ def serve_clients(
         return {"active": server_active, "revision": conversations.revision, "jobs": conversations.jobs()}
 
     map_reads = threading.BoundedSemaphore(4)
+    tile_reads = threading.BoundedSemaphore(8)
 
-    def resolve_map(event: dict) -> None:
+    def resolve_map(event: dict, slots) -> None:
         conversation = event["conversation"]
 
         def current():
@@ -1543,21 +1544,28 @@ def serve_clients(
             owner = session
             app = current()
             if owner is not None and app is not None:
-                document = owner.mcp.read_app(app, request_ids.next(), visitor=True)
+                tile = event.get("tile", "")
+                document = owner.mcp.read_app(app, request_ids.next(), visitor=True, tile=tile)
                 if owner is session and current() is app:
-                    result = {"html": document["html"], "result": app["result"], "resources": app["resources"]}
-        except (EigenError, KeyError):
-            # Operator diagnostics and server configuration stay out of visitor replies.
+                    field = "image" if tile else "map"
+                    result = {field: document[field]}
+        except EigenError as error:
+            # Only a fixed failure category can cross into the visitor response.
+            code = error_code(error)
+            if code.startswith("mcp.mapbox."):
+                result = {"failure": code.rsplit(".", 1)[-1]}
+        except KeyError:
             pass
         finally:
-            map_reads.release()
+            slots.release()
             relay.send_content(event, result)
 
     def on_relay_event(event: dict) -> None:
         if event.get("type") == "content_request":
             # The relay reader also carries messages and end markers.
-            if map_reads.acquire(blocking=False):
-                threading.Thread(target=resolve_map, args=(event,), daemon=True).start()
+            slots = tile_reads if event.get("tile") else map_reads
+            if slots.acquire(blocking=False):
+                threading.Thread(target=resolve_map, args=(event, slots), daemon=True).start()
             else:
                 relay.send_content(event, {})
             return
@@ -1574,9 +1582,17 @@ def serve_clients(
     def channel_running(channel: str) -> bool:
         return any(spec.channel == channel for spec in relay_channels) and relay.is_running()
 
+    def start_builtin_chat(graph, chat) -> None:
+        # Use the same single open input that ChannelDriver routes messages to.
+        inputs = graph.open_inputs()
+        task_name = inputs[0].partition(":")[0] if len(inputs) == 1 else ""
+        builtin_chat.start(require_signin=chat.memory.enabled, interactive_maps=chat.rendering == "html",
+                           task_name=task_name)
+
     def configure_channels() -> None:
         nonlocal session, channel_driver, relay_channels
-        channel = read_graph().settings.input if server_active else ""
+        graph = read_graph() if server_active else None
+        channel = graph.settings.input if graph is not None else ""
         specs = [ensure_channel(channel)] if channel in DEFAULT_SECRET_KEYS else []
         if specs:
             if session is None:
@@ -1618,7 +1634,7 @@ def serve_clients(
         use_builtin = bool(specs and specs[0].builtin)
         conversations.interactive_maps = use_builtin and specs[0].rendering == "html"
         if use_builtin:
-            builtin_chat.start(require_signin=specs[0].memory.enabled, interactive_maps=conversations.interactive_maps)
+            start_builtin_chat(graph, specs[0])
         try:
             relay_channels = _configure_relay(relay, proxy, relay_tokens, active=server_active,
                                               chat_socket=builtin_chat.relay_socket if use_builtin else "")
@@ -1700,7 +1716,7 @@ def serve_clients(
             if graph.settings.input == CHAT_SERVER:
                 chat = ensure_channel(CHAT_SERVER)
                 if chat.builtin:
-                    builtin_chat.start(require_signin=chat.memory.enabled)
+                    start_builtin_chat(graph, chat)
             prepare_workflow_code(graph)
             arm_schedules()
         except EigenError as e:

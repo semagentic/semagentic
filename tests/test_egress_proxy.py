@@ -149,6 +149,37 @@ def test_an_org_proxy_is_not_given_a_workflows_allowlist(tmp_path):
     assert not sessions_path().exists()
 
 
+def test_map_navigator_test_uses_the_saved_workflows_hosts_before_any_graph_run(monkeypatch):
+    from semagentic.graph.workflow_config import write_workflow
+    from semagentic.root.project_file import load_project_file
+    from semagentic.supervisor.session import Session
+    from semagentic.supervisor.workspace import graph_file
+    from test_agent_workspace import CapturingBackend, StubGateway
+
+    project = load_project_file(Path(__file__).parents[1] / "playbook/map_nav.yaml")
+    write_workflow(project.graph, graph_file())
+    proxy = EgressProxy(url="")
+    monkeypatch.setattr(proxy, "network_for", lambda _: None)
+    proxy.set_allowlist(effective_allowlist(["other.example"]))
+    proxy.register_session("other", "token")
+    reader = SessionFile(sessions_path())
+    session = Session(CapturingBackend(), gateway=StubGateway(), graph_path=str(graph_file()), proxy=proxy)
+    session.start_node("navigator", {}, 1, approver=None, test=True)
+    sid = session.session_id
+    try:
+        assert reader.allows(sid, "mcp.mapbox.com")
+        assert reader.allows(sid, "api.openai.com")
+        assert not reader.allows(sid, "api.mapbox.com")
+        assert not reader.allows(sid, "other.example")
+        assert reader.allows("other", "other.example")
+        assert not reader.allows("other", "mcp.mapbox.com")
+        proxy.set_allowlist(effective_allowlist())
+        assert reader.allows(sid, "mcp.mapbox.com")
+    finally:
+        session.teardown(2)
+    assert not reader.allows(sid, "mcp.mapbox.com")
+
+
 def test_gateway_and_sandbox_reach_a_managed_proxy_at_their_own_addresses():
     proxy = EgressProxy(url="")
 

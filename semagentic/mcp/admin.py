@@ -26,6 +26,7 @@ from ..supervisor.runner import mint_session_token
 from ..supervisor.workspace import read_graph, withdraw_tools
 from .spec import McpServerSpec, split_tool_name, tool_name
 from .apps import MAPBOX_ENDPOINT, app_context
+from .mapbox import API_HOST
 from .store import (
     approve_server,
     approved_tools,
@@ -198,18 +199,26 @@ class McpAdmin:
         self._check_egress(spec)
         return spec
 
-    def read_app(self, app: dict, rid, *, visitor: bool = False) -> dict:
+    def read_app(self, app: dict, rid, *, visitor: bool = False, tile: str = "") -> dict:
         """Fetch a conversation's app without granting arbitrary resource access."""
         spec = self._app_server(app, visitor)
+        options = {}
+        hosts = [spec.host]
+        if visitor:
+            # Only the installed map viewer uses the provider API. A tile read
+            # needs no access to MCP or to the contents of the saved route.
+            hosts = [API_HOST] if tile else [spec.host, API_HOST]
+            options = {"visitor": True, "map_request": {"tile": tile} if tile else {
+                "result": app.get("result"), "resources": app.get("resources", {}),
+            }}
         session_id = f"mcp-app/{secrets.token_hex(8)}"
         proxy_url = ""
         if self.proxy is not None:
             token = mint_session_token()
-            self.proxy.register_session(session_id, token, allowlist=[spec.host])
+            self.proxy.register_session(session_id, token, allowlist=hosts)
             proxy_url = self.proxy.gateway_proxy_url(session_id, token)
         try:
-            document = self.gateway.read_mcp_app(spec, app["tool"], app["hash"], rid, proxy=proxy_url,
-                                                 **({"visitor": True} if visitor else {}))
+            document = self.gateway.read_mcp_app(spec, app["tool"], app["hash"], rid, proxy=proxy_url, **options)
             if visitor:
                 # An operator may withdraw approval during the resource fetch.
                 self._app_server(app, visitor)

@@ -85,13 +85,14 @@ class BuiltinServer(ChatServer):
     public = ""
     require_signin = False
 
-    def __init__(self, config, store, *, interactive_maps=False):
+    def __init__(self, config, store, *, interactive_maps=False, task_name=""):
         super().__init__(config, store)
         self.interactive_maps = interactive_maps
+        self.task_name = task_name
         self.content = ContentRequests()
 
     def _session(self, account, headers):
-        return _json(200, {"account": account, "capabilities": {
+        return _json(200, {"account": account, "task_name": self.task_name, "capabilities": {
             "images": True, "interactive_maps": self.interactive_maps,
         }}, headers)
 
@@ -144,15 +145,25 @@ class BuiltinServer(ChatServer):
                 if method == "POST":
                     self.content.complete(_body(environ, MAX_REPLY_BODY_BYTES))
                     return _json(200, {})
-            key = path.removeprefix("visitor/content/")
-            if method != "GET" or not re.fullmatch(r"m_[0-9a-f]{32}", key):
+            route = re.fullmatch(r"visitor/content/(m_[0-9a-f]{32})"
+                                 r"(?:/tiles/((?:streets|dark|satellite)/[0-9]{1,2}/[0-9]{1,7}/[0-9]{1,7}))?", path)
+            if method != "GET" or not route:
                 raise HttpError(404, "Map unavailable.", "not_found")
+            key, tile = route.groups("")
             self.store.delete_old_now_and_then()
             owner = self._content_owner(environ, key)
-            result = self.content.load(owner, key)
+            result = self.content.load(owner, key, tile=tile)
             # A chat can end, or its account be revoked, during a slow read.
             if self._content_owner(environ, key) != owner:
                 raise HttpError(404, "Map unavailable.", "not_found")
+            failure = result.get("failure")
+            if failure == "access":
+                raise HttpError(503, "Mapbox denied access. Ask the host to check MAPBOX_API_KEY "
+                                "and its map permissions.", "map_access")
+            if failure == "limit":
+                raise HttpError(429, "Mapbox request limit reached. Try again shortly.", "map_limit")
+            if failure:
+                raise HttpError(503, "Could not load the Mapbox data. Try again or ask for a static map.", "map_read")
             return _json(200, result)
         if environ["PATH_INFO"] == self.prefix + "/api/visitor/session" and environ.get(VERSION_HEADER):
             old = _cookie_value(environ.get("HTTP_COOKIE", ""), "semagentic_session")
@@ -265,7 +276,7 @@ def main():
     options = json.loads(sys.stdin.readline())
     store = BuiltinStore("/data/chats.sqlite3")
     app = BuiltinServer(Config(database=store.path, prefix=options["prefix"]), store,
-                        interactive_maps=options.get("interactive_maps", False))
+                        interactive_maps=options.get("interactive_maps", False), task_name=options.get("task_name", ""))
     app.require_signin = options["require_signin"]
     with (_Server("/links/relay.sock", _Handler) as relay,
           _Server("/links/visitor.sock", _Handler) as visitor,

@@ -383,19 +383,31 @@ published map afresh by opaque ID through the private relay. Only the
 hosted `https://mcp.mapbox.com/mcp` server's `render_map_tool` can supply
 that viewer. Root and the gateway both check this restriction. A visitor
 task's grant cannot fetch app documents. Root registers a separate
-short-lived viewer grant over the control pipe. The gateway checks viewer
-HTML and hosted results for literal server credentials and private Mapbox
-tokens. A configured `MAPBOX_PUBLIC_TOKEN` must be a distinct public token.
-Only the gateway reads the custom secrets. The editor and visitor host
-share the read-only bridge in `chat_serv/static/mcp-apps.js`.
+short-lived viewer grant over the control pipe. This grant cannot call tools.
+Only the gateway reads the configured MCP secret. It checks tool results,
+resources and map responses for credentials. At open it verifies the live
+tool fingerprint and resolves the saved `mapboxRender` payload, including
+deferred GeoJSON and route or search inputs. Only root can supply the
+snapshot. The gateway builds each Directions or Search request itself.
+The installed visitor viewer draws the returned data using Leaflet 1.9.4.
+
+The temporary viewer proxy session permits the approved MCP host and
+`api.mapbox.com`. Tile sessions permit only `api.mapbox.com`. These
+provider grants leave the workflow's task allowlist unchanged. Each tile
+uses the same publication and approval checks as the open, without an
+MCP resource fetch. The gateway accepts a fixed style and bounded tile
+coordinates, rejects redirects and returns only a bounded PNG or JPEG
+as an image data URL. Map requests and replies omit private payloads
+from logs. Upstream URLs, headers and errors stay inside the gateway.
 
 Root binds interactive visitor grants to the built-in chat ID. The
 gateway counts MCP calls across these grants in a sliding minute, with
 limits of 40 calls per chat, eight render or static image calls per chat,
 and 240 total per project. Replacing a sandbox preserves the counts.
-The gateway process owns this state. Browser tile requests bypass it.
+The gateway process owns this state. The built-in server applies separate
+[map and tile limits](chat-server.md#built-in-hosting).
 
-The app lives in an opaque-origin iframe with `sandbox="allow-scripts"`, no
+The direct editor app lives in an opaque-origin iframe with `sandbox="allow-scripts"`, no
 same-origin privilege, and a host-supplied CSP allowing only Mapbox's API and
 events origins, inline application code/styles and blob workers. It gets no
 editor token. The bridge accepts messages only from that iframe, supports
@@ -1012,6 +1024,11 @@ serves the image under the type it is told, and cuts `alt` to 1,000
 characters. `check_channel_rendering` restricts external Chat server
 hosting to `static`. Built-in hosting can also deliver typed Mapbox
 references when the operator selects interactive rendering.
+
+For built-in hosting, root uses the same single open input as
+`ChannelDriver` to identify the interactive task at startup. The visitor
+page gets the task name from its session and labels replies as it renders
+them. The message store and relay keep the `agent` role.
 
 **Max concurrent chats** sets `ChannelSpec.max_open_chats` to a whole number
 from 1 to 1,000. All relay channels share `DEFAULT_MAX_OPEN_CHATS` (100).
@@ -3198,6 +3215,13 @@ built-in search-backend hosts. The running workflow's `egress_allowlist` entries
 extend that baseline rather than replacing it. A session also adds its configured
 non-loopback model endpoint, which comes from supervisor-resolved configuration
 and is therefore distinct from an arbitrary URL a model supplies to `WebFetch`.
+
+A task's **Test** session can start before any graph pass and can outlive
+other tests and conversations. At startup the supervisor registers the
+baseline, the saved workflow's host patterns and that task's model host
+on the test's own managed proxy session. The sandbox and gateway use the
+same grant. Replacing the project policy during a graph pass leaves those
+test grants intact. Ending the test revokes its grant.
 
 An `egress_allowlist` entry is a host pattern, because the proxy matches hosts
 only. `normalized_allowlist` cuts an entry typed as a URL back to its host, and

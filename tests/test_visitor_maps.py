@@ -7,11 +7,11 @@ import json
 import pytest
 
 from chat_serv.app import Config, HttpError, PROTOCOL_VERSION, VERSION_HEADER
-from chat_serv.builtin import BuiltinServer, BuiltinStore, public_app
+from chat_serv.builtin import BuiltinServer, BuiltinStore, preview_app, public_app
 from chat_serv.content import ContentRequests
 from semagentic.mcp import tools as gateway
 from semagentic.mcp.admin import McpAdmin
-from semagentic.mcp.apps import APP_MIME_TYPE, MAPBOX_APP_URI, MAPBOX_ENDPOINT, app_context, visitor_data
+from semagentic.mcp.apps import MAPBOX_APP_URI, MAPBOX_ENDPOINT, app_context, visitor_data
 from semagentic.mcp.spec import McpServerSpec, normalize_tools, tools_hash
 from semagentic.mcp.store import approve_server, remove_server, write_server
 from semagentic.relay.message import InboundMessage
@@ -66,7 +66,8 @@ def test_only_published_maps_of_the_interactive_task_can_be_opened():
 
 
 @pytest.mark.parametrize("action", ["end", "revoke"])
-def test_authority_checked_again_after_map_read(tmp_path, monkeypatch, action):
+@pytest.mark.parametrize("suffix", ["", "/tiles/streets/1/0/0"])
+def test_authority_checked_again_after_map_read(tmp_path, monkeypatch, action, suffix):
     store = BuiltinStore(str(tmp_path / "chat.db"))
     app = BuiltinServer(Config(database=store.path), store, interactive_maps=True)
     store.issue("ana", "code")
@@ -76,21 +77,44 @@ def test_authority_checked_again_after_map_read(tmp_path, monkeypatch, action):
     store.add_reply("reply", chat, "Map", content_id=KEY, in_reply_to=prompt)
     assert store.owns_content(chat, KEY)
 
-    def during_load(owner, key):
+    def during_load(owner, key, *, tile):
         assert (owner, key) == (chat, KEY)
+        assert tile == suffix.removeprefix("/tiles/")
         if action == "end":
             store.end_chat(chat)
             store.add_message(chat, "next chat")
         else:
             store.revoke_account("ana")
-        return {"html": "private"}
+        return {"image": "private"} if tile else {"map": "private"}
 
     monkeypatch.setattr(app.content, "load", during_load)
-    env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/chat/api/visitor/content/" + KEY,
+    env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/chat/api/visitor/content/" + KEY + suffix,
            VERSION_HEADER: PROTOCOL_VERSION, "HTTP_COOKIE": f"semagentic_session={token}; semagentic_chat={cookie}"}
     with pytest.raises(HttpError) as refused:
         app._route(env)
     assert refused.value.code == ("identity_expired" if action == "revoke" else "not_found")
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_public_and_local_viewers_report_mapbox_refusals(tmp_path, local):
+    store = BuiltinStore(str(tmp_path / "chat.db"))
+    app = BuiltinServer(Config(database=store.path), store, interactive_maps=True)
+    app.public = "https://visitor.example"
+    cookie, chat = store.new_visitor("")
+    prompt = store.add_message(chat, "route")
+    store.add_reply("reply", chat, "Map", content_id=KEY, in_reply_to=prompt)
+    visit = preview_app(app) if local else public_app(app)
+    env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/chat/api/visitor/content/" + KEY,
+           VERSION_HEADER: PROTOCOL_VERSION, "HTTP_COOKIE": f"semagentic_chat={cookie}",
+           "HTTP_HOST": "visitor.example"}
+    response = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(visit, env, lambda status, headers: response.append(status))
+        frame = app.content.take()
+        app.content.complete({**frame, "result": {"failure": "access"}})
+        body = json.loads(b"".join(future.result(timeout=1)))
+    assert response[0].startswith("503")
+    assert body["code"] == "map_access" and "MAPBOX_API_KEY" in body["error"]
 
 
 def test_only_the_private_socket_can_complete_a_bound_request_and_loads_are_limited():
@@ -106,6 +130,16 @@ def test_only_the_private_socket_can_complete_a_bound_request_and_loads_are_limi
     queue.recent.extend([queue.recent[0]] * 11)
     with pytest.raises(HttpError) as refused:
         queue.load(CHAT, KEY)
+    assert refused.value.status == 429
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(queue.load, CHAT, KEY, tile="streets/0/0/0")
+        frame = queue.take()
+        assert frame["tile"] == "streets/0/0/0"
+        queue.complete({**frame, "result": {"image": "tile"}})
+        assert future.result(timeout=1) == {"image": "tile"}
+    queue.tiles.extend([queue.tiles[0]] * 179)
+    with pytest.raises(HttpError) as refused:
+        queue.load(CHAT, KEY, tile="streets/0/0/0")
     assert refused.value.status == 429
 
 
@@ -126,45 +160,55 @@ def test_public_assets_are_installed_and_the_viewer_has_its_own_policy(tmp_path)
         body, headers = get(route)
         assert body and "unsafe-inline" not in headers["Content-Security-Policy"]
     body, headers = get("map-host.html")
-    assert b"mcpApps.mount" in body and b"/* BRIDGE */" not in body
+    assert b"L.GridLayer" in body and b"/* vendor/" not in body
+    assert "connect-src 'none'" in headers["Content-Security-Policy"]
+    assert "api.mapbox.com" not in headers["Content-Security-Policy"]
     assert "sandbox allow-scripts;" in headers["Content-Security-Policy"]
     assert "allow-same-origin" not in headers["Content-Security-Policy"]
     for route in ("api/relay/content", "api/relay/messages", "app.js", "mcp-apps.js", "../app.py"):
         get(route, 404)
 
 
-def test_only_a_dedicated_grant_can_load_the_hosted_viewer(monkeypatch):
+def test_only_a_dedicated_grant_can_read_map_data(monkeypatch):
     tools, _ = normalize_tools("maps", [MAP_TOOL])
     fingerprint = tools_hash(tools)
     entry = {"server": {"name": "maps", "url": MAPBOX_ENDPOINT, "secret": "MAPBOX_API_KEY"},
              "hash": fingerprint, "tools": tools}
-    secrets = {"MAPBOX_API_KEY": "pk.server.credential", "MAPBOX_PUBLIC_TOKEN": "pk.browser.token"}
+    secrets = {"MAPBOX_API_KEY": "sk.server.credential"}
+    # A map open checks the live approval without loading the hosted HTML.
+    monkeypatch.setattr(gateway.SessionGrant, "_verified_client", lambda *args: object())
 
-    class Client:
-        def read_resource(self, uri):
-            return {"contents": [{"uri": uri, "mimeType": APP_MIME_TYPE, "text": "<script>pk.server.credential</script>"}]}
+    def grant(**options):
+        return gateway.SessionGrant.from_wire({"allowed": [NAME], "mcp_servers": [entry], **options})
 
-    monkeypatch.setattr(gateway.SessionGrant, "_verified_client", lambda *args: Client())
+    payload = {"layers": [], "markers": [{"coordinates": [0, 0], "popup": "Here"}]}
+    request = {"result": {"structuredContent": {"mapboxRender": payload}}, "resources": {}}
 
-    def read(**grant):
-        session = gateway.SessionGrant.from_wire({"allowed": [NAME], "mcp_servers": [entry], **grant})
-        return session.read_app(NAME, fingerprint, secrets.get)
+    def read(session):
+        return session.read_app(NAME, fingerprint, secrets.__getitem__, map_request=request)
 
     with pytest.raises(ToolError):
-        read(visitor=CHAT)
-    assert read(visitor_viewer=True) == {"html": "<script>pk.browser.token</script>"}
-    secrets["MAPBOX_PUBLIC_TOKEN"] = ""
-    with pytest.raises(ToolError, match="separate"):
-        read(visitor_viewer=True)
+        read(grant(visitor=CHAT))
+    with pytest.raises(ToolError):
+        read(grant())
+    viewer = grant(visitor_viewer=True)
+    assert read(viewer)["map"]["markers"] == payload["markers"]
+    with pytest.raises(ToolError, match="cannot call"):
+        viewer.call(NAME, {}, secrets.__getitem__)
+    for leaked in ("sk.server.credential", "pk.browser.token", "tk.temporary.token"):
+        payload["markers"][0]["popup"] = leaked
+        with pytest.raises(EigenError) as refused:
+            read(viewer)
+        assert leaked not in str(refused.value)
     entry["server"]["url"] = "https://other.example/mcp"
     with pytest.raises(ToolError, match="hosted"):
-        read(visitor_viewer=True)
+        read(grant(visitor_viewer=True))
 
 
 @pytest.mark.parametrize("private", ["sk.hidden.token", "tk.temporary.token", "secret-bearing-value"])
 def test_private_map_tokens_are_refused_even_in_saved_resources(private):
     with pytest.raises(ToolError) as refused:
-        visitor_data({"contents": [{"text": json.dumps({"key": private})}]}, "secret-bearing-value", "pk.safe.token")
+        visitor_data({"contents": [{"text": json.dumps({"key": private})}]}, "secret-bearing-value")
     assert private not in str(refused.value)
 
 
