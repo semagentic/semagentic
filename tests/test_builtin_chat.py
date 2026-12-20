@@ -41,7 +41,7 @@ from semagentic.supervisor.channel_store import (
 )
 from test_memory_flow import declare
 from test_root_conversations import FakeProcess
-from test_session_lifetime import _Server, _close
+from test_session_lifetime import _Server, _close, _reply
 
 
 def test_external_and_builtin_keep_separate_queues_and_event_subscribers():
@@ -342,6 +342,24 @@ def docker_chat():
             ["docker", "image", "inspect", AGENT_RUNTIME_IMAGE], capture_output=True).returncode:
         pytest.skip("requires Docker and the local Semagentic runtime image")
     (semagentic_home() / "instance.json").write_text('{"id":"pytest-chat","port":null}')
+
+
+@pytest.mark.parametrize("ending", [b"\n", b"!"], ids=["complete", "malformed"])
+def test_chat_control_waits_for_the_complete_acknowledgement(ending):
+    # Separate datagrams force read boundaries without relying on Docker timing.
+    receiver, sender = socket.socketpair(type=socket.SOCK_DGRAM)
+    with receiver, sender, receiver.makefile("rb") as replies:
+        chat = BuiltinChat()
+        chat.process = Mock(stdin=BytesIO(), stdout=replies)
+        chat.process.poll.return_value = None
+        sender.send(b"ready")
+        sender.send(ending)
+        if ending == b"\n":
+            chat.revoke_signin("ana")
+        else:
+            with pytest.raises(EigenError) as failed:
+                chat.revoke_signin("ana")
+            assert failed.value.code == "supervisor.builtin_chat.no_response"
 
 
 def test_local_chat_is_anonymous_without_signing_out_another_tab(docker_chat):
@@ -672,7 +690,7 @@ def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch
             status("/")
         tunnel.process.poll.return_value = None
         chat.publish("temporary", link_hours=72)
-        clock = Mock()
+        clock = Mock(wraps=time)
         clock.time.return_value = chat.status()["expires_at"]
         monkeypatch.setattr(builtin_chat, "time", clock)
         assert not chat.status()["public_url"]
@@ -853,13 +871,15 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 ("chat_server", "connecting"), ("chat_server", "connected"),
             ]
             tab.send_json({"id": 4, "method": "open_chat", "params": {"channel": "chat_server"}})
-            launch = tab.read_json()
+            launch = _reply(tab, 4)
+            assert launch["ok"], launch.get("code")
             assert launch["unlogged"]
             assert launch["result"]["url"].startswith("/chat/")
             origin = f"http://127.0.0.1:{srv.listener.port}"
             tab.send_json({"id": 2, "method": "chat_signin",
                            "params": {"channel": "chat_server", "account": "ana", "connection": "local"}})
-            frame = tab.read_json()
+            frame = _reply(tab, 2)
+            assert frame["ok"], frame.get("code")
             assert frame["unlogged"]
             with api.chromium.launch() as browser:
                 page = browser.new_page()
@@ -908,13 +928,8 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 assert not urlsplit(page.url).fragment
                 tab.send_json({"id": 5, "method": "revoke_chat_signin", "unlogged": True,
                                "params": {"channel": "chat_server", "account": "ana"}})
-                for _ in range(20):
-                    revoked = tab.read_json()
-                    if revoked.get("type") == "result":
-                        assert revoked["ok"], revoked
-                        break
-                else:
-                    pytest.fail("revoking sign-in did not return")
+                revoked = _reply(tab, 5)
+                assert revoked["ok"], revoked.get("code")
                 page.reload()
                 page.locator("textarea:disabled").wait_for()
                 assert page.get_by_role("textbox", name="Message").is_disabled()
@@ -925,11 +940,8 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 assert not urlsplit(page.url).fragment
                 assert len(list_users()) == 2
             tab.send_json({"id": 3, "method": "stop_server", "params": {}})
-            for _ in range(20):
-                if tab.read_json().get("type") == "result":
-                    break
-            else:
-                pytest.fail("the chat server did not stop")
+            stopped = _reply(tab, 3)
+            assert stopped["ok"], stopped.get("code")
             _close(tab)
         finally:
             srv.stop()
@@ -938,7 +950,6 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
 
 def test_scheduled_event_reaches_each_builtin_visitor_without_another_prompt(docker_chat, monkeypatch, local_relay):
     from support import declare_graph
-    from test_session_lifetime import _reply
 
     playwright = pytest.importorskip("playwright.sync_api")
     declare_graph({

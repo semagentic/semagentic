@@ -155,6 +155,21 @@ def _container_command(*options):
     ]
 
 
+def _read_ready(stream):
+    """Docker can split a single acknowledgement across several pipe reads."""
+    expected = b"ready\n"
+    deadline = time.monotonic() + 15
+    while expected:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+            return False
+        chunk = os.read(stream.fileno(), len(expected))
+        if not chunk or not expected.startswith(chunk):
+            return False
+        expected = expected[len(chunk):]
+    return True
+
+
 class BuiltinChat:
     """Owned by root. The relay receives only the private socket path."""
 
@@ -198,8 +213,7 @@ class BuiltinChat:
             if self.running:
                 self.process.stdin.write(json.dumps(options).encode() + b"\n")
                 self.process.stdin.flush()
-                stream = self.process.stdout
-                if select.select([stream], [], [], 15)[0] and os.read(stream.fileno(), 16) == b"ready\n":
+                if _read_ready(self.process.stdout):
                     return
         except (OSError, ValueError):
             pass

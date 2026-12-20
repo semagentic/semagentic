@@ -440,6 +440,8 @@ The container stores the code's hash and expiry at issuance. Each redemption
 starts a separate 24-hour session. A new code replaces the previous one for that account.
 `revoke_chat_signin` removes the code and all sessions for that account over
 the container's control pipe, independently of saved memory.
+Each control command waits for a complete `ready` line. Docker can split
+the acknowledgement across reads, which share one 15-second deadline.
 
 **Remote chat providers.** `BuiltinChat` owns the visitor listener, the
 choice to publish, and the lifetime of each grant. Its `SharingProvider`
