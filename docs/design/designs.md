@@ -423,8 +423,8 @@ This normalization applies to both inline `mapboxRender` data and JSON resource
 responses, including saved conversations, without modifying stored snapshots.
 Nonempty exclusions and other tools' parameters are preserved.
 
-The sidebar's **Open chat …** dialog handles creating and revoking visitor
-sign-in links, including for new accounts. The editor receives invite codes
+The sidebar's **Open chat …** dialog and the Chat server channel page
+share the controls for remote access and visitor sign-in. The editor receives invite codes
 and built-in chat launch and sign-in links
 without transcript or transport logging. A built-in sign-in code is reusable
 for 24 hours. The container stores its hash and issues separate 24-hour
@@ -432,21 +432,31 @@ sessions. A new code replaces the previous one for that account.
 `revoke_chat_signin` removes the code and all sessions for that account over
 the container's control pipe, independently of saved memory.
 
+The channel page can prepare a temporary tunnel while the workflow is stopped.
+The listener holds the port and answers with HTTP 503 until the chat
+container has accepted the public origin. Starting the workflow connects
+that listener to the public visitor socket. While stopped, issuing or revoking
+a sign-in uses the same container image for a single command on stdin,
+without mounting sockets or starting the visitor service.
+
 With memory on, the built-in server requires a signed-in session. The editor
 keeps the connection choice, selected visitor and latest sign-in URL in tab
-memory for the current server run. **Open chat** uses a valid link for that
-connection or opens the options dialog. The dialog passes `local` or
-`remote` to `chat_signin`. Local links use the editor preview even during
-sharing. For a remote link the dialog checks the local `cloudflared`
-process through `get_channel`. If sharing is idle, it calls `publish_chat`
-and waits for the shared address before requesting the link. The shortcut
-checks that the remote address still matches before navigating. Ending a
-tunnel invalidates the cached remote link and leaves local links intact.
-The editor loads visitor accounts when opening the dialog with memory on.
-Channel settings handle hosting, admission, invitations and chat limits.
+memory across workflow startup. **Open chat** uses a valid link for that
+account and connection or opens the options dialog. The dialog passes
+`local` or `remote` to `chat_signin`. The channel page requests only
+`remote` links. Creating a remote link starts a tunnel with `publish_chat`
+only when the server has no shared address. The editor waits for that
+address before requesting the sign-in link. **Copy link** on either surface
+uses the same URL. The channel page never offers a bare tunnel address
+when sign-in is required.
 
-With memory off, the sidebar shortcut and **Open chat** beside **Local only**
-open an anonymous local preview. Only **Start sharing** starts a tunnel in this mode.
+With memory off, **Start sharing** in either place starts the tunnel.
+The sidebar shortcut uses the shared address if available, otherwise the
+local preview. **Open chat** beside **Local only** always opens that preview.
+Before opening an existing link the editor checks `get_channel` for the
+current server and tunnel. Opening a link never issues a new sign-in code
+or starts a tunnel. Ending sharing invalidates the cached remote link and
+leaves local links intact.
 
 For channels that require stored credentials, the operator enters them
 through the keychain secret dialog.

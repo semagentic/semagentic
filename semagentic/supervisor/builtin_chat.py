@@ -37,10 +37,19 @@ class _Forward(socketserver.BaseRequestHandler):
 
     def handle(self):
         try:
+            path = self.server.path
+            if path is None:
+                # Hold the tunnel's port until the visitor socket is ready.
+                # No HTTP parsing or routing into the editor while stopped.
+                self.request.settimeout(5)
+                if self.request.recv(65536):
+                    self.request.sendall(http_response(
+                        "503 Service Unavailable", "Chat is offline. Reload this page when the host starts the server."))
+                return
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                 peer.settimeout(40)
                 self.request.settimeout(40)
-                connect_chat_socket(peer, self.server.path)
+                connect_chat_socket(peer, path)
                 while not self.server.closed.is_set():
                     ready, _, _ = select.select([peer, self.request], [], [], 1)
                     for source in ready:
@@ -57,9 +66,9 @@ class _Listener(socketserver.ThreadingTCPServer):
     request_queue_size = 64
     allow_reuse_address = True
 
-    def __init__(self, path):
+    def __init__(self):
         super().__init__(("127.0.0.1", 0), _Forward)
-        self.path = path
+        self.path = None
         self.port = self.server_address[1]
         self.closed = threading.Event()
         self.slots = threading.BoundedSemaphore(128)
@@ -107,6 +116,28 @@ class _DesktopSocket(socketserver.ThreadingUnixStreamServer):
 
 def _desktop_sockets():
     return not hasattr(os, "O_PATH") or bool(os.environ.get("WSL_DISTRO_NAME"))
+
+
+def _project_prefix():
+    return "/chat/" + hashlib.sha256(instance_id().encode()).hexdigest()[:20]
+
+
+def _container_command(*options):
+    # The chat database stays inside the same isolation boundary for
+    # one-off sign-in commands and for the running visitor service.
+    data = channel_dir(CHAT_SERVER) / "builtin" / "data"
+    confined.make_dirs(project_root(), data)
+    data.chmod(0o700)
+    package = Path(chat_serv.__file__).resolve().parent
+    return [
+        container_cli(), "run", "--rm", "-i", "--network", "none",
+        "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--pids-limit", "160", "--memory", "384m", "--cpus", "1",
+        "--label", f"{INSTANCE_LABEL}={instance_id()}", "--label", f"{SESSION_LABEL}=chat",
+        "--user", f"{os.getuid()}:{os.getgid()}",
+        "-v", f"{package}:/app/chat_serv:ro", "-v", f"{data}:/data:rw",
+        *options, AGENT_RUNTIME_IMAGE, "python", "-m", "chat_serv.builtin",
+    ]
 
 
 class BuiltinChat:
@@ -160,31 +191,17 @@ class BuiltinChat:
     def start(self, *, require_signin=False, interactive_maps=False, task_name="", voice=None):
         if self.running:
             return
-        self.close()
-        data = channel_dir(CHAT_SERVER) / "builtin" / "data"
+        self._stop_container()
         try:
-            confined.make_dirs(project_root(), data)
-            data.chmod(0o700)
+            self.prefix = _project_prefix()
             self.links = tempfile.TemporaryDirectory(prefix="semagentic-chat-", dir="/tmp")
             links = Path(self.links.name)
             self.relay_socket = str(links / "relay.sock")
-            project = instance_id()
-            self.prefix = "/chat/" + hashlib.sha256(project.encode()).hexdigest()[:20]
-            # The runtime image supplies Python. Only the installed chat
-            # package, its data directory and its private sockets are mounted.
-            package = Path(chat_serv.__file__).resolve().parent
             container = "semagentic-chat-" + secrets.token_hex(8)
             desktop = _desktop_sockets()
             sockets = ["--tmpfs", "/links:rw,noexec,nosuid,size=1m,mode=1777"] if desktop else ["-v", f"{links}:/links:rw"]
-            self.process = subprocess.Popen([
-                container_cli(), "run", "--rm", "-i", "--network", "none",
-                "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "--pids-limit", "160", "--memory", "384m", "--cpus", "1",
-                "--label", f"{INSTANCE_LABEL}={project}", "--label", f"{SESSION_LABEL}=chat",
-                "--user", f"{os.getuid()}:{os.getgid()}",
-                "-v", f"{package}:/app/chat_serv:ro", "-v", f"{data}:/data:rw",
-                "--name", container, *sockets, AGENT_RUNTIME_IMAGE, "python", "-m", "chat_serv.builtin",
-            ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+            self.process = subprocess.Popen(_container_command("--name", container, *sockets),
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
             self._command(prefix=self.prefix, require_signin=require_signin, interactive_maps=interactive_maps,
                           task_name=task_name, voice=voice)
             if desktop:
@@ -194,11 +211,13 @@ class BuiltinChat:
             self.preview = ChatPreview(self.prefix, socket_path)
             if not require_signin:
                 self.local_preview = ChatPreview(self.prefix, socket_path, anonymous=True)
+            if self.status()["public_url"]:
+                self._connect_public()
         except EigenError:
-            self.close()
+            self._stop_container()
             raise
         except (OSError, RuntimeError) as error:
-            self.close()
+            self._stop_container()
             raise EigenError(f"Cannot start the built-in chat server: {error}",
                              code="supervisor.builtin_chat.start_failed") from error
 
@@ -211,24 +230,28 @@ class BuiltinChat:
 
     @property
     def public_url(self):
-        return self.origin + self.prefix + "/" if self.origin and self.running else ""
+        return self.origin + self.prefix + "/" if self.origin else ""
+
+    def _connect_public(self):
+        self._command(origin=self.origin)
+        self.remote.path = Path(self.links.name) / "public.sock"
 
     def publish(self, mode):
-        if self.remote or not self.running:
-            raise EigenError("Start a local chat server and stop any existing sharing first.",
-                             code="supervisor.builtin_chat.cannot_publish")
         if mode != "temporary":
             raise EigenError("Built-in chat sharing requires a temporary Cloudflare tunnel.",
                              code="supervisor.builtin_chat.invalid_publish")
+        if self.status()["public_url"]:
+            return
         try:
-            self.remote = _Listener(Path(self.links.name) / "public.sock")
+            self.prefix = _project_prefix()
+            self.remote = _Listener()
             installed = Path.home() / "cloudflared"
             program = shutil.which("cloudflared") or (str(installed) if installed.is_file() else "")
             self.tunnel = open_tunnel(self.remote.port, program)
-            origin = check_public_url(self.tunnel.url)
-            self._command(origin=origin)
-            self.origin = origin
-        except (ValueError, OSError, TunnelError, EigenError) as error:
+            self.origin = check_public_url(self.tunnel.url)
+            if self.running:
+                self._connect_public()
+        except (ValueError, OSError, RuntimeError, TunnelError, EigenError) as error:
             self.unpublish()
             raise EigenError(f"Cannot share chat: {error}", code="supervisor.builtin_chat.publish_failed") from error
 
@@ -250,21 +273,35 @@ class BuiltinChat:
         if connection == "remote" and not public:
             raise EigenError("Remote access has stopped. Reopen chat options to create a new link.",
                              code="supervisor.builtin_chat.sharing_stopped")
+        if not public and not self.running:
+            raise EigenError("Start the built-in chat server for a local sign-in link.",
+                             code="supervisor.builtin_chat.local_stopped")
         code = secrets.token_urlsafe(32)
-        self._command(account=self._account(account), code=code, remote=bool(public))
+        self._login(account=self._account(account), code=code, remote=bool(public))
         return (public or self.preview.url) + "#signin=" + code
 
     def revoke_signin(self, account):
-        self._command(revoke=self._account(account))
+        self._login(revoke=self._account(account))
+
+    def _login(self, **command):
+        if self.running:
+            return self._command(**command)
+        # Issue or revoke immediately, with no visitor sockets or relay.
+        try:
+            subprocess.run(_container_command(), input=json.dumps({"login": command}).encode(),
+                           check=True, timeout=15, capture_output=True)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            raise EigenError("Cannot update visitor sign-in. Check Docker and the chat data directory.",
+                             code="supervisor.builtin_chat.login_failed") from error
 
     def unpublish(self):
         was_shared = bool(self.origin)
-        if self.remote:
-            self.remote.close()
-            self.remote = None
         if self.tunnel:
             self.tunnel.close()
             self.tunnel = None
+        if self.remote:
+            self.remote.close()
+            self.remote = None
         self.origin = ""
         if was_shared and self.running:
             self._command(origin="")
@@ -272,6 +309,11 @@ class BuiltinChat:
     def close(self):
         self.origin = ""
         self.unpublish()
+        self._stop_container()
+
+    def _stop_container(self):
+        if self.remote:
+            self.remote.path = None
         self.preview = self.local_preview = None
         for bridge in self.bridges:
             bridge.shutdown()

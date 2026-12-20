@@ -299,9 +299,19 @@ def relay_app(app: ChatServer):
     return relay
 
 
+def _login(store, command):
+    if "revoke" in command:
+        store.revoke_account(command["revoke"])
+    else:
+        store.issue(command["account"], command["code"], remote=command["remote"])
+
+
 def main():
     options = json.loads(sys.stdin.readline())
     store = BuiltinStore("/data/chats.sqlite3")
+    if "login" in options:
+        _login(store, options["login"])
+        return
     app = BuiltinServer(Config(database=store.path, prefix=options["prefix"]), store,
                         interactive_maps=options.get("interactive_maps", False), task_name=options.get("task_name", ""),
                         voice=options.get("voice"))
@@ -319,12 +329,10 @@ def main():
         # EOF also stops the container if the project exits unexpectedly.
         for line in sys.stdin:
             command = json.loads(line)
-            if "revoke" in command:
-                store.revoke_account(command["revoke"])
-            elif "account" in command:
-                store.issue(command["account"], command["code"], remote=command.get("remote", bool(app.public)))
-            else:
+            if "origin" in command:
                 app.public = command["origin"]
+            else:
+                _login(store, command)
             print("ready", flush=True)
 
 

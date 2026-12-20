@@ -84,8 +84,8 @@ and status rows.
   and **Stop server**. For a running built-in Chat server, place a full-width
   light green **Open chat …** split button with white text above **Stop server**.
   The ellipsis always opens the chat options. With
-  memory off, the main action opens anonymous local chat even during
-  sharing. Pair **Local only** with **Open chat** and **Remote access**
+  memory off, the main action opens the shared URL when available
+  and the local preview otherwise. Pair **Local only** with **Open chat** and **Remote access**
   with **Start sharing** in the dialog. With memory on, use the same two
   rows as radio choices above a single visitor sign-in form. Default to
   **Local only**. Show the delay notice only for **Remote access**. Keep
@@ -95,8 +95,13 @@ and status rows.
   that link or, if none is valid, the same dialog as the ellipsis. Pair
   **Open chat** with a neutral **Copy link** button. Give **Stop sharing**
   its own line under **Remote access**. For an anonymous shared link,
-  align its left edge with the URL field above it. Keep sharing and
-  sign-in controls in this dialog only.
+  align its left edge with the URL field above it.
+- **Chat server channel settings** offer **Remote access** whenever
+  **Built-in** hosting is selected. For a link prepared before startup,
+  show a note that visitors can chat once the server starts. With memory on, use the
+  same **Visitor sign-in** form for remote links. Pair the read-only URL
+  with **Copy link** alone. Keep **Open chat** and the local preview in
+  the sidebar and dialog. Both surfaces share the current remote link.
 - **Workflow settings, Channels, MCP servers, Allowed hosts and System
   settings** use labeled rows. The same input styles apply throughout.
   Stack the label above the value when the panel is narrower than 560px.

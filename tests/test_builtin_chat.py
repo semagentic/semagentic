@@ -335,6 +335,118 @@ def test_local_chat_is_anonymous_without_signing_out_another_tab(docker_chat):
         chat.close()
 
 
+@pytest.mark.parametrize(("method", "params"), [
+    ("unpublish_chat", {}),
+    ("set_chat_hosting", {"builtin": False}),
+    ("set_channel_memory", {"memory": {"enabled": False}}),
+    ("reset_project", {}),
+])
+def test_cancel_prepared_sharing_while_stopped(monkeypatch, method, params):
+    declare()
+    monkeypatch.setattr(builtin_chat, "instance_id", lambda: "pytest-chat")
+    tunnel = Mock(url="https://test.trycloudflare.com")
+    tunnel.process.poll.return_value = None
+    monkeypatch.setattr(builtin_chat, "open_tunnel", Mock(return_value=tunnel))
+    srv = _Server(monkeypatch)
+    try:
+        monkeypatch.setattr(server.GatewayProcess, "set_memory_embedding", Mock(), raising=False)
+        tab = srv.tab()
+
+        def request(method, **data):
+            tab.send_json({"id": 1, "method": method, "params": {"channel": "chat_server", **data}})
+            return tab.read_json()
+
+        prepared = request("publish_chat", mode="temporary")["result"]["sharing"]
+        assert prepared["public_url"]
+        assert request("open_chat")["code"] == "root.server.chat_not_running"
+        assert request("chat_signin", account="alex", connection="local")["code"] == "supervisor.builtin_chat.local_stopped"
+        _close(tab)
+        tab = srv.tab()
+        assert request("get_channel")["result"]["sharing"] == prepared
+        assert request(method, **params)["ok"]
+        tunnel.close.assert_called_once()
+        if method == "set_chat_hosting":
+            assert request("publish_chat", mode="temporary")["code"] == "root.server.chat_not_builtin"
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_prepare_remote_links_before_workflow_start(docker_chat, monkeypatch, memory):
+    declare(memory=memory)
+    tunnel = Mock(url="https://test.trycloudflare.com")
+    tunnel.process.poll.return_value = None
+    launch = Mock(return_value=tunnel)
+    monkeypatch.setattr(builtin_chat, "open_tunnel", launch)
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+
+        def request(method, **params):
+            tab.send_json({"id": 1, "method": method, "params": {"channel": "chat_server", **params}})
+            for _ in range(10):
+                reply = tab.read_json()
+                if reply["type"] == "result":
+                    assert reply["ok"], reply
+                    if method == "chat_signin":
+                        assert reply["unlogged"]
+                    return reply["result"]
+            pytest.fail("No reply for " + method)
+
+        settings = request("get_channel")
+        assert settings["builtin"] and not settings["running"] and not settings["sharing"]["public_url"]
+        sharing = request("publish_chat", mode="temporary")["sharing"]
+        url, port = sharing["public_url"], sharing["port"]
+        assert url.startswith(tunnel.url + "/chat/")
+        assert request("publish_chat", mode="temporary")["sharing"] == sharing
+        if memory:
+            def link(account):
+                return request("chat_signin", account=account, connection="remote")["url"]
+
+            revoked = link("pat")
+            request("revoke_chat_signin", account="pat")
+            replaced = link("alex")
+            current = link("alex")
+            assert current.startswith(url + "#signin=")
+
+        def visit(signin=""):
+            client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                path = urlsplit(url).path
+                headers = {"Host": urlsplit(url).hostname, "Origin": tunnel.url,
+                           "Content-Type": "application/json", "Semagentic-Chat-Server": "0.1.0"}
+                if signin:
+                    code = urlsplit(signin).fragment.removeprefix("signin=")
+                    client.request("POST", path + "api/visitor/session", json.dumps({"code": code}), headers)
+                else:
+                    client.request("GET", path, headers=headers)
+                response = client.getresponse()
+                return response.status, response.read()
+            finally:
+                client.close()
+
+        assert visit()[0] == 503
+        if memory:
+            assert visit(current)[0] == 503
+        assert not request("get_channel")["running"]
+        assert request("start_server")["active"]
+        assert request("get_channel")["sharing"] == sharing
+        launch.assert_called_once()
+        assert visit()[0] == 200
+        if memory:
+            assert visit(revoked)[0] == visit(replaced)[0] == 403
+            assert visit(current)[0] == 200
+        assert not request("stop_server")["active"]
+        tunnel.close.assert_called_once()
+        assert not request("get_channel")["sharing"]["public_url"]
+        with pytest.raises(OSError):
+            visit()
+        _close(tab)
+    finally:
+        srv.stop()
+
+
 def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
     chat = BuiltinChat()
     tunnel = Mock(url="https://test.trycloudflare.com")

@@ -446,9 +446,10 @@ and memory processing can also start agent containers.
 
 **Stop server** stops the built-in chat server and suspends the workflow's
 conversations. The managed proxy stays up while `semagentic serve` is running.
-Closing a browser tab leaves the server running. Sharing the visitor page adds
-no container. **External** hosting and other channels skip the built-in
-chat server.
+Closing a browser tab leaves the server running. The Cloudflare tunnel runs
+on the host. If you issue or revoke a visitor sign-in link while the workflow
+is stopped, a short-lived chat container updates the login database and exits.
+**External** hosting and other channels skip the built-in chat server.
 
 To list running Semagentic containers across projects, use `docker ps` with
 the project label.
@@ -1383,6 +1384,9 @@ They don't need access to the editor. Built-in hosting also supports
 
 1. With the server stopped, go to [Workflow settings](#workflow-settings). Set **Channel**
    to **Chat server** and click **Configure**.
+
+   ![Map navigator workflow settings with Chat server selected and Configure beside the channel selector](images/chat_workflow.jpg)
+
 2. In **Workflow > Channels > Chat server**, check that **Hosting** is
    **Built-in**. This is the default for new chat servers. Existing website
    connections keep **External** hosting until you change it.
@@ -1394,12 +1398,14 @@ They don't need access to the editor. Built-in hosting also supports
    **Yes — agent chats and remembers users** for
    [per-visitor memory](#turning-memory-on). You can change this setting
    while the server is stopped.
-5. Press **Start server**. Semagentic starts one
+5. To send visitors a link in advance, return to **Workflow > Channels >
+   Chat server** and [prepare a remote link](#local-and-remote-access).
+6. Press **Start server**. Semagentic starts one
    [chat server container](#docker-containers) for the project and keeps
    your current page open. You can test locally without a website,
    `CHAT_SERVER_TOKEN` or Cloudflare.
 
-![Running built-in chat server with hosting, status, admission and concurrency settings. The green Open chat button spans the sidebar above the blue Stop server button.](images/chat_server_builtin.jpg)
+![Running built-in Chat server with Start sharing under Remote access and Open chat above Stop server in the sidebar](images/chat_server_builtin.jpg)
 
 The green button above **Stop server** has two parts. **Open chat** is
 the shortcut. The **…** on its right opens the options from any page in
@@ -1412,11 +1418,23 @@ server** selected and **Built-in** hosting.
 same running workflow. [Memory](#memory) determines whether the visitor needs a
 personal sign-in link.
 
+You can prepare remote links in **Workflow > Channels > Chat server**
+before or after starting the server. Click **Start sharing** or, with
+memory on, **Create sign-in link**. Use **Copy link** to send the address
+to your visitor. Anyone who opens the link early sees an offline message.
+They can reload the same page once you press **Start server**.
+
+![Chat server before startup with a Cloudflare URL, Copy link and Stop sharing under Remote access](images/chat_server_shared.jpg)
+
+While the server runs, **…** beside **Open chat** offers the same remote
+controls. The channel page and dialog share the tunnel and the latest
+sign-in link in this editor tab. **Open chat** reuses the existing link.
+
 | What you want to do | Memory off | Memory on |
 | --- | --- | --- |
-| Try it on this computer | Click **Open chat** in the sidebar. | Choose **Local only** and create a [visitor sign-in link](#visitor-sign-in). |
-| Let someone try it on another device | Click **…** and then **Start sharing**. Send the [shared link](#sharing-a-visitor-page). | Choose **Remote access** and create a private sign-in link for that visitor. |
-| Open it again from the sidebar | **Open chat** always opens a local anonymous chat, even while sharing. | **Open chat** uses the last available link for the selected connection. If there isn't one, it opens the options. |
+| Try it on this computer | Click **…** and choose **Open chat** beside **Local only**. | Choose **Local only** and create a [visitor sign-in link](#visitor-sign-in). |
+| Let someone try it on another device | Under **Remote access**, click **Start sharing** and copy the [shared link](#sharing-a-visitor-page). | Under **Visitor sign-in** on the channel page, create a private link for that visitor. |
+| Open it again from the sidebar | **Open chat** uses the shared address while sharing is active and the local preview otherwise. | **Open chat** uses the latest valid link for the selected visitor and connection. If there isn't one, it opens the options. |
 
 **Local only** opens a project-specific `chat-….localhost` address on the
 editor port, including a port forwarded through SSH or VS Code Remote.
@@ -1431,23 +1449,24 @@ are shared. Keep the editor address and token private. Install
 [`cloudflared`](../../chat_serv/README.md#try-it-on-your-own-machine) on
 the machine running Semagentic, on its `PATH` or at `~/cloudflared`.
 
-Remote access is off every time the server starts. The tunnel opens when
-you click **Start sharing** or create a remote sign-in link. Semagentic
-reuses the tunnel across visitors. Closing the dialog or choosing **Local
-only** leaves it running. Click **Stop sharing** to close it for everyone
-and keep local chat running. If a URL fails, see [Troubleshooting visitor links](#troubleshooting-visitor-links).
+The tunnel opens only when you click **Start sharing** or create a remote
+sign-in link. Semagentic reuses it across visitors. Closing the dialog or
+choosing **Local only** leaves it running. Click **Stop sharing** to cancel
+a prepared link or end sharing for everyone while keeping local chat running.
+If a URL fails, see [Troubleshooting visitor links](#troubleshooting-visitor-links).
 
 ### Sharing a visitor page
 
-With **memory off**, click **…** in the sidebar. Click **Open chat** beside
-**Local only** to open the same anonymous page as the sidebar shortcut.
-For a remote test, click **Start sharing** under **Remote access**.
+With **memory off**, click **Start sharing** under **Remote access** on
+the Chat server page or in the sidebar's **…** dialog. In the dialog,
+**Open chat** beside **Local only** still opens a local preview during sharing.
 
 ![Open chat dialog over the dimmed Agent tab with Open chat beside Local only and Start sharing beside Remote access](images/chat_open.jpg)
 
-When the shared address appears, click **Open chat** beside it to test
-the remote page yourself. Click **Copy link** to send the full address
-to a visitor. The drawings shorten addresses and codes with `…`.
+When the shared address appears, click **Copy link** to send the full
+address to a visitor. Click **Open chat** in the sidebar or beside the
+address in the dialog to test it yourself. The drawings shorten addresses
+and codes with `…`.
 
 ![Open chat dialog with one Open chat button beside Local only and another beside the shared address, followed by Copy link and Stop sharing below](images/chat_shared.jpg)
 
@@ -1458,8 +1477,8 @@ per minute, and each address can open 30 chats per hour.
 
 ### Visitor sign-in
 
-With **memory on**, both local and remote chats require sign-in. The first
-click on **Open chat** opens the same dialog as **…**. You can create a
+With **memory on**, both local and remote chats require sign-in. Without a
+valid link, **Open chat** opens the same dialog as **…**. You can create a
 link before the visitor has any saved memory. If access is restricted,
 new visitors also need an [invite](#inviting-visitors).
 
@@ -1482,14 +1501,18 @@ shortcut goes straight to this visitor's chat.
 
 **Give the same visitor remote access**
 
-Click **…**, select **Remote access** and check the account ID. Selecting
-a different connection hides the previous link. You can switch back to
-see it again until you create a replacement.
-
-Click **Create sign-in link**. Semagentic starts a tunnel if needed and
+On **Workflow > Channels > Chat server**, enter or select the account ID
+under **Visitor sign-in**. If the visitor's link is already there, use
+**Copy link** to share it again. Otherwise, click **Create sign-in link**.
+Semagentic starts a tunnel if needed and
 shows one private link for this visitor. The same account ID accesses the
 same memory through either connection. **Creating a new link for `alex`
 replaces the previous link for `alex`, even a local one.**
+
+![Chat server before startup with the active Cloudflare tunnel and a private sign-in link for alex beside Copy link](images/chat_server_signin.jpg)
+
+Once the server is running, click **…** beside **Open chat** and select
+**Remote access** to open or copy the same link.
 
 ![Open chat dialog over the editor with Remote access selected, an active Cloudflare tunnel and Open chat and Copy link beside the private link for alex](images/chat_signin_remote.jpg)
 
@@ -1503,12 +1526,13 @@ that address later loses the code.
 
 | Action | Effect |
 | --- | --- |
-| Close and reopen **…** | The current editor tab remembers the connection, account and latest link for this server run. Reloading the editor or editing the account field clears its copy of the link. Copies you've already sent still work. |
+| Close and reopen **…** | The editor tab remembers the latest link for the matching account and connection, including a link created before startup. Reloading the editor clears its copy. Links you've already sent still work. |
 | Reuse a sign-in link | The link works for 24 hours from creation while its address is available, unless replaced or revoked. Each sign-in starts its own 24-hour session. |
 | Create another link for the same ID | The old link stops accepting sign-ins. Existing sessions continue. Other accounts keep their links. |
 | Click **Sign out** on the visitor page | Ends that browser's session. The visitor can use the original link again while it is valid. |
 | Click **Revoke sign-in** in the editor | Enter or select the account ID and confirm by typing `revoke`. This disables its link and signs it out on all devices. Saved memory remains. |
 | Click **Stop sharing** | Remote links through that tunnel stop working immediately, even within 24 hours. Starting sharing again gives you a new address. |
+| Switch to **External** hosting or turn off memory before startup | Semagentic closes the prepared tunnel. Turning off memory keeps a private link from becoming an anonymous chat address. |
 | Click **Stop server** | Local and remote access stop. Use fresh links after restarting. |
 
 ### Inviting visitors
@@ -1534,8 +1558,8 @@ chat. A different browser can need another invite for the same account.
 
 While sharing is active, the clipboard icon beside the invite copies a
 chat address with the invite attached. It carries no visitor sign-in
-code. With memory on, use **Copy link** in **Open chat …** for the
-personal link and send the invite command separately.
+code. With memory on, use **Copy link** under **Visitor sign-in** for
+the personal link and send the invite command separately.
 
 ### Using the visitor page
 
@@ -1589,9 +1613,10 @@ memory leaves chat history intact.
 | What you see | What to check |
 | --- | --- |
 | **Open chat** is missing | Check that **Workflow > Settings > Channel** is **Chat server**, **Hosting** is **Built-in** and **Status** is **Running**. |
-| The sidebar opens a local chat while sharing | With memory off, this is the shortcut's usual behavior. Click **…** and use **Open chat** beside the shared address. |
-| The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **…** for the current address. If sharing stopped, create and send a fresh remote link. |
-| The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
+| I want a local preview while sharing | Click **…** and choose **Local only**. With memory off, use **Open chat** in that row. With memory on, use a local sign-in link. |
+| The visitor sees “Chat is offline” | Start the workflow with **Chat server** selected. The visitor can reload the same link. |
+| The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **Workflow > Channels > Chat server** for the current address. If sharing stopped, create and send a fresh remote link. |
+| The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** on the channel page or in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
 | The page says “sender is not allowed” or asks for an invitation | Have the host [create an invite](#inviting-visitors). Send `/invite CODE` with that code in the same visitor tab. After “You're connected,” resend the original message. The server can keep running. |
 | The sign-in link is invalid or expired | Check the account and connection. Create a new link for the same ID if the old one expired, was replaced or was revoked. |
 | The agent doesn't recall a detail | Check the account ID in the page header and ask the agent to remember the detail. [System > Visitors](#managing-visitors) appears after the first saved fact or profile. Check the entry there, then start a new call or chat with the same account. |

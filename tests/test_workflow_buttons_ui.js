@@ -20,6 +20,7 @@ function editor() {
           get innerHTML() { return this.markup || ""; },
           set innerHTML(markup) { this.markup = markup; this.children = []; },
           append(child) { this.children.push(child); },
+          querySelector: () => null,
           querySelectorAll: () => [],
         });
         return elements.get(id);
@@ -269,23 +270,32 @@ test("Chat server starts open and respects an explicit invite-only setting", () 
   assert.match(settings(), /Create invite/);
 });
 
-test("built-in channel settings keep hosting and admission separate from chat options", () => {
+test("the built-in channel offers remote access and copy before and after startup", () => {
   const run = editor();
   run(`const panel = document.getElementById("panel");
        const settings = {builtin: true, running: false, sharing: null, admission: "anyone", allow_from: []};
        channelInfo("chat_server").settings = settings;`);
-  for (const sharing of [null, {}, {public_url: "https://test.trycloudflare.com/chat/"}]) {
+  for (const running of [false, true]) for (const sharing of [{}, {public_url: "https://test.trycloudflare.com/chat/"}]) {
     run(`settings.sharing = ${JSON.stringify(sharing)};
-         settings.running = Boolean(settings.sharing);
+         settings.running = ${running};
          renderChannelPanel(panel, "chat_server");`);
     const html = run("panel.innerHTML");
     assert.equal(run('channelReady("chat_server")'), true);
     assert.match(html, /Channels<\/button><div class="panel-hdr">Channel settings<\/div>/);
     assert.match(html, /chatHosting[\s\S]*channelRefresh[\s\S]*channelAdmission[\s\S]*channelMaxOpen/);
-    assert.equal(html.includes('id="chatHosting" disabled'), Boolean(sharing));
-    assert.doesNotMatch(html, /channel-guide|channelServiceUrl|channelSecrets|chat-sharing|trycloudflare/);
-    assert.doesNotMatch(html, /Remote access|Visitor sign-in|Start sharing|Stop sharing|Create sign-in link|Revoke sign-in/);
+    assert.equal(html.includes('id="chatHosting" disabled'), running);
+    assert.doesNotMatch(html, /channel-guide|channelServiceUrl|channelSecrets|Local only|Open chat|Visitor sign-in/);
+    assert.match(html, /Remote access/);
+    assert.equal(html.includes("Start sharing"), !sharing.public_url);
+    assert.equal(html.includes("once you start the server"), !running && Boolean(sharing.public_url));
+    assert.equal(html.includes("Stop sharing"), Boolean(sharing?.public_url));
+    assert.equal(html.includes("Copy link"), Boolean(sharing?.public_url));
+    if (sharing?.public_url) assert.ok(html.includes(sharing.public_url));
   }
+  run('settings.memory = {enabled: true};');
+  const personal = run('renderChannelSettings("chat_server")');
+  assert.match(personal, /Remote access[\s\S]*Stop sharing[\s\S]*Visitor sign-in[\s\S]*Create sign-in link[\s\S]*Copy link/);
+  assert.doesNotMatch(personal, /Open chat|Local only|trycloudflare|Shared chat URL/);
 });
 
 test("built-in chat options offer visitor sign-in only with memory enabled", () => {

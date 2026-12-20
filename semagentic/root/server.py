@@ -669,6 +669,7 @@ class Root:
             if not isinstance(channel, str) or channel not in DEFAULT_SECRET_KEYS:
                 raise EigenError(f"unknown channel: {channel}", code="root.server.unknown_channel")
             spec = read_channel_config(channel)
+            chat = getattr(self, "builtin_chat", None) if channel == CHAT_SERVER else None
             running = self.channel_running(channel) if getattr(self, "channel_running", None) else False
             if method == "set_chat_hosting":
                 builtin = params.get("builtin")
@@ -676,9 +677,8 @@ class Root:
                     raise EigenError("Choose hosting for a stopped chat server.", code="root.server.invalid_hosting")
                 spec = set_chat_hosting(builtin)
             if method in {"publish_chat", "unpublish_chat", "chat_signin", "revoke_chat_signin", "open_chat"}:
-                chat = self.builtin_chat
-                if channel != CHAT_SERVER or not spec or not spec.builtin or not chat or not chat.running:
-                    raise EigenError("Start the built-in chat server first.", code="root.server.chat_not_running")
+                if not chat or not (spec or default_channel_spec(channel)).builtin:
+                    raise EigenError("Choose built-in chat hosting first.", code="root.server.chat_not_builtin")
                 if method == "publish_chat":
                     chat.publish(params.get("mode"))
                 elif method == "unpublish_chat":
@@ -691,6 +691,8 @@ class Root:
                     if method == "chat_signin":
                         url = chat.signin_link(params.get("account"), connection=params.get("connection"))
                     else:
+                        if not chat.running:
+                            raise EigenError("Start the built-in chat server first.", code="root.server.chat_not_running")
                         url = chat.url
                     self.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True,
                                            "result": {"url": url}}, record=False)
@@ -740,8 +742,9 @@ class Root:
                 spec = set_channel_max_open_chats(channel, params.get("max_open_chats"))
             state = read_channel_state(channel)
             channel_spec = spec or default_channel_spec(channel)
+            if chat and method in {"set_chat_hosting", "set_channel_service_url"} and not channel_spec.builtin:
+                chat.unpublish()
             credentials = channel_spec.credential_names()
-            managed = getattr(self, "builtin_chat", None) if channel_spec.builtin else None
             self.dispatcher.send_result(rid, {
                 "configured": spec is not None,
                 "token_present": channel_spec.builtin or all(
@@ -758,7 +761,7 @@ class Root:
                 "detail": state.get("detail", ""),
                 **({
                     "builtin": channel_spec.builtin,
-                    "sharing": managed.status() if managed and managed.running else None,
+                    "sharing": chat.status() if chat and channel_spec.builtin else None,
                     "memory": channel_spec.memory.to_dict(),
                     "embedding_models": embedding_model_choices(self.gateway, rid),
                 } if channel == CHAT_SERVER else {}),
@@ -896,6 +899,8 @@ class Root:
 
     def reset_project(self) -> dict:
         """Reset the project's files without leaving the managed proxy on stale mounts."""
+        if self.builtin_chat:
+            self.builtin_chat.close()
         if self.proxy is not None and self.proxy.managed:
             self.proxy.close()
         result = clear_project()
@@ -1387,6 +1392,9 @@ def serve_clients(
                     raise EigenError("stop the server before turning memory on or off",
                                      code="root.server.memory_switch_running")
                 updated = set_channel_memory(CHAT_SERVER, data)
+                if was.enabled and not updated.memory.enabled:
+                    # A tunnel prepared for signed-in visitors must not become anonymous.
+                    builtin_chat.unpublish()
                 gateway.set_memory_embedding(updated.memory.embedding, rid)
                 if server_active:
                     arm_schedules()
@@ -1537,8 +1545,9 @@ def serve_clients(
             relay_channels = _configure_relay(relay, proxy, relay_tokens, active=server_active,
                                               chat_socket=builtin_chat.relay_socket if use_builtin else "")
         finally:
+            # An editor attaching while stopped must leave a prepared tunnel alone.
             # Tell the relay to stop polling before closing its private socket.
-            if not use_builtin:
+            if not use_builtin and builtin_chat.process is not None:
                 builtin_chat.close()
 
     def start_server(graph: GraphSpec) -> Optional[str]:

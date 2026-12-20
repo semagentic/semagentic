@@ -97,9 +97,13 @@ to start until the task has instructions or memory is switched off.
 
 ### Built-in sign-in
 
-In the **Open chat …** dialog the operator verifies a visitor and supplies
-a stable account ID. A fresh random code goes over the managed container's
-control pipe. SQLite keeps only its hash. A reusable link expires 24 hours
+The operator verifies a visitor and supplies a stable account ID in the
+**Open chat …** dialog or on the Chat server channel page. Both share
+the latest remote sign-in link for that account within the editor tab.
+When the operator creates a link, a fresh random code goes over the managed
+container's control pipe. While the workflow is stopped, a short-lived
+container handles the issue or revocation without opening any chat sockets.
+SQLite keeps only the code's hash. A reusable link expires 24 hours
 after issue. Issuing another for that account invalidates the previous link.
 The page reads the URL fragment, removes it from history and exchanges the
 code by POST for a random, secure, HTTP-only session cookie. Each redemption

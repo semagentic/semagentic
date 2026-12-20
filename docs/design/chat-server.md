@@ -89,15 +89,20 @@ stdio. The container handles relay HTTP requests on both paths. The relay reads 
 zero on first use because this queue belongs to the project from creation.
 
 **Remote sharing.** The operator clicks **Start sharing** or creates a
-visitor sign-in link with **Remote access** selected in **Open chat …**.
-The supervisor starts a temporary
-Cloudflare tunnel for the current run and reuses it across visitors.
-Only the public visitor socket gets a second loopback listener, on a
-system-assigned port. The tunnel forwards the visitor page and API to it.
+remote visitor sign-in link on the Chat server channel page or in
+**Open chat …**. Both show the same URL for copying. The sidebar's
+**Open chat** reuses a valid generated link.
+The supervisor can start a temporary Cloudflare tunnel before the workflow
+runs. It reserves a loopback port and uses the same project-specific path
+as the visitor server. Until the public socket is ready, the listener sends
+a fixed, uncached HTTP 503 response. It does no HTTP parsing. Once the chat
+container accepts the tunnel origin, the listener forwards bytes to
+`public.sock`. The URL and port stay the same across startup and visitors.
 `publish_chat` requires an explicit `temporary` mode so a request for a
 different hosting method cannot start a tunnel. Stopping sharing leaves
-local chat and the relay running. Stopping the workflow disables preview
-and closes the sharing port and tunnel. The editor stays available. Exports
+local chat and the relay running. Switching to external hosting, disabling
+memory or resetting the project cancels a prepared tunnel. Stopping the
+workflow disables preview and closes the sharing port and tunnel. The editor stays available. Exports
 carry the hosting choice and exclude live sharing grants, sessions, login
 links, the chat database and relay credentials.
 

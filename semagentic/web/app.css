@@ -382,6 +382,7 @@ body {
 .chat-launch { display: flex; }
 
 .chat-launch .btn.success,
+.channel-settings .chat-sharing .btn.success,
 .chat-options .btn.success {
   background: var(--fill-success);
   color: var(--on-accent);
@@ -396,6 +397,7 @@ body {
 }
 .chat-launch .btn:focus-visible { z-index: 1; }
 .chat-launch .btn.success:hover:not(:disabled),
+.channel-settings .chat-sharing .btn.success:hover:not(:disabled),
 .chat-options .btn.success:hover:not(:disabled) {
   background: var(--fill-success-hover);
   border-color: transparent;
@@ -2190,7 +2192,7 @@ select.settings-input { width: auto; }
 .chat-options .chat-connections .settings-key { width: 140px; gap: 8px; cursor: pointer; }
 .chat-options .chat-connections input[type="radio"] { margin: 0; }
 .chat-options .chat-connections .chat-sharing { min-height: 26px; }
-.chat-options .chat-link {
+.channel-settings .chat-link {
   display: flex;
   flex-wrap: wrap;
   flex-basis: 100%;
@@ -2199,9 +2201,12 @@ select.settings-input { width: auto; }
   align-items: flex-start;
   justify-content: flex-end;
 }
-.chat-options .chat-link-actions { display: grid; grid-template-columns: auto auto; gap: 8px; }
-.chat-options #launchCopyLink { min-width: 6.5em; }
-.chat-options .chat-stop { flex-basis: 100%; }
+.channel-settings .chat-link-actions { display: flex; gap: 8px; }
+.channel-settings .chat-link-actions [aria-label="Copy link"] { min-width: 6.5em; }
+.channel-settings .chat-stop { flex-basis: 100%; }
+.channel-settings .chat-sharing .settings-input { min-width: 0; max-width: 100%; }
+#channelSharing [role="alert"]:empty { display: none; }
+#channelSharing .combobox-options { top: auto; bottom: calc(100% + 4px); max-height: 144px; }
 @media (width < 520px) {
   .chat-options .chat-connections .chat-choice { flex-direction: column; gap: 2px; }
   .chat-options .chat-connections .chat-sharing { padding-left: 21px; }
