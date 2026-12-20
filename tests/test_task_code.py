@@ -183,21 +183,15 @@ def test_a_syntax_error_reports_file_line_and_column_and_keeps_the_saved_workflo
 
 
 @pytest.mark.parametrize("call_style", ["keywords", "dictionary"])
-def test_task_code_is_registered_without_execution_and_runs_only_after_approval(tmp_path, call_style):
+def test_task_code_is_registered_without_execution_and_runs_on_first_granted_call(tmp_path, call_style):
     code = (ENTRYPOINT if call_style == "keywords" else ENTRYPOINT.replace("add(a, b)", "add(args)")
             .replace("a + b", 'args["a"] + args["b"]'))
     spec = _task(files={"tools.py": code, "helper.py": "offset = 1\n"},
                  tools=[{**ADD_REGISTRATION, "callStyle": call_style}])
     workspace = prepare_workspace(tmp_path / "task", spec)
-    cfg = AgentConfig(working_dir=str(workspace), code_dir=str(code_mount(spec)), permissions="ask", allowed_tools=["ReadFiles"])
+    cfg = AgentConfig(working_dir=str(workspace), code_dir=str(code_mount(spec)), allowed_tools=["ReadFiles"])
     runtime = RuntimeServer()
-    approvals = []
-
-    def approve(rid, name, arguments):
-        approvals.append(name)
-        return len(approvals) > 1
-
-    runtime.start_session(cfg, approve, _Gateway(), rid=1)
+    runtime.start_session(cfg, _Gateway(), rid=1)
     try:
         assert runtime.status().tool_names == ["ReadFiles", "CodeTool__add"]
         definition = runtime.registry.get("CodeTool__add").to_def()
@@ -208,18 +202,12 @@ def test_task_code_is_registered_without_execution_and_runs_only_after_approval(
         assert not marker.exists()
 
         call = ToolUse(id="add", name="CodeTool__add", input={"a": 2, "b": 3})
-        denied, failed = runtime.node.agent._dispatch(1, call)
-        assert failed and "User denied" in denied.to_text()
-        assert not marker.exists()
-
         result, failed = runtime.node.agent._dispatch(1, call)
         assert not failed and result.to_text() == '{"sum": 6}'
         assert marker.is_file()
-        assert approvals == ["CodeTool__add", "CodeTool__add"]
-        runtime.update_config(replace(cfg, permissions="auto"))
+        runtime.update_config(replace(cfg, max_tokens=1024))
         result, failed = runtime.node.agent._dispatch(1, call)
         assert not failed and result.to_text() == '{"sum": 6}'
-        assert approvals == ["CodeTool__add", "CodeTool__add"]
 
         # Workspace updates do not publish code. The next start reads the shared folder.
         changed = _task(files={**spec.code.files, "helper.py": "offset = 100\n"}, tools=spec.code.tools)
@@ -227,7 +215,7 @@ def test_task_code_is_registered_without_execution_and_runs_only_after_approval(
         result, failed = runtime.node.agent._dispatch(1, call)
         assert not failed and result.to_text() == '{"sum": 6}'
 
-        runtime.start_session(replace(cfg, code_dir=str(code_mount(changed))), approve, _Gateway(), rid=2)
+        runtime.start_session(replace(cfg, code_dir=str(code_mount(changed))), _Gateway(), rid=2)
         result, failed = runtime.node.agent._dispatch(2, call)
         assert not failed and result.to_text() == '{"sum": 105}'
     finally:

@@ -1,11 +1,8 @@
 """Bash tool.
 
-Runs a shell command in the working directory. Mutating and potentially
-destructive, so it requires approval under ``ask`` mode; a heuristic flags
-obviously-destructive commands (``rm -rf``, ``git push --force``, ``dd``,
-etc.) so the REPL can warn before running. Output is captured (stdout +
-stderr) and truncated to a context-friendly cap, matching the original
-tool's ``TOOL_RESULT_CONTEXT_LIMIT`` behaviour."""
+Runs a command in the task workspace. The designer must grant shell access.
+Output is captured and truncated. The destructive-command heuristic is advisory.
+"""
 
 from __future__ import annotations
 
@@ -52,9 +49,6 @@ class BashTool(Tool):
         "Bash/Sh on Unix). Prefer dedicated tools (ReadFiles/Grep/Glob/Edit/WriteFiles) "
         "when one fits. Long output is truncated."
     )
-
-    def requires_approval(self, input: dict) -> bool:
-        return True
 
     def input_schema(self) -> dict:
         return {

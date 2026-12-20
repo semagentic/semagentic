@@ -269,7 +269,7 @@ def test_agent_replays_each_step_for_a_tool_followup(monkeypatch, tmp_path, summ
         ],
     )
     agent = Agent(provider=gemini_mod.GeminiProvider(), registry=ToolRegistry.default(), system="test",
-                  model=MODEL, permissions="auto", allowed_tools=["ReadFiles"])
+                  model=MODEL, allowed_tools=["ReadFiles"])
     events = list(agent.run(1, "Read note.txt"))
 
     assert len(requests) == 2
@@ -346,7 +346,7 @@ def test_a_gemini_signature_is_not_replayed_to_anthropic_after_a_saved_conversat
     ]
     _script(monkeypatch, frames)
     agent = Agent(provider=gemini_mod.GeminiProvider(), registry=ToolRegistry.default(), system="test",
-                  model=MODEL, permissions="auto")
+                  model=MODEL)
     list(agent.run(1, "hi"))
 
     # The way a conversation is saved and read back between sessions.

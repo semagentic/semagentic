@@ -4,7 +4,7 @@ Publishes a file for the other nodes in the workflow to read, by copying it
 into the folder the supervisor assigned this node to publish in. Root
 publishes that folder when the work the node was part of finishes, so the
 copy is the whole of what this tool does. Registered only for a node that
-publishes. Mutating, so it requires approval under ``ask`` mode.
+publishes.
 """
 
 from __future__ import annotations
@@ -23,9 +23,6 @@ class PublishFilesTool(Tool):
         "Publish a file for the other nodes in this workflow to read. The file is "
         "published under its own name, and replaces a published file of that name."
     )
-
-    def requires_approval(self, input: dict) -> bool:
-        return True
 
     def input_schema(self) -> dict:
         return {

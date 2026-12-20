@@ -14,7 +14,7 @@ function page({ refuse = false } = {}) {
     LOCAL_INPUT: "local",
     MEMORY_CHANNEL: "chat_server",
     console,
-    workflow: { tasks: [], recentModels: [], input: "local", permissions: "auto" },
+    workflow: { tasks: [], recentModels: [], input: "local" },
     view: { panel: "run", jobId: "job-1" },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../semagentic/web/messages.js"), "utf8"), context);
@@ -59,35 +59,6 @@ function conversations(p, voice) {
   `);
   return p.run("panel.innerHTML");
 }
-
-test("a workflow approval card sends the request identifier and the decision for this conversation", async () => {
-  const p = page();
-  p.run(`
-    function element(tag) {
-      return {
-        tag, children: [], append(...children) { this.children.push(...children); },
-        replaceChildren() { this.children = []; }, setAttribute() {}, remove() {},
-      };
-    }
-    const approvalHost = element("div");
-    document.createElement = element;
-    document.createTextNode = (text) => text;
-    document.getElementById = (id) => id === "jobApproval" ? approvalHost : null;
-    globalThis.iconEl = () => "";
-    const decisions = [];
-    session.conn.request = async (method, params) => { decisions.push({method, params}); };
-    const pendingApproval = {approval_id: 42, node: "task-1", tool_name: "CodeTool__multiply", input: {a: 2, b: 3}};
-    updateJob({job_id: "job-1", seq: 1, status: "running", approval: pendingApproval});
-  `);
-  assert.equal(p.run('jobStatus(jobById("job-1")).text'), "Needs approval");
-  assert.match(p.run("approvalHost.children[0].children[1].children[1]"), /CodeTool__multiply/);
-  await p.run("approvalHost.children[0].children[3].children[0].onclick()");
-  assert.equal(p.run("JSON.stringify(decisions)"), JSON.stringify([{
-    method: "workflow_approval_decision", params: { job_id: "job-1", approval_id: 42, approved: true },
-  }]));
-  p.run('updateJob({job_id: "job-1", seq: 2, status: "running", approval: null});');
-  assert.equal(p.run("approvalHost.children.length"), 0);
-});
 
 test("History offers Call on a workflow whose way in is a voice task, and Begin chat otherwise", () => {
   const onVoice = conversations(page(), true);
@@ -365,6 +336,31 @@ test("starting waits for autosave and flushes the current graph and Code draft",
 
   await p.run("stopServer()");
   assert.equal(p.run("session.serverActive || session.serverTransition"), false);
+});
+
+test("loaded Bash grants require confirmation before starting and cancel leaves the server stopped", async () => {
+  const p = page();
+  p.run(`
+    globalThis.CHANNELS = {};
+    globalThis.esc = String;
+    refreshSchedules = async () => {};
+    workflow.tasks = [{node: "shell", name: "Runner", agent: {tools: ["Bash"]}},
+                      {node: "plain", name: "Plain", agent: {tools: []}}];
+    const requests = [];
+    session.conn.request = async (method, params) => { requests.push({method, params}); return {}; };
+    let allow = false;
+    let warning;
+    confirmByTyping = async (options) => { warning = options; return allow; };
+  `);
+  await p.run("startServer()");
+  assert.equal(p.run("requests.length"), 0);
+  assert.equal(p.run("session.serverActive || session.serverTransition"), false);
+  assert.match(p.run("warning.body"), /Runner/);
+  assert.doesNotMatch(p.run("warning.body"), /Plain/);
+  await p.run("allow = true; startServer()");
+  assert.equal(p.run("session.serverActive"), true);
+  assert.deepEqual(JSON.parse(p.run("JSON.stringify(requests.at(-1))")),
+    {method: "start_server", params: {confirmed_bash: ["shell"]}});
 });
 
 test("a refused final save keeps the server stopped and releases the editor", async () => {

@@ -74,10 +74,9 @@ class Stdin:
 
 
 class FakeAgent:
-    def __init__(self, tool_defs=(), dispatch=None, asks=()):
+    def __init__(self, tool_defs=(), dispatch=None):
         self.history = []
         self._defs = list(tool_defs)
-        self._asks = set(asks)
         self._run = dispatch or (lambda rid, use: (ToolResultContent.text("done:" + use.name), False))
 
     def _tool_defs(self):
@@ -85,12 +84,6 @@ class FakeAgent:
 
     def tool_names(self):
         return [tool.name for tool in self._defs]
-
-    def asks_approval(self, name, input_dict):
-        return name in self._asks
-
-    def can_run_unattended(self, name, input_dict):
-        return name not in self._asks
 
     def _dispatch(self, rid, use):
         return self._run(rid, use)
@@ -346,28 +339,22 @@ def _tool(name):
     return ToolDef(name, "d", {"type": "object", "properties": {"a": {"type": "string"}}})
 
 
-def test_a_model_is_offered_the_nodes_tools_except_any_that_would_ask_a_person(tmp_path):
-    agent = FakeAgent([_tool(name) for name in ("Emit", "WebSearch", "Bash")], asks={"Bash"})
+def test_a_model_is_offered_the_nodes_granted_tools(tmp_path):
+    agent = FakeAgent([_tool(name) for name in ("Emit", "WebSearch", "Bash")])
     rig = Rig(tmp_path, agent).start()
     setup = rig.first().next("setup")
-    assert [d["name"] for d in setup["tools"][0]["functionDeclarations"]] == ["Emit", "WebSearch"]
+    assert [d["name"] for d in setup["tools"][0]["functionDeclarations"]] == ["Emit", "WebSearch", "Bash"]
     rig.end()
 
 
-def test_a_tool_that_would_ask_a_person_is_refused_and_does_not_run(tmp_path):
-    ran = []
-
-    def dispatch(rid, use):
-        ran.append(use.name)
-        return ToolResultContent.text("ran"), False
-
-    rig = Rig(tmp_path, FakeAgent(dispatch=dispatch, asks={"Bash"})).start().ready()
+def test_a_call_refuses_an_ungranted_shell_tool(tmp_path):
+    agent = _real_agent(["ReadFiles"])
+    rig = Rig(tmp_path, agent).start().ready()
     rig.first().say(toolCall={"functionCalls": [{"id": "c1", "name": "Bash", "args": {"command": "ls"}}]})
     response = rig.first().next("toolResponse")["functionResponses"][0]
     assert "error" in response["response"]
-    assert (rig.event("tool_call")["name"], rig.event("tool_result")["is_error"]) == ("Bash", True)
+    assert rig.event("tool_result")["is_error"]
     rig.end()
-    assert ran == []
 
 
 def test_a_tool_result_goes_to_the_model_to_talk_about(tmp_path):
@@ -807,44 +794,39 @@ def test_the_verb_refuses_a_node_without_voice():
 # -- what a call has, on the real agent ---------------------------------------
 
 
-def _real_agent(permissions, catalog=None):
+def _real_agent(allowed, catalog=None):
     return Agent(
-        provider=None, registry=ToolRegistry.default(), system="", model="gemini-3.8-live", permissions=permissions,
+        provider=None, registry=ToolRegistry.default(), system="", model="gemini-3.8-live", allowed_tools=allowed,
         gateway_catalog=catalog, gateway_link=object() if catalog else None,
     )
 
 
 def _catalog():
     return GatewayToolCatalog.from_wire([
-        {"name": "WebSearch", "description": "d", "input_schema": {}, "requires_approval": False},
+        {"name": "WebSearch", "description": "d", "input_schema": {}},
         {"name": "mcp__s__t", "description": "d", "input_schema": {}, "requires_approval": True, "preapproved": True},
     ])
 
 
-@pytest.mark.parametrize("permissions, unavailable", [
-    ("auto", set()),
-    ("ask", {"WriteFiles", "Edit", "Bash"}),
-])
-def test_a_tool_that_cannot_run_unattended_is_not_offered_and_the_check_agrees(tmp_path, permissions, unavailable):
-    agent = _real_agent(permissions, _catalog())
+def test_a_voice_call_and_status_offer_the_same_explicit_grants(tmp_path):
+    tools = ["Bash", "WriteFiles", "WebSearch", "mcp__s__t"]
+    agent = _real_agent(tools, _catalog())
     server = RuntimeServer()
-    server.cfg = SimpleNamespace(model="gemini-3.8-live", permissions=permissions)
+    server.cfg = SimpleNamespace(model="gemini-3.8-live")
     server.spec = _spec()
     server.node = SimpleNamespace(agent=agent, tool_names=agent.tool_names, history_length=lambda: 0)
-    status = server.status()
-    assert set(status.tool_names) == set(agent.tool_names()) - unavailable
+    assert set(server.status().tool_names) == set(tools)
 
-    rig = Rig(tmp_path, agent)
-    assert {tool.name for tool in rig.call._offered()} == set(status.tool_names)
-
-    named = NodeSpec.from_dict("front", {"config": {"model": "gemini-3.8-live", "allowed_tools": agent.tool_names()}})
-    assert set(named.tools_a_call_cannot_run(permissions)) == unavailable
+    rig = Rig(tmp_path, agent).start()
+    setup = rig.first().next("setup")
+    rig.end()
+    assert {d["name"] for d in setup["tools"][0]["functionDeclarations"]} == set(tools)
 
 
 def test_a_typed_task_reports_every_tool_it_was_granted(tmp_path):
-    agent = _real_agent("ask")
+    agent = _real_agent(["Bash"])
     server = RuntimeServer()
-    server.cfg = SimpleNamespace(model="m", permissions="ask")
+    server.cfg = SimpleNamespace(model="m")
     server.spec = NodeSpec.from_dict("typed", {"config": {"model": "gpt-5.6-luna"}})
     server.node = SimpleNamespace(agent=agent, tool_names=agent.tool_names, history_length=lambda: 0)
     assert "Bash" in server.status().tool_names

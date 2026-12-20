@@ -20,7 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
-from ..config import AgentConfig, PERMISSION_AUTO
+from ..config import AgentConfig
 from ..graph.spec import GraphSpec, NodeSpec
 from ..graph.workflow_settings import Schedule
 from ..index.store import BuildGuard, index_status
@@ -284,7 +284,7 @@ class Compactor:
         message = scheduled_message(COMPACTION_SCHEDULE, _OPENING)
         self.conversations.run_compaction(
             message, compaction_workflow(graph, config), compaction_binding(user, graph, config),
-            {"permissions": PERMISSION_AUTO}, COMPACTION_LIMIT_SECONDS,
+            COMPACTION_LIMIT_SECONDS,
         )
         with self._cond:
             self._conversation = message.conversation

@@ -47,7 +47,7 @@ class Backend(SandboxBackend):
         self.node = ""
         self.cancelled = False
 
-    def start_session(self, cfg, approver, endpoint, rid, network=None):
+    def start_session(self, cfg, endpoint, rid, network=None):
         self.workspace = Path(cfg.working_dir)
         self.node = self.workspace.name
         self.world.sessions[self.node] = endpoint.session_id

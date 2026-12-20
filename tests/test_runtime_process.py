@@ -1,7 +1,7 @@
 """The agent runtime as a process of its own.
 
 The runtime is the half the model steers, so it runs inside a container. These
-cover the protocol over that process boundary, with the config, approver and
+cover the protocol over that process boundary, with the config and
 gateway link crossing as data.
 """
 
@@ -50,10 +50,6 @@ def _endpoint(gw: RunningGateway) -> GatewayEndpoint:
     return GatewayEndpoint(gw.link.host, gw.link.port, gw.session_id, gw.token)
 
 
-def _no_approval(rid, tool_name, input_dict) -> bool:  # pragma: no cover - never called
-    raise AssertionError("nothing in these tests needs approval")
-
-
 def _container_gateway() -> RunningGateway:
     return RunningGateway(bind_host=gateway_bind_address(docker_host_address()))
 
@@ -68,7 +64,7 @@ def test_container_backend_reports_the_session(tmp_path):
     backend = ContainerSandboxBackend()
     gw = _container_gateway()
     try:
-        backend.start_session(cfg, _no_approval, _endpoint(gw), rid=1)
+        backend.start_session(cfg, _endpoint(gw), rid=1)
         status = asdict(backend.status(rid=2))
     finally:
         backend.stop_session(rid=3)
@@ -85,7 +81,7 @@ def test_the_runtime_process_is_a_different_process(tmp_path):
     backend = ContainerSandboxBackend()
     gw = _container_gateway()
     try:
-        backend.start_session(cfg, _no_approval, _endpoint(gw), rid=1)
+        backend.start_session(cfg, _endpoint(gw), rid=1)
         assert backend._proc.pid != __import__("os").getpid()
         assert backend._proc.poll() is None
     finally:
@@ -105,7 +101,7 @@ def test_the_runtime_reaches_the_gateway_over_its_own_connection(tmp_path):
     backend = ContainerSandboxBackend()
     gw = _container_gateway()
     try:
-        backend.start_session(cfg, _no_approval, _endpoint(gw), rid=1)
+        backend.start_session(cfg, _endpoint(gw), rid=1)
         assert "WebSearch" in backend.status(rid=2).tool_names
     finally:
         backend.stop_session(rid=3)
@@ -121,7 +117,7 @@ def test_a_runtime_given_a_bad_token_cannot_start_a_session(tmp_path):
     bad = GatewayEndpoint(gw.link.host, gw.link.port, gw.session_id, "not-the-token")
     try:
         with pytest.raises(EigenError) as excinfo:
-            backend.start_session(cfg, _no_approval, bad, rid=1)
+            backend.start_session(cfg, bad, rid=1)
         assert "not valid" in str(excinfo.value)
     finally:
         backend.stop_session(rid=3)
@@ -143,7 +139,7 @@ def test_shutdown_ends_the_session_before_the_process(tmp_path, capfd):
     backend = ContainerSandboxBackend()
     gw = _container_gateway()
     try:
-        backend.start_session(cfg, _no_approval, _endpoint(gw), rid=1)
+        backend.start_session(cfg, _endpoint(gw), rid=1)
     finally:
         backend.stop_session(rid=3)
         gw.close(rid=4)
@@ -176,8 +172,6 @@ def test_the_gateway_survives_a_runtime_that_vanishes(tmp_path):
         gw.close(rid=3)
 
 
-# -- the approval round-trip, both halves -----------------------------------
-
 class _FakeProc:
     """A runtime that says whatever the test scripted."""
 
@@ -203,99 +197,6 @@ class _FakeProc:
         return [json.loads(line) for line in self.stdin.getvalue().splitlines() if line.strip()]
 
 
-def test_the_backend_answers_approval_without_surfacing_it():
-    """Approval is interleaved with the event stream and absorbed here.
-
-    The supervisor's ``run_turn`` loop must keep seeing a plain sequence of
-    events whichever side of a process boundary the runtime is on, so the
-    backend answers the question itself rather than handing it upwards.
-    """
-    asked = []
-
-    def approver(rid, tool_name, input_dict):
-        asked.append((rid, tool_name, input_dict))
-        return True
-
-    proc = _FakeProc(
-        json.dumps({"rid": 5, "type": "approval_request", "approval_id": 99,
-                    "tool_name": "Bash", "input": {"command": "ls"}}) + "\n"
-        + json.dumps({"rid": 5, "type": "event", "event": {"type": "notice", "text": "ran"}}) + "\n"
-        + json.dumps({"rid": 5, "ok": True, "result": {"done": True}}) + "\n"
-    )
-
-    backend = ContainerSandboxBackend()
-    backend._proc = proc
-    backend._approver = approver
-
-    events = list(backend.run_turn(5, "go"))
-
-    assert events == [{"type": "notice", "text": "ran"}]
-    assert asked == [(5, "Bash", {"command": "ls"})]
-
-    decision = [f for f in proc.sent() if f.get("method") == "approval_decision"]
-    assert decision == [
-        {"rid": 5, "method": "approval_decision",
-         "params": {"approval_id": 99, "approved": True}}
-    ]
-
-
-class _AnsweringReader:
-    """Answers the question that was just asked.
-
-    Built lazily because the approval id is random: the answer cannot be
-    scripted until the question exists.
-    """
-
-    def __init__(self, writer: io.StringIO, *, approved: bool, mismatch_first: bool = False):
-        self._writer = writer
-        self._approved = approved
-        self._mismatch_first = mismatch_first
-        self._lines = None
-        self.question = None
-
-    def readline(self) -> str:
-        if self._lines is None:
-            self.question = json.loads(self._writer.getvalue().splitlines()[-1])
-            replies = []
-            if self._mismatch_first:
-                replies.append({"approval_id": self.question["approval_id"] + 1,
-                                "approved": not self._approved})
-            replies.append({"approval_id": self.question["approval_id"],
-                            "approved": self._approved})
-            self._lines = iter(
-                json.dumps({"method": "approval_decision", "params": r}) + "\n" for r in replies
-            )
-        return next(self._lines, "")
-
-
-def test_the_runtime_waits_for_the_answer_to_its_own_question():
-    """A decision carrying a different id is not this question's answer.
-
-    Taking one would approve a call the user was never shown — the id is the
-    only thing tying an answer to what was asked.
-    """
-    from semagentic.runtime.__main__ import _Session
-
-    writer = io.StringIO()
-    session = _Session(io.StringIO(), writer)
-    reader = _AnsweringReader(writer, approved=True, mismatch_first=True)
-    session.reader = reader
-
-    assert session.approve(7, "Bash", {"command": "ls"}) is True
-
-    assert reader.question["type"] == "approval_request"
-    assert reader.question["rid"] == 7
-    assert reader.question["tool_name"] == "Bash"
-
-
-def test_a_runtime_whose_parent_is_gone_approves_nothing():
-    from semagentic.runtime.__main__ import _Session
-
-    session = _Session(io.StringIO(""), io.StringIO())
-
-    assert session.approve(1, "Bash", {"command": "rm -rf /"}) is False
-
-
 # -- every frame belongs to a turn ------------------------------------------
 
 def test_no_verb_sends_a_frame_without_a_turn_id():
@@ -311,7 +212,7 @@ def test_no_verb_sends_a_frame_without_a_turn_id():
 
     ok = json.dumps({"rid": 4, "ok": True, "result": {}}) + "\n"
     status = json.dumps(
-        {"rid": 4, "ok": True, "result": {"model": "m", "permissions": "ask",
+        {"rid": 4, "ok": True, "result": {"model": "m",
                                           "provider_kind": "openai",
                                           "history_messages": 0, "tool_names": []}}
     ) + "\n"
@@ -394,10 +295,10 @@ def test_config_crosses_as_data_and_is_not_re_read(tmp_path):
     declare_workspace(tmp_path)
     cfg = AgentConfig(working_dir=str(tmp_path))
     cfg.max_iterations = 7
-    cfg.permissions = "auto"
+    cfg.allowed_tools = ["Emit", "ReadFiles"]
 
     rebuilt = AgentConfig.from_dict(asdict(cfg))
 
     assert rebuilt.max_iterations == 7
-    assert rebuilt.permissions == "auto"
+    assert rebuilt.allowed_tools == cfg.allowed_tools
     assert rebuilt.working_dir == cfg.working_dir

@@ -164,7 +164,7 @@ def test_map_navigator_test_uses_the_saved_workflows_hosts_before_any_graph_run(
     proxy.register_session("other", "token")
     reader = SessionFile(sessions_path())
     session = Session(CapturingBackend(), gateway=StubGateway(), graph_path=str(graph_file()), proxy=proxy)
-    session.start_node("navigator", {}, 1, approver=None, test=True)
+    session.start_node("navigator", {}, 1, test=True)
     sid = session.session_id
     try:
         assert reader.allows(sid, "mcp.mapbox.com")

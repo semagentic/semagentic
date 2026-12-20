@@ -22,16 +22,6 @@ function problemTaskName(node) {
   return task ? task.name : node;
 }
 
-/** Tools by their names, joined by commas, as what the editor says they do: "run shell commands and write files". */
-function problemToolActions(names) {
-  const actions = names.split(",").map((name) => {
-    if (typeof toolLabel !== "function") return name;
-    const label = toolLabel(name);
-    return label.charAt(0).toLowerCase() + label.slice(1);
-  });
-  return actions.length > 1 ? actions.slice(0, -1).join(", ") + " or " + actions[actions.length - 1] : actions[0];
-}
-
 // What each kind of workflow problem says, by its code. Each is given the
 // problem's values and returns one or two short sentences: what is wrong, and
 // what to change in the editor to fix it.
@@ -48,6 +38,10 @@ const PROBLEM_MESSAGES = {
     `${problemTaskName(p.task)} cannot send anything, because its allowed_tools in workflow.yaml leave out Emit. Add Emit to the list.`,
   emit_withheld: (p) =>
     `${problemTaskName(p.task)} cannot send anything, because its disallowed_tools in workflow.yaml include Emit. Remove it.`,
+  bash_unconfirmed: (p) =>
+    `Confirm Bash for ${problemTaskName(p.task)} in the editor before starting the server.`,
+  mcp_unapproved: (p) =>
+    `${problemTaskName(p.task)} needs "${p.tool}". Review and approve it under MCP servers, or remove it from the task.`,
   source_search_not_allowed: (p) =>
     `${problemTaskName(p.task)} cannot search its indexed sources (${p.sources}), because its tool lists in workflow.yaml withhold DocumentSearch. Add DocumentSearch to allowed_tools, or take it out of disallowed_tools.`,
   source_missing: (p) =>
@@ -87,9 +81,6 @@ const PROBLEM_MESSAGES = {
   voice_too_many_workers: (p) =>
     `${problemTaskName(p.task)} takes voice calls, so it can send to one task through one connection. It connects to ` +
     `${p.workers.split(",").map(problemTaskName).join(", ")}. Connect it to one task, which can pass the work on.`,
-  voice_tools_need_auto: (p) =>
-    `${problemTaskName(p.task)} cannot ${problemToolActions(p.tools)} on a voice call because nobody can approve them. ` +
-    "To allow this, change Tool's permission to Auto under Workflow > Settings, or turn these off under Actions allowed.",
   voice_not_local: (p) =>
     `${problemTaskName(p.task)} takes voice calls. Choose Chat or the built-in Chat server, or change the model.`,
   voice_external: () =>
@@ -128,6 +119,9 @@ const ERROR_MESSAGES = {
   "memory.files.profile_changed": () => "The profile changed. Merge the saved changes into your draft before saving again.",
   "root.server.keychain_locked": () => "Unlock the keychain before starting the server.",
   "root.server.workflow_not_running": () => "Start the server to use chats or calls.",
+  "root.server.mcp_review_locked": () => "Stop the server before changing MCP settings, reviewing or approving tools.",
+  "supervisor.workspace.review_required": () => "Stop the server before granting Bash or MCP tools.",
+  "supervisor.workspace.invalid_tool_list": () => "Use lists of tool names for allowed_tools and disallowed_tools in workflow.yaml.",
   "supervisor.workspace.code_read_only": () => "Stop the server before changing task code.",
 };
 

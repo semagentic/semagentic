@@ -33,10 +33,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
-from ..config import PERMISSION_AUTO
 from ..runtime.errors import GraphError
 from ..runtime.live_providers import live_provider_class
-from ..runtime.tools import ToolRegistry
 from .events import EVENT_FINISH_TURN, EVENTS, EventRef
 from .problems import Problem, problem_details
 from .task_code import CODE_TOOL, TaskCode
@@ -358,8 +356,7 @@ class NodeSpec:
         Root gives it a folder to publish in, and publishes what is there when
         the work it was part of finishes. Only a list that names the tool
         counts. What a task publishes is read in every conversation, so an
-        absent ``allowed_tools``, which gives every other tool, does not turn
-        publishing on.
+        absent ``allowed_tools`` does not turn publishing on.
         """
         if self.kind is not NodeKind.AGENT:
             return False
@@ -611,28 +608,6 @@ class NodeSpec:
             ))
         return found
 
-    def tools_a_call_cannot_run(self, permissions: str) -> List[str]:
-        """The tools this task names that cannot run on a voice call under ``permissions``.
-
-        A call has nobody to ask for an approval, so a tool that would ask cannot run.
-        External MCP tools are approved on their server's page. A task with no
-        ``allowed_tools`` is given the tools that can run on a call.
-        """
-        allowed = self.config.get("allowed_tools")
-        if permissions == PERMISSION_AUTO or not isinstance(allowed, list):
-            return []
-        disallowed = self.config.get("disallowed_tools") or []
-        registry = ToolRegistry.default()
-        found = []
-        for name in allowed:
-            tool = registry.get(name)
-            # Neither is in the default registry: each is registered only for a
-            # task that has it. Both ask for approval.
-            refused = tool.requires_approval({}) if tool is not None else name in (CODE_TOOL, PUBLISH_TOOL)
-            if refused and name not in disallowed:
-                found.append(name)
-        return found
-
     def _tool_grant_problems(self) -> List[str]:
         """Whether this task's tool grants leave it able to produce anything.
 
@@ -656,7 +631,7 @@ class NodeSpec:
                 "emit_not_allowed",
                 f"task '{self.name}': 'allowed_tools' does not include '{EMIT_TOOL}', so it "
                 f"cannot produce anything on {ports}. Add '{EMIT_TOOL}', or remove "
-                "'allowed_tools' to give it every tool",
+                "'allowed_tools' to use the default tools",
                 task=self.name, ports=ports,
             )]
         if isinstance(disallowed, list) and EMIT_TOOL in disallowed:
@@ -689,7 +664,7 @@ class NodeSpec:
             "source_search_not_allowed",
             f"task '{self.name}': it has indexed sources ({sources}) but may not call "
             f"'{DOCUMENT_SEARCH_TOOL}', so it cannot search them. Add '{DOCUMENT_SEARCH_TOOL}' to its "
-            "'allowed_tools', or remove 'allowed_tools' to give it every tool",
+            "'allowed_tools', or remove 'allowed_tools' to use the default tools",
             task=self.name, sources=sources,
         )]
 
@@ -1201,14 +1176,6 @@ class GraphSpec:
                     f"connection, and it has {len(edges)}: {', '.join(workers)}. Connect it to "
                     "one task, which can pass the work on to the others",
                     task=name, workers=",".join(workers),
-                ))
-            blocked = self.nodes[name].tools_a_call_cannot_run(self.settings.permissions)
-            if blocked:
-                found.append(Problem(
-                    "voice_tools_need_auto",
-                    f"task '{name}' is on a voice model, and with permissions '{self.settings.permissions}' a call "
-                    f"cannot run {', '.join(blocked)}. Set permissions to auto, or remove them from allowed_tools",
-                    task=name, tools=",".join(blocked), permissions=self.settings.permissions,
                 ))
         return found
 

@@ -55,7 +55,6 @@ function editor() {
     previewSchedule: async () => ({ problem: "", next: [] }),
     whenText: () => "",
     runScheduleNow: (name) => runs.push(name),
-    applyPermissions() {},
     requestTimeZoneOffsets: async (timezones) => {
       offsetRequests.push(timezones.slice());
       const standard = { "America/Los_Angeles": -480, "America/New_York": -300, "Europe/Paris": 60, UTC: 0 };
@@ -110,7 +109,6 @@ const CHAIN_GRAPH = {
   ],
   edges: [{ name: "notes", from: "research", to: "summary" }],
   input: "discord",
-  permissions: "ask",
 };
 
 test("each schedule is saved under its task and read back naming that task", () => {
@@ -134,14 +132,7 @@ test("each schedule is saved under its task and read back naming that task", () 
       timezone: "UTC", message: "", task: "research" }]);
 });
 
-test("a workflow loaded with schedules keeps the permission mode it was saved with", () => {
-  const { run } = editor();
-  run(`graphIntoWorkflow(${JSON.stringify({ ...CHAIN_GRAPH, permissions: "auto" })});`);
-
-  assert.equal(run("workflow.permissions"), "auto");
-});
-
-test("a schedule added on a task's Schedules tab starts that task and leaves the permission mode alone", () => {
+test("a schedule added on a task's Schedules tab starts that task", () => {
   const { run, element } = editor();
   run(`graphIntoWorkflow(${JSON.stringify({
     ...CHAIN_GRAPH,
@@ -150,7 +141,6 @@ test("a schedule added on a task's Schedules tab starts that task and leaves the
        renderSchedulesTab(taskByNode("watch"));`);
   element("addSchedule").onclick();
 
-  assert.equal(run("workflow.permissions"), "ask");
   assert.equal(run("workflow.schedules[1].task"), "watch");
 });
 
@@ -550,19 +540,12 @@ test("a task's Schedules tab shows only the schedules that start it", () => {
   assert.doesNotMatch(html, /value="digest"/);
 });
 
-test("the permission mode can be changed while the workflow has schedules", () => {
+test("workflow settings do not prompt for tool permissions, including on schedules", () => {
   const { run, element } = editor();
-  assert.equal(run("workflow.permissions"), "auto");
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
        renderSettingsPanel(document.getElementById("detailPanel"));`);
-
-  const html = element("detailPanel").innerHTML;
-  assert.doesNotMatch(html, /id="wfPermissions"[^>]* disabled/);
-  const [, permissions] = html.match(/<select[^>]* id="wfPermissions"[^>]*>(.*?)<\/select>/);
-  assert.deepEqual([...permissions.matchAll(/<option value="([^"]+)"/g)].map(([, value]) => value), ["ask", "auto"]);
-  assert.equal(element("wfPermissions").value, "ask");
-  run('graphIntoWorkflow({nodes: [], edges: []}); renderSettingsPanel(document.getElementById("detailPanel"));');
-  assert.equal(element("wfPermissions").value, "auto");
+  assert.doesNotMatch(element("detailPanel").innerHTML, /wfPermissions|Tool's permission|approve automatically/);
+  assert.equal(run('"permissions" in workflow'), false);
 });
 
 function agentTabEditor() {
@@ -651,13 +634,24 @@ test("a task publishes while Publish files is under its Actions allowed, which i
   assert.equal(spec.publishes, undefined);
 });
 
-test("a task loaded without allowed_tools is given every tool but Publish files", () => {
+test("a task loaded without allowed_tools gets the default tools without shell or file mutations", () => {
   const { run } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
 
   assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.tools)`)),
-    JSON.parse(run(`JSON.stringify(Object.keys(TOOLS).filter((name) => name !== "PublishFiles"))`)));
+    ["ReadFiles", "ListFiles", "Glob", "Grep", "TodoWrite", "WebSearch", "WebFetch"]);
   assert.equal(run(`publishes(taskByNode("operator"))`), false);
+});
+
+test("saving an inherited tool list preserves exclusions and keeps Emit", () => {
+  const { run } = editor();
+  run(`graphIntoWorkflow({
+    defaults: {allowed_tools: ["Emit", "ReadFiles", "Bash"]},
+    nodes: [{name: "chat", spec: {config: {disallowed_tools: ["Bash", "CodeTool__blocked"]}}}],
+  });`);
+  const saved = JSON.parse(run("JSON.stringify(workflowIntoGraph().nodes[0].spec.config)"));
+  assert.deepEqual(saved.allowed_tools, ["Emit", "ReadFiles"]);
+  assert.deepEqual(saved.disallowed_tools, ["Bash", "CodeTool__blocked"]);
 });
 
 test("More options groups the advanced settings and exposes the disclosure state", () => {
@@ -854,7 +848,7 @@ test("saved schedules that omit enabled use the server's enabled-by-default beha
   const { run } = editor();
   run(`graphIntoWorkflow({
     nodes: [{name: "research", spec: {schedules: [{name: "daily", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC"}]}, prompt: "r"}],
-    edges: [], input: "local", permissions: "auto",
+    edges: [], input: "local",
   });`);
 
   assert.equal(run("workflow.schedules[0].enabled"), true);
@@ -866,7 +860,7 @@ test("a saved schedule that is explicitly paused remains paused when loaded", ()
   run(`graphIntoWorkflow({
     nodes: [{name: "research", spec: {schedules: [{name: "daily", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", enabled: false}]},
              prompt: "r"}],
-    edges: [], input: "local", permissions: "auto",
+    edges: [], input: "local",
   });`);
 
   assert.equal(run("workflow.schedules[0].enabled"), false);

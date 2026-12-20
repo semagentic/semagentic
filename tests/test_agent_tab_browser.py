@@ -746,6 +746,47 @@ def test_chat_controls_only_appear_in_open_chat_before_any_visitor_has_memory(ed
     assert page.locator("#channelMaxOpen").is_enabled()
 
 
+@pytest.mark.parametrize(("theme", "width"), [("dark", 1280), ("light", 700)])
+def test_shell_warning_follows_the_saved_grant_and_emit_is_automatic(editor, theme, width):
+    page = editor
+    page.set_viewport_size({"width": width, "height": 800})
+    page.evaluate("""theme => {
+      document.documentElement.dataset.theme = theme;
+      workflow.tasks[0].agent.tools = [];
+      renderDetail();
+    }""", theme)
+    grants = "workflowIntoGraph().nodes[0].spec.config.allowed_tools"
+    assert page.evaluate(grants) == ["Emit"]
+    warning = page.locator(".shell-warning")
+    assert warning.count() == 0
+    page.locator("#addToolBtn").click()
+    page.locator("#dropdownPortal").get_by_text("Run shell commands", exact=True).click()
+    dialog = page.locator(".confirm-card")
+    assert "arbitrary shell commands" in dialog.inner_text()
+    assert page.evaluate(grants) == ["Emit"]
+    dialog.get_by_text("Cancel", exact=True).click()
+    assert page.evaluate(grants) == ["Emit"]
+    assert warning.count() == 0
+    page.locator("#addToolBtn").click()
+    page.locator("#dropdownPortal").get_by_text("Run shell commands", exact=True).click()
+    page.locator("#confirmWord").fill("yes")
+    assert dialog.locator('[data-answer="yes"]').is_disabled()
+    page.locator("#confirmWord").fill("Bash")
+    dialog.locator('[data-answer="yes"]').click()
+    assert warning.is_visible()
+    assert "without asking" in warning.inner_text()
+    assert warning.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert page.evaluate(grants) == ["Emit", "Bash"]
+    page.evaluate("graphIntoWorkflow(workflowIntoGraph()); renderDetail()")
+    assert warning.is_visible()
+    page.locator('[data-tool="Bash"]').click()
+    assert warning.count() == 0
+    assert page.evaluate(grants) == ["Emit"]
+    page.evaluate("session.serverActive = true; renderDetail()")
+    page.locator("#addToolBtn").click()
+    assert page.locator("#dropdownPortal").get_by_text("Run shell commands", exact=True).is_disabled()
+
+
 def test_prompt_grows_without_moving_advanced_settings(editor):
     page = editor
     prompt = page.locator("#promptInput")

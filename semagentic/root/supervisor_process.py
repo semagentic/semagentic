@@ -106,12 +106,6 @@ class SupervisorProcess:
         """Pass one frame to the voice call the child is running. Not logged: most are audio."""
         return self._enqueue({"type": "call_frame", "frame": frame, "unlogged": True})
 
-    def answer_approval(self, approval_id: int, approved: bool) -> bool:
-        return self._enqueue({
-            "type": "approval_decision",
-            "params": {"approval_id": approval_id, "approved": approved},
-        })
-
     def close(self, *, forget_history: bool = True, rid: Optional[int] = None) -> None:
         """Ask the child to stop, and wait for it to finish its teardown.
 

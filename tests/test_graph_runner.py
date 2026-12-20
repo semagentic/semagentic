@@ -39,7 +39,6 @@ from semagentic.runtime.errors import EigenError, FatalError, GraphError, Provid
 from semagentic.runtime.server import SessionStatus  # noqa: E402
 from semagentic.supervisor.backends import SandboxBackend  # noqa: E402
 from semagentic.supervisor.channel_store import set_channel_rendering  # noqa: E402
-from semagentic.supervisor.dispatcher import Dispatcher  # noqa: E402
 from semagentic.supervisor.media import MediaStore  # noqa: E402
 from semagentic.supervisor.runner import GraphRunner  # noqa: E402
 from semagentic.root.server import Root  # noqa: E402
@@ -58,7 +57,6 @@ class Recorder:
         self.sessions: list[tuple] = []
         # The rendering mode each node's runtime was started with.
         self.renderings: dict = {}
-        self.permissions: dict = {}
         self.inboxes: dict = {}
         self.running = 0
         self.most_at_once = 0
@@ -98,12 +96,11 @@ class ScriptedBackend(SandboxBackend):
         self.node = None
         self.workspace = None
 
-    def start_session(self, cfg, approver, endpoint, rid: int, network=None) -> None:
+    def start_session(self, cfg, endpoint, rid: int, network=None) -> None:
         self.workspace = Path(cfg.working_dir)
         self.node = self.workspace.name
         self.recorder.sessions.append((self.node, endpoint.session_id, endpoint.token))
         self.recorder.renderings[self.node] = cfg.rendering
-        self.recorder.permissions[self.node] = cfg.permissions
 
     def run_turn(self, rid: int, prompt: str):
         self.recorder.enter(self.node)
@@ -157,7 +154,7 @@ class ScriptedBackend(SandboxBackend):
         return None
 
     def status(self, rid: int) -> SessionStatus:
-        return SessionStatus("fake", "auto", "openai", 0, [])
+        return SessionStatus("fake", "openai", 0, [])
 
     def list_models(self, rid: int) -> list[str]:
         return []
@@ -1030,7 +1027,7 @@ def test_a_session_cancelled_before_its_runner_exists_runs_no_pass():
         backend_factory=lambda: ScriptedBackend(_PIPELINE, recorder),
     )
     session.cancel_workflow()
-    result = session.run_graph(1, {"inputs": {"operator:input": "the brief"}}, lambda n, e: None, None)
+    result = session.run_graph(1, {"inputs": {"operator:input": "the brief"}}, lambda n, e: None)
     session.teardown(1)
 
     assert recorder.started == []
@@ -1103,46 +1100,6 @@ def test_run_graph_streams_every_nodes_events_and_returns_the_outcome():
     result = [f for f in sent if f.get("type") == "result"][-1]["result"]
     assert [o["status"] for o in result["nodes"]] == ["ok", "ok", "ok"]
     assert [o["text"] for o in result["outputs"]] == ["all done"]
-
-
-@pytest.mark.parametrize(("saved", "overrides", "expected"), [
-    ("auto", {}, "auto"), ("ask", {}, "ask"), ("ask", {"permissions": "auto"}, "auto"),
-])
-def test_run_graph_applies_saved_permissions_to_the_runtime(saved, overrides, expected):
-    declare_graph({"researcher": {"can_interact": True}}, permissions=saved)
-    _, recorder = _through_supervisor({
-        "rid": 1, "method": "run_graph",
-        "params": {"inputs": {"researcher:input": "hello"}, "config": overrides},
-    })
-    assert recorder.permissions == {"researcher": expected}
-
-
-@pytest.mark.parametrize("approved", [True, False])
-def test_child_dispatcher_can_take_an_approval_answer_from_root(approved):
-    dispatcher = Dispatcher(SimpleNamespace(gateway=None))
-    requested = threading.Event()
-    frames, answers = [], []
-
-    def publish(frame):
-        frames.append(frame)
-        requested.set()
-
-    dispatcher.workflow_approval_sink = publish
-    turn = threading.Thread(target=lambda: answers.append(
-        dispatcher._approval_callback(7, "CodeTool__multiply", {"a": 2, "b": 3}, "researcher")
-    ), daemon=True)
-    turn.start()
-    try:
-        assert requested.wait(1) and turn.is_alive()
-        frame = frames[0]
-        assert frame["type"] == "workflow_approval" and frame["rid"] == 7
-        decision = {"approval_id": frame["event"]["approval_id"], "approved": approved}
-        dispatcher.submit({"method": "approval_decision", "params": decision})
-        turn.join(timeout=1)
-        assert answers == [approved]
-    finally:
-        dispatcher._stopping = True
-        turn.join(timeout=1)
 
 
 def test_a_failed_node_marks_the_workflow_failed_for_reconnect():

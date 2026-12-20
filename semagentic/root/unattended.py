@@ -119,7 +119,7 @@ def unlock_with_file(path: str, gateway, relay, rid: int) -> bool:
     return True
 
 
-def remember_running(running: bool) -> None:
+def remember_running(running: bool, *, confirmed_bash: tuple[str, ...] = ()) -> None:
     """Record whether the server is running, for the next ``serve --start``.
 
     A record that cannot be written is reported and does not prevent the server from
@@ -127,18 +127,23 @@ def remember_running(running: bool) -> None:
     acts on the record before it.
     """
     try:
-        _write_json(semagentic_home() / RUNNING_FILE, {"running": bool(running)})
+        _write_json(semagentic_home() / RUNNING_FILE, {"running": bool(running), "confirmed_bash": confirmed_bash})
     except OSError as e:
         print(f"could not record whether the server is running: {e}", file=sys.stderr)
 
 
-def was_running() -> bool:
-    """Whether the server was active when the project last shut down."""
+def last_start() -> Optional[dict]:
+    """Local author confirmations for a running server, or None after a stop."""
     try:
         data = json.loads((semagentic_home() / RUNNING_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    return isinstance(data, dict) and data.get("running") is True
+        return None
+    return data if isinstance(data, dict) and data.get("running") is True else None
+
+
+def was_running() -> bool:
+    """Whether the server was active when the project last shut down."""
+    return last_start() is not None
 
 
 class StatusWriter:

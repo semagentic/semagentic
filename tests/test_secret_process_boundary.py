@@ -253,8 +253,6 @@ def test_credentialed_tool_call_reads_no_secret_in_the_runtime_process():
                 gateway_link=gw.link,
                 system="test",
                 model="fake",
-                permissions="auto",
-                approver=lambda _rid, _n, _i: True,
             )
             try:
                 events = list(agent.run(1, "search web"))

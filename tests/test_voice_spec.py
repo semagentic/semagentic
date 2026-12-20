@@ -171,7 +171,7 @@ def test_an_unlogged_frame_makes_no_log_entry():
 
 
 class _Backend(SandboxBackend):
-    def start_session(self, cfg, approver, endpoint, rid, network=None): pass
+    def start_session(self, cfg, endpoint, rid, network=None): pass
     def run_turn(self, rid, prompt): yield {"type": "turn_done", "stop_reason": "end_turn"}
     def stop_session(self, rid): pass
     def clear_history(self, rid): pass
@@ -210,7 +210,7 @@ def _session():
 
 
 def _pass(session, **params):
-    return session.run_graph(1, params, send=lambda node, event: None, approver=None)
+    return session.run_graph(1, params, send=lambda node, event: None)
 
 
 def test_a_workflow_with_no_voice_task_is_run_by_the_plain_runner_and_never_allows_gemini():
@@ -279,7 +279,7 @@ class _CallBackend(_Backend):
 
     def status(self, rid):
         self.asked.append("status")
-        return SessionStatus(model=MODEL, permissions="auto", provider_kind="ollama", history_messages=0, tool_names=[], node="a", kind="agent")
+        return SessionStatus(model=MODEL, provider_kind="ollama", history_messages=0, tool_names=[], node="a", kind="agent")
 
     def clear_history(self, rid):
         self.asked.append("clear_history")
@@ -307,7 +307,7 @@ class _TestCallRig:
         self.gateway = _Gateway()
         self.proxy = _Proxy()
         self.session = Session(backend, gateway=self.gateway, graph_path=str(graph_file()), proxy=self.proxy)
-        self.session.start_node("a", {}, 1, approver=lambda *_: True, test=True)
+        self.session.start_node("a", {}, 1, test=True)
         self.events = []
         self.ended = threading.Event()
         self.failure = None
@@ -332,7 +332,7 @@ def test_a_typed_task_test_allows_its_custom_model_and_workflow_hosts_only_in_it
         "model": "vllm/my-model", "base_url": "https://models.example.com/v1",
     }}}, egress_allowlist=["*.example.org"])
     session, proxy = _session()
-    session.start_node("a", {}, 1, approver=None, test=True)
+    session.start_node("a", {}, 1, test=True)
     assert "models.example.com" in proxy.session_allowlist
     assert "*.example.org" in proxy.session_allowlist
     assert not proxy.allowed
@@ -344,7 +344,7 @@ def test_a_test_session_on_a_voice_model_is_granted_voice():
     gateway = _Gateway()
     gateway.grant_voice = lambda session_id, provider, rid: grants.append(provider)
     session = Session(_CallBackend(), gateway=gateway, graph_path=str(graph_file()), proxy=_Proxy())
-    session.start_node("a", {}, 1, approver=lambda *_: True, test=True)
+    session.start_node("a", {}, 1, test=True)
     assert grants == ["gemini"]
 
 
@@ -369,48 +369,19 @@ def test_a_voice_task_takes_no_typed_turn_in_a_test():
     assert raised.value.code == "supervisor.session.voice_task_call_only"
 
 
-def _voice_task_with_tools(permissions, **config):
-    task = {"can_interact": True, "config": {"model": MODEL, **config}}
-    return GraphSpec(
-        nodes={"front": NodeSpec.from_dict("front", task)}, edges=(),
-        settings=WorkflowSettings(input="local", permissions=permissions),
-    ).derive_ports()
-
-
-@pytest.mark.parametrize("permissions, expected", [
-    ("ask", "Bash,WriteFiles,Edit"),
-    ("auto", None),
-])
-def test_a_tool_a_call_cannot_run_is_a_problem_that_names_it(permissions, expected):
+@pytest.mark.parametrize("model", [MODEL, "gpt-5.6-luna"])
+def test_voice_and_typed_tasks_accept_the_same_explicit_tools(model):
     tools = ["Emit", "WebSearch", "ReadFiles", "Bash", "WriteFiles", "Edit", "mcp__s__t"]
-    found = [p for p in _voice_task_with_tools(permissions, allowed_tools=tools).problems() if p.code == "voice_tools_need_auto"]
-    if expected is None:
-        assert found == []
-    else:
-        assert [p.params for p in found] == [{"task": "front", "tools": expected, "permissions": permissions}]
-
-
-def test_only_a_tool_the_author_named_is_a_problem():
-    def codes(**config):
-        return _codes(_voice_task_with_tools("ask", **config).problems())
-
-    assert "voice_tools_need_auto" not in codes()
-    assert "voice_tools_need_auto" not in codes(allowed_tools=["Emit", "WebSearch"])
-    assert "voice_tools_need_auto" not in codes(allowed_tools=["Emit", "Bash"], disallowed_tools=["Bash"])
-
-
-def test_a_typed_task_may_be_granted_tools_that_ask():
-    graph = GraphSpec(
-        nodes={"front": NodeSpec.from_dict("front", {"can_interact": True, "config": {"model": "gpt-5.6-luna", "allowed_tools": ["Emit", "Bash"]}})},
-        edges=(), settings=WorkflowSettings(input="local"),
-    ).derive_ports()
-    assert "voice_tools_need_auto" not in _codes(graph.problems())
+    task = NodeSpec(name="front", can_interact=True, prompt="Help the caller.",
+                    config={"model": model, "allowed_tools": tools})
+    graph = GraphSpec(nodes={"front": task}, settings=WorkflowSettings(input="local")).derive_ports()
+    assert graph.problems() == []
 
 
 def test_a_test_call_needs_a_test_of_a_voice_task():
     declare_graph({"a": {"can_interact": True}})
     session = Session(_CallBackend(), gateway=_Gateway(), graph_path=str(graph_file()), proxy=_Proxy())
-    session.start_node("a", {}, 1, approver=lambda *_: True, test=True)
+    session.start_node("a", {}, 1, test=True)
     with pytest.raises(GraphError) as raised:
         session.start_test_call(2, lambda _event: None, lambda _frame: None, lambda _failure: None)
     assert raised.value.code == "supervisor.session.not_voice_test"

@@ -238,7 +238,7 @@ const SOURCE_PROBLEM_CODES = ["source_missing", "source_index_not_built"];
 // knows the tool by and the one saved in `allowed_tools`; `label` is what the
 // editor shows instead.
 const TOOLS = {
-  Bash:         { label: "Run shell commands",      icon: "terminal-2",   bg: "#3c3489", fg: "#eeedfe", about: "Run a shell command in the task's workspace." },
+  Bash:         { label: "Run shell commands",      icon: "terminal-2",   bg: "#3c3489", fg: "#eeedfe", about: "Allow arbitrary commands in the sandbox without further approval." },
   ReadFiles:    { label: "Read files",              icon: "file-search",  bg: "#633806", fg: "#faeeda", about: "Read a file in the workspace." },
   WriteFiles:   { label: "Write files",             icon: "file-pencil",  bg: "#6b1c0f", fg: "#fbe7e4", about: "Create a file, or replace one entirely." },
   Edit:         { label: "Change files",            icon: "file-pencil",  bg: "#754229", fg: "#f2dcd2", about: "Replace an exact piece of text in a file." },
@@ -318,16 +318,10 @@ const STATUS = {
 
 /* -- the workflow -------------------------------------------------------- */
 
-const DEFAULT_WORKFLOW_PERMISSIONS = "auto";
-
 const workflow = {
   // Blank until someone names it. Saved blank rather than as the placeholder,
   // so "Untitled workflow" is only ever what the page shows.
   name: "",
-  // Applied to every task's session in a conversation. A permission mode is a
-  // property of the run rather than of one node's prompt, which is why it is
-  // here and not on the Agent tab. Tasks a schedule starts always run in auto.
-  permissions: DEFAULT_WORKFLOW_PERMISSIONS,
   // The workflow's channel: LOCAL_INPUT, or a key of CHANNELS such as
   // "discord".
   input: LOCAL_INPUT,
@@ -974,17 +968,15 @@ function nodeSpec(task) {
   else if (task.agent.thinkingBudget > 0) config.thinking_budget = task.agent.thinkingBudget;
   // A level is how deeply to think, so it is saved only while thinking is on.
   if (task.agent.thinking && task.agent.thinkingLevel) config.thinking_level = task.agent.thinkingLevel;
-  // `Emit` is written in rather than left to the runtime to add, so the saved
-  // list is the whole truth about what this task may call. It is not in the
-  // picker, so an empty picker means this task can answer and do nothing else —
-  // which is a thing an author means, and is why the list is always sent: left
-  // out, it would save as unset, which is every tool there is.
-  // `DocumentSearch` is written in the same way, for a task with an index.
+  // Always write the list. An empty picker still lets the task answer with Emit.
   config.allowed_tools = [
     EMIT_TOOL, ...(task.agent.sources.some((source) => source.indexed) ? [DOCUMENT_SEARCH_TOOL] : []),
     ...(task.agent.code?.entrypoint ? [CODE_TOOL] : []),
     ...task.agent.tools,
   ];
+  // Keep file-authored exclusions, including individual registered functions.
+  const excluded = (task.agent.disallowedTools || []).filter(name => !task.agent.tools.includes(name));
+  if (excluded.length) config.disallowed_tools = excluded;
 
   return {
     kind: "agent",
@@ -1163,7 +1155,6 @@ function workflowIntoGraph() {
     suspended_timeout_minutes: workflow.suspendedTimeoutMinutes,
     max_saved_conversations: workflow.maxSavedConversations,
     egress_allowlist: workflow.egressAllowlist.filter((host) => host.trim()),
-    permissions: workflow.permissions,
   };
 }
 
@@ -1171,6 +1162,10 @@ function workflowIntoGraph() {
 function taskFromNode(node, defaults = {}) {
   const spec = node.spec || {};
   const config = spec.config || {};
+  // Match Session._cfg_for when a task inherits or omits its tool list.
+  const allowed = config.allowed_tools ?? defaults.allowed_tools ??
+    ["ReadFiles", "ListFiles", "Glob", "Grep", "TodoWrite", "WebSearch", "WebFetch"];
+  const excluded = config.disallowed_tools ?? defaults.disallowed_tools ?? [];
   return {
     node: node.name,
     name: spec.description || node.name,
@@ -1195,20 +1190,11 @@ function taskFromNode(node, defaults = {}) {
       thinkingLevel: config.thinking_level || undefined,
       context: contextMode(config.context_management),
       prompt: node.prompt || "",
-      // `Emit` drops out here because it is not in TOOLS: the picker shows what
-      // an author chooses, and answering is not a choice. An absent
-      // `allowed_tools` is every tool there is, and an empty one is none, so the
-      // two must not both load as an empty picker — saving would then quietly
-      // strip every tool from a workflow authored before this field was written.
-      // An absent one is filled in with what the task actually has today, which
-      // puts the real grant in front of the author to prune. That is every tool
-      // but Publish files, which only a list that names it grants.
       // An MCP tool's name is kept whether or not its server is approved
       // here: the grant is the author's, and dropping the name on load would
       // delete it from the file on the next save.
-      tools: config.allowed_tools
-        ? config.allowed_tools.filter((name) => name in TOOLS || isMcpTool(name))
-        : Object.keys(TOOLS).filter((name) => name !== PUBLISH_TOOL),
+      tools: allowed.filter(name => (name in TOOLS || isMcpTool(name)) && !excluded.includes(name)),
+      disallowedTools: excluded,
       // Whether a counterpart may be bound to this task.
       canInteract: spec.can_interact === true,
       // The task's `voice` block, kept whole: how it talks when on a voice model.
@@ -1246,7 +1232,6 @@ function graphIntoWorkflow(graph) {
   workflow.suspendedTimeoutMinutes = graph.suspended_timeout_minutes || workflow.suspendedTimeoutMinutes;
   workflow.maxSavedConversations = graph.max_saved_conversations || workflow.maxSavedConversations;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
-  workflow.permissions = graph.permissions || DEFAULT_WORKFLOW_PERMISSIONS;
   workflow.schedules = (graph.nodes || []).flatMap((node) =>
     ((node.spec || {}).schedules || []).map((schedule) => ({
       enabled: true, every: 1, on: null, at: "", starting: "", ...schedule, task: node.name,
@@ -1395,6 +1380,7 @@ function openDropdown(anchor, choices, chosen, remove, wide, alignEnd = false) {
     draw();
     if (choice.checked) ticks.push(draw);
     if (choice.title) item.title = choice.title;
+    if (choice.disabled) item.disabled = true;
     item.onclick = (e) => {
       e.stopPropagation();
       if (!choice.checked) closeDropdown();
@@ -2210,7 +2196,10 @@ function renderAgentTab(task) {
       '<div class="tool-list" id="mcpToolList">' + mcpTags +
       (servers.length ? "" : '<span class="empty">none</span>') +
       (mcpOffered.length || mcpUnapproved.length
-        ? '<button class="add-dep-btn" id="addMcpToolBtn" title="Add tools from an MCP server">+</button>'
+        ? '<button class="add-dep-btn" id="addMcpToolBtn" ' +
+          (session.serverActive || session.serverTransition
+            ? 'disabled title="Stop the server before granting MCP tools"'
+            : 'title="Add tools from an MCP server"') + '>+</button>'
         : "") +
       "</div></div>"
     : "";
@@ -2318,7 +2307,13 @@ function renderAgentTab(task) {
     (builtIn.length < Object.keys(TOOLS).length
       ? '<button class="add-dep-btn" id="addToolBtn" title="Add an action this task may take">+</button>'
       : "") +
-    "</div></div>" +
+    "</div>" +
+    (builtIn.includes("Bash")
+      ? '<p class="shell-warning" role="alert">' + icon("alert-triangle") +
+        " This task can run arbitrary shell commands without asking. Commands can change workspace files, " +
+        "read mounted data and contact allowed hosts.</p>"
+      : "") +
+    "</div>" +
     mcpField +
 
     filesField(task) +
@@ -2493,6 +2488,7 @@ function renderAgentTab(task) {
     const tag = e.target.closest("[data-tool], [data-mcp-server]");
     if (!tag) return;
     const server = tag.dataset.mcpServer;
+    if (tag.dataset.tool === "Bash") confirmedBash.delete(task);
     task.agent.tools = task.agent.tools.filter((t) =>
       server ? !(isMcpTool(t) && mcpToolServer(t) === server) : t !== tag.dataset.tool);
     renderAgentTab(task);
@@ -2513,8 +2509,15 @@ function renderAgentTab(task) {
       e.stopPropagation();
       const choices = Object.keys(TOOLS)
         .filter((name) => !task.agent.tools.includes(name))
-        .map((name) => ({ value: name, label: toolLabel(name), markup: icon(TOOLS[name].icon), title: toolDescription(name) }));
-      openDropdown(this, choices, (name) => {
+        .map((name) => {
+          const disabled = name === "Bash" && (session.serverActive || session.serverTransition);
+          return { value: name, label: toolLabel(name), markup: icon(TOOLS[name].icon), disabled,
+            title: disabled ? "Stop the server before granting Bash" : toolDescription(name) };
+        });
+      openDropdown(this, choices, async (name) => {
+        if (name === "Bash") {
+          if (!await confirmBash([task]) || session.serverActive || session.serverTransition) return;
+        }
         task.agent.tools.push(name);
         // A task publishes a file it made, so adding Publish files also grants
         // the file tools that takes. Removing it later leaves them, since the
@@ -3229,19 +3232,8 @@ function renderSettingsPanel(panel) {
     SUSPENDED_TIMEOUT_MINUTES_RANGE[0] + '" max="' + SUSPENDED_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
     esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
     "</span></div>" +
-    '<div class="settings-row"><label class="settings-key" for="wfPermissions">' + icon("hand-stop") + " Tool's permission</label>" +
-    '<span class="settings-val"><select class="settings-input" id="wfPermissions">' +
-    '<option value="ask">Ask — approval required</option>' +
-    '<option value="auto">Auto — automatically approve</option>' +
-    "</select></span></div>" +
-    (workflow.schedules.length
-      ? '<div class="panel-note">' + icon("clock") +
-        " Tasks that a schedule starts always approve automatically: nobody is there to " +
-        "approve a tool call.</div>"
-      : "") +
     "</div></div>";
 
-  document.getElementById("wfPermissions").value = workflow.permissions;
   document.getElementById("wfName").oninput = (e) => {
     workflow.name = e.target.value;
   };
@@ -3294,10 +3286,6 @@ function renderSettingsPanel(panel) {
       workflow.maxSavedConversations = asked;
     }
     maxSaved.value = workflow.maxSavedConversations;
-  };
-  document.getElementById("wfPermissions").onchange = (e) => {
-    workflow.permissions = e.target.value;
-    applyPermissions();      // in app.js: a live session takes it now
   };
   loadMissingChannelSettings();
 }
@@ -5487,8 +5475,11 @@ function renderMcpPanel(panel) {
     'placeholder="acme" style="max-width:240px">' +
     '<span class="panel-note" style="margin:0 0 0 8px">Letters, digits and -. Saved in lowercase.</span></span></div>' +
     '<div class="settings-row"><span class="settings-key"></span><span class="settings-val">' +
-    '<button class="btn success" id="mcpAdd" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
+    '<button class="btn success" id="mcpAdd" type="button"' +
+    (mcp.busy || session.serverActive || session.serverTransition ? " disabled" : "") + ">" +
     icon("plus") + " Add MCP server</button>" +
+    (session.serverActive || session.serverTransition
+      ? '<span class="panel-note">Stop the server before adding an MCP server.</span>' : "") +
     "</span></div>" +
     (mcp.problem ? '<p class="secrets-error">' + esc(friendlyError(mcp.problem)) + "</p>" : "") +
     "</div></div>";
@@ -5597,7 +5588,8 @@ function renderMcpReview(server) {
     '<div class="panel-card">' + (tools || '<div class="empty">This server offers no tools.</div>') + skipped + "</div>" +
     (review.approved
       ? '<p class="panel-note" style="margin-top:8px">These are the tools you approved.</p>'
-      : '<button class="btn success" id="mcpApprove" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
+      : '<button class="btn success" id="mcpApprove" type="button"' +
+        (mcp.busy || session.serverActive || session.serverTransition ? " disabled" : "") + ">" +
         "Approve these " + review.tools.length + " tool" + (review.tools.length === 1 ? "" : "s") + "</button>");
 }
 
@@ -5615,6 +5607,7 @@ function renderMcpServerPanel(panel, name) {
   }
   const local = server.host === "localhost" || server.host === "127.0.0.1" || server.host === "::1";
   const shown = mcp.drafts[server.name] || server;
+  const reviewLocked = session.serverActive || session.serverTransition;
   const secretState = !server.secret ? ""
     : server.secret_present ? "Stored in the keychain." : "Not stored yet. Add it under Custom in Manage secrets.";
   panel.innerHTML = panelHeader(MCP_ICON, server.name) +
@@ -5655,12 +5648,13 @@ function renderMcpServerPanel(panel, name) {
     '<span class="panel-note" style="display:block;margin:5px 0 0">For a server that takes its API key in the URL, ' +
     "the key is added as a URL query parameter.</span></span></div>" +
     '<div class="settings-row"><span class="settings-key"></span><span class="settings-val">' +
-    '<button class="btn" id="mcpSave" type="button"' + (mcp.busy ? " disabled" : "") + ">Save</button> " +
-    '<button class="btn success" id="mcpReview" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
+    '<button class="btn" id="mcpSave" type="button"' + (mcp.busy || reviewLocked ? " disabled" : "") + ">Save</button> " +
+    '<button class="btn success" id="mcpReview" type="button"' + (mcp.busy || reviewLocked ? " disabled" : "") + ">" +
     (mcp.busy === "reviewing" ? "Reviewing…" : "Review tools") + "</button> " +
     '<button class="btn danger" id="mcpRemove" type="button"' + (mcp.busy ? " disabled" : "") + ">Remove server</button>" +
-    '<span class="panel-note" style="display:block;margin:5px 0 0">Changing the URL or the secret withdraws the ' +
-    "approval, and the server has to be reviewed again.</span>" +
+    '<span class="panel-note" style="display:block;margin:5px 0 0">' +
+    (reviewLocked ? "Stop the server before changing settings, reviewing or approving tools."
+      : "Changing the URL or the secret withdraws the approval, and the server has to be reviewed again.") + "</span>" +
     "</span></div>" +
     (mcp.problem ? '<p class="secrets-error">' + esc(friendlyError(mcp.problem)) + "</p>" : "") +
     "</div>" +

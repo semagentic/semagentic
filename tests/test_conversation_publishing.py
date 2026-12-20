@@ -193,7 +193,7 @@ def test_an_event_s_message_is_not_answered_with_notices_meant_for_a_person():
 
 def test_a_scheduled_run_that_published_raises_finish_turn():
     registry = _Registry()
-    assert registry.root.run_scheduled(scheduled_message("digest", "Scheduled run"), "scout", {}, 3600.0)
+    assert registry.root.run_scheduled(scheduled_message("digest", "Scheduled run"), "scout", 3600.0)
     child = FakeProcess.instances[-1]
     (_staging(child, "scout") / "prices.md").write_text("up", encoding="utf-8")
 
@@ -205,7 +205,7 @@ def test_a_scheduled_run_that_published_raises_finish_turn():
 
 def test_a_scheduled_run_that_changed_nothing_still_raises_finish_turn():
     registry = _Registry()
-    assert registry.root.run_scheduled(scheduled_message("digest", "Scheduled run"), "scout", {}, 3600.0)
+    assert registry.root.run_scheduled(scheduled_message("digest", "Scheduled run"), "scout", 3600.0)
     child = FakeProcess.instances[-1]
 
     child.emit({"type": "pass_complete", "result": {"nodes": [{"node": "scout", "status": "ok", "detail": ""}]}})
@@ -216,7 +216,7 @@ def test_a_scheduled_run_that_changed_nothing_still_raises_finish_turn():
 
 def test_a_scheduled_run_that_failed_raises_nothing():
     registry = _Registry()
-    assert registry.root.run_scheduled(scheduled_message("digest", "Scheduled run"), "scout", {}, 3600.0)
+    assert registry.root.run_scheduled(scheduled_message("digest", "Scheduled run"), "scout", 3600.0)
     child = FakeProcess.instances[-1]
     (_staging(child, "scout") / "prices.md").write_text("up", encoding="utf-8")
 

@@ -171,11 +171,6 @@ def _describe(registry: ToolRegistry) -> list[dict]:
     registry itself: it needs the tools' names, descriptions and schemas to
     show the model, and nothing more. Descriptions cross the boundary; the
     implementations that read the keychain do not.
-
-    ``requires_approval`` is probed with an empty input because the runtime
-    holds no tool object to re-evaluate it against. For credentialed tools it
-    is a constant today; one that genuinely varies by input belongs behind the
-    gateway's own approval round-trip.
     """
     rows = []
     for name in registry.names():
@@ -187,7 +182,6 @@ def _describe(registry: ToolRegistry) -> list[dict]:
                 "name": tool.name,
                 "description": tool.description,
                 "input_schema": tool.input_schema(),
-                "requires_approval": bool(tool.requires_approval({})),
                 "parallelizable": bool(tool.parallelizable()),
             }
         )

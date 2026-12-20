@@ -829,11 +829,10 @@ already exists:
   gateway exactly as it always has; the relay is not on that path at all.
 - **No second prompt path into a node.** A channel message becomes an envelope
   on an open input port, which is the only way anything reaches a node.
-- **No second approval mechanism** — which is why approvals with nobody
-  attached is an open decision rather than something the relay quietly answers.
+- **Tool grants stay with the task.** The relay has no role in authorizing tools.
 
 The constraint that keeps it this way: **if the relay ever needs to know about
-a workflow, a graph, a session, a node or an approval, the boundary has
+a workflow, a graph, a session or a node, the boundary has
 slipped.** It admits, announces, and carries. It decides nothing.
 
 ### One round trip, as a timeline
@@ -942,13 +941,7 @@ graph package is asked to.
    `ChannelDriver` before the text becomes a seed is the smallest answer — it
    is an instruction to the install, not something the agent should see — but
    an idle timeout is defensible too.
-2. **Approvals with nobody watching.** A node asking for approval reaches the
-   attached browser and waits. With no browser open there is nobody to ask, and
-   a channel-driven pass would block on something that will never arrive. The
-   options are to refuse such a pass, to auto-deny and say so in the chat, or
-   to deliver the approval into the chat itself. Auto-deny with a clear message
-   is the smallest honest answer; chat-delivered approvals are a later step.
-3. **Several conversations on one channel.** A workflow receives from one
+2. **Several conversations on one channel.** A workflow receives from one
   channel, which is settled. What is not is what happens when two chats on that
   channel speak — today they would share the one workflow the
    supervisor holds, its conversation history and its node workspaces, which is right for one
@@ -957,7 +950,7 @@ graph package is asked to.
    `Dispatcher` hold several, which is a larger change worth doing on its own.
   The shape to keep meanwhile is that `ChannelDriver` keys everything on the
    conversation even while there is only one.
-4. **Where `channel_state` surfaces.** The log is enough to start. Showing it
+3. **Where `channel_state` surfaces.** The log is enough to start. Showing it
    in the editor means adding it to the `attach` payload, which is already
    where a client learns install-wide facts.
 

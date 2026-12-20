@@ -29,7 +29,6 @@ Three rules hold this together:
 
 from __future__ import annotations
 
-import os
 import queue
 import threading
 import uuid
@@ -52,11 +51,6 @@ from .settings import (
 from .transport import Transport
 from .workspace import check_graph, open_graph, rename_node, save_graph
 
-# How long a thread waiting on an approval sleeps before looking up. The wait
-# is bounded rather than indefinite because the thing it is waiting for may
-# never arrive: the client that was asked can close its tab, and a detached
-# connection has to notice that rather than hold the turn open forever.
-APPROVAL_POLL = 0.25
 
 def _client_system_settings() -> dict:
     """The install's settings, as a client needs to see them.
@@ -136,10 +130,6 @@ class Dispatcher:
         # several node threads at once, and two frames interleaved on one
         # connection is a frame neither end can parse.
         self._send_lock = threading.Lock()
-        # And one question at a time on the way back. An approval is the one
-        # exchange where this end reads the client mid-turn, so two nodes asking
-        # together would have each thread reading for the other's answer.
-        self._approval_lock = threading.Lock()
         # Whether something has asked this supervisor to stop, and whether it
         # is idle between requests when the asking happens. See
         # :meth:`request_stop`.
@@ -174,15 +164,6 @@ class Dispatcher:
         # The rid of the request the worker is handling, for work done on its
         # behalf by code that is not handed the request itself.
         self._last_rid: Optional[int] = None
-        # The answer to the one approval that may be outstanding. Delivered by
-        # whichever attachment is reading, and waited for on the worker thread.
-        self._approval_reply: Optional[dict] = None
-        self._approval_ready = threading.Event()
-        # Which approval is outstanding, so a decision for an older one — from
-        # a client that has since been displaced — is not taken for this one.
-        self._pending_approval: Optional[int] = None
-        self.workflow_approval_sink: Optional[Callable[[dict], None]] = None
-        self.on_detach: Optional[Callable[[], None]] = None
         # Workflow run state, kept server-side so a reconnecting client sees the
         # current state. When a workflow run is active, these hold the run's data.
         self._workflow_run_id: Optional[str] = None
@@ -244,11 +225,6 @@ class Dispatcher:
           is read at the top of the loop, so the next thing after that result
           is the stop rather than another request.
 
-        The read is deliberately not ended in that second case. A turn may
-        still need it: an approval round-trip asks the client for an answer
-        that arrives on this same connection, and a read cut short there is not
-        a stop but a silent refusal of whatever the model asked to do.
-
         Safe to call from a signal handler, which is where it is called from:
         it sets a flag and makes at most one syscall, and touches no buffered
         object the interrupted thread might hold.
@@ -286,11 +262,8 @@ class Dispatcher:
                 pass
 
     def submit(self, request: dict) -> None:
-        """Accept a request from root, including decisions for a blocked turn."""
-        if request.get("method") == "approval_decision":
-            self._deliver_approval(request)
-        else:
-            self._requests.put(request)
+        """Queue a request from root."""
+        self._requests.put(request)
 
     def add_workflow_sink(self, sink: Callable[[dict], None]) -> None:
         """Subscribe a process-local consumer to workflow events."""
@@ -463,67 +436,6 @@ class Dispatcher:
             return payload
         return {**payload, "now": now_stamp()}
 
-    def _approval_callback(
-        self, rid: int, tool_name: str, input_dict: dict, node: Optional[str] = None
-    ) -> bool:
-        with self._approval_lock:
-            return self._ask_approval(rid, tool_name, input_dict, node)
-
-    def _ask_approval(
-        self, rid: int, tool_name: str, input_dict: dict, node: Optional[str]
-    ) -> bool:
-        sink = self.workflow_approval_sink if node else None
-        if sink is not None and self._stopping:
-            return False
-        approval_id = int.from_bytes(os.urandom(4), "big")
-        event = {
-            "type": "approval_request",
-            "approval_id": approval_id,
-            "tool_name": tool_name,
-            "input": input_dict,
-        }
-        if node:
-            event["node"] = node
-
-        # Armed before the question goes out, so a decision that arrives while
-        # this thread is still setting up is waited for rather than missed.
-        self._pending_approval = approval_id
-        self._approval_reply = None
-        self._approval_ready.clear()
-        try:
-            if sink is not None:
-                sink({"type": "workflow_approval", "rid": rid, "event": event})
-            else:
-                self._send({"rid": rid, "type": "event", "event": event})
-            while True:
-                if (self._stopping if sink is not None else not self.attached):
-                    return False
-                if not self._approval_ready.wait(APPROVAL_POLL):
-                    # Check for a detached client or a child being stopped.
-                    continue
-                reply = self._approval_reply or {}
-                self._approval_reply = None
-                self._approval_ready.clear()
-                params = reply.get("params") or {}
-                if int(params.get("approval_id", -1)) != approval_id:
-                    self._send(
-                        {
-                            "rid": reply.get("rid"),
-                            "type": "result",
-                            "ok": False,
-                            "error": "approval_id mismatch",
-                            "code": "dispatcher.approval_id_mismatch",
-                        }
-                    )
-                    continue
-                approved = bool(params.get("approved", False))
-                self._send(
-                    {"rid": reply.get("rid"), "type": "result", "ok": True, "result": {"accepted": approved}}
-                )
-                return approved
-        finally:
-            self._pending_approval = None
-
     def _notify_stopping(self, rid) -> None:
         """Tell the client this end is going, while the connection still works.
 
@@ -663,9 +575,6 @@ class Dispatcher:
         with self._send_lock:
             if self._attachment is transport:
                 self._attachment = None
-            detached = self._attachment is None
-        if detached and self.on_detach is not None:
-            self.on_detach()
 
     def _read_from(self, transport: Transport) -> None:
         """Take what one connection says, for as long as it says anything.
@@ -696,9 +605,6 @@ class Dispatcher:
                 # the thing it observes.
                 write_entry((msg.get("params") or {}).get("entry") or {})
                 continue
-            if method == "approval_decision":
-                self._deliver_approval(msg)
-                continue
             if method == "call_audio":
                 # Not behind whatever request the worker is on. Speech that waits
                 # is speech that arrives late.
@@ -711,16 +617,6 @@ class Dispatcher:
                     self.call_audio(params)
                 continue
             self._requests.put(msg)
-
-    def _deliver_approval(self, msg: dict) -> None:
-        """Hand one decision to the turn waiting for it."""
-        if self._pending_approval is None:
-            self._send(
-                {"rid": msg.get("rid"), "type": "result", "ok": False, "error": "no pending approval", "code": "dispatcher.no_pending_approval"}
-            )
-            return
-        self._approval_reply = msg
-        self._approval_ready.set()
 
     def _work(self) -> None:
         """Run a client's requests, one at a time, for as long as this lives.
@@ -1007,11 +903,6 @@ class Dispatcher:
                     send=lambda node, event: self._send_workflow_event(
                         rid, node, event
                     ),
-                    approver=lambda node: (
-                        lambda _rid, name, input_dict: self._approval_callback(
-                            _rid, name, input_dict, node
-                        )
-                    ),
                 )
                 # The runner's id names this graph pass. The workflow id names
                 # the chat containing every pass until the user ends it.
@@ -1054,7 +945,6 @@ class Dispatcher:
                     node,
                     params.get("config") or {},
                     rid,
-                    approver=self._approval_callback,
                     test=test,
                 )
                 self._send({"rid": rid, "type": "result", "ok": True, "result": target.status(rid)})
@@ -1158,8 +1048,6 @@ class Dispatcher:
                 self._send({"rid": rid, "type": "result", "ok": True, "result": target.status(rid)})
             elif method == "models":
                 self._send({"rid": rid, "type": "result", "ok": True, "result": self.session.list_models(rid)})
-            elif method == "approval_decision":
-                self._send({"rid": rid, "type": "result", "ok": False, "error": "no pending approval", "code": "dispatcher.no_pending_approval"})
             elif method == "shutdown":
                 # The session itself, ended deliberately. This is the one way
                 # it ends now that a client leaving is only a detach — a tab

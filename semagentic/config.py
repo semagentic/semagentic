@@ -37,7 +37,6 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .runtime.errors import GraphError
 
 # What is done with a conversation that outgrows the model's context window.
 # ``compaction`` summarises the oldest turns and keeps the recent ones, and is
@@ -57,15 +56,6 @@ def context_mode(value) -> str:
     return _CONTEXT_ALIASES.get(text, text) or CONTEXT_COMPACTION
 
 
-PERMISSION_ASK = "ask"
-PERMISSION_AUTO = "auto"
-PERMISSION_MODES = (PERMISSION_ASK, PERMISSION_AUTO)
-
-
-def validate_permissions(value) -> None:
-    if value not in PERMISSION_MODES:
-        raise GraphError("tool permissions must be ask or auto", code="config.invalid_permissions")
-
 # The fields nobody outside the supervisor may set. Everything else in
 # ``AgentConfig`` is what a user chooses, so the exception is the thing worth
 # naming — and naming it once, next to the field, is what keeps a settings file
@@ -84,7 +74,6 @@ class AgentConfig:
     # The cap on one response. Every provider is told it, so a model that would
     # ramble is stopped at a length the user chose rather than at the provider's.
     max_tokens: int = 32768
-    permissions: str = PERMISSION_ASK
     # Whether the model may reason before it answers, and how much, in one
     # field because they are one question. Three states, and there is no fourth:
     # unset leaves it to the model's own default, ``0`` asks for none, and a
@@ -141,9 +130,6 @@ class AgentConfig:
 
     # -- loading --------------------------------------------------------
 
-    def __post_init__(self) -> None:
-        validate_permissions(self.permissions)
-
     @classmethod
     def settable_fields(cls) -> frozenset:
         """The fields a settings file or a client payload may set.
@@ -175,7 +161,6 @@ class AgentConfig:
         for key, value in (data or {}).items():
             if hasattr(cfg, key):
                 setattr(cfg, key, value)
-        validate_permissions(cfg.permissions)
         return cfg
 
     def apply_overrides(self, overrides: dict) -> None:
@@ -184,8 +169,6 @@ class AgentConfig:
         Only settable fields, so this is safe to hand a payload that arrived
         from another process.
         """
-        if overrides and "permissions" in overrides:
-            validate_permissions(overrides["permissions"])
         settable = self.settable_fields()
         for k, v in (overrides or {}).items():
             if k in settable:

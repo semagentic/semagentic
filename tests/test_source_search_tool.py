@@ -129,7 +129,6 @@ def test_a_session_with_an_index_is_offered_the_tool_for_its_own_folders(indexes
     tool = tools["DocumentSearch"]
 
     assert tool["input_schema"]["properties"]["folder"]["enum"] == ["docs", "faq"]
-    assert tool["requires_approval"] is False
 
 
 def test_a_session_with_no_index_is_not_offered_the_tool_and_cannot_call_it():

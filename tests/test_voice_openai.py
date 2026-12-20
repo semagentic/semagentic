@@ -186,7 +186,7 @@ def test_signed_in_caller_gets_memory_on_redial_and_in_a_new_chat(tmp_path):
         binding = memory_binding(user_for_message(message), graph, MemoryConfig(enabled=True), chat)
         prepare_workspace(folder, node)
         gateway.process.register_session(gateway.session_id, gateway.token, rid, memory=binding.grant, allowed_tools=[])
-        runtime.start_session(AgentConfig(model=MODEL, working_dir=str(folder), allowed_tools=[]), None, gateway.link, rid)
+        runtime.start_session(AgentConfig(model=MODEL, working_dir=str(folder), allowed_tools=[]), gateway.link, rid)
 
     try:
         start_chat(1)
@@ -229,7 +229,7 @@ def test_signed_in_caller_gets_memory_on_redial_and_in_a_new_chat(tmp_path):
 
 
 class Call:
-    def __init__(self, tmp_path, approval=()):
+    def __init__(self, tmp_path):
         self.ran = []
 
         def run(rid, use):
@@ -237,7 +237,7 @@ class Call:
             return ToolResultContent.text("rain at noon"), False
 
         tools = [_tool("Emit"), _tool("WebSearch"), _tool("Bash")]
-        self.rig = Rig(tmp_path, FakeAgent(tools, dispatch=run, asks=approval), voice={"model": MODEL})
+        self.rig = Rig(tmp_path, FakeAgent(tools, dispatch=run), voice={"model": MODEL})
         self.rig.start()
         self.model = self.rig.first()
         self.session = self.model.next("session")
@@ -255,10 +255,10 @@ class Call:
                 return message
 
 
-def test_the_model_is_offered_the_tasks_tools_except_any_that_would_ask_a_person(tmp_path):
-    call = Call(tmp_path, approval={"Bash"})
+def test_the_model_is_offered_all_granted_tools(tmp_path):
+    call = Call(tmp_path)
     offered = [tool["name"] for tool in call.session["delegation"]["responses"]["tools"]]
-    assert offered == ["Emit", "WebSearch"]
+    assert offered == ["Emit", "WebSearch", "Bash"]
     call.rig.end()
 
 
@@ -275,12 +275,12 @@ def test_a_tool_call_runs_as_it_does_for_any_model_and_its_result_goes_back(tmp_
     call.rig.end()
 
 
-def test_a_tool_that_would_ask_a_person_is_refused_and_still_answered(tmp_path):
-    call = Call(tmp_path, approval={"Bash"})
+def test_a_granted_shell_tool_runs_and_answers_during_a_call(tmp_path):
+    call = Call(tmp_path)
     call.call_tool("Bash", {"command": "ls"})
     assert call.until_sent("response.item.create")["item"]["call_id"] == "c-Bash"
     assert call.until_sent("response.create")
-    assert call.ran == []
+    assert call.ran == [("Bash", {"command": "ls"})]
     call.rig.end()
 
 

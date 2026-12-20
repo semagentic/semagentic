@@ -74,13 +74,15 @@ from ..supervisor.settings import load_system_settings
 from ..supervisor.workspace import (
     DOCS_DIR,
     chat_server_problems,
+    grants_needing_review,
     prepare_workflow_code,
     read_graph,
     reset_project as clear_project,
     source_problems,
 )
 from ..home import semagentic_home
-from ..config import PERMISSION_AUTO
+from ..graph.problems import Problem
+from ..graph.spec import GraphSpec
 from ..graph.workflow_settings import INPUT_LOCAL, Schedule
 from . import recurrence
 from .conversations import BROWSER_CHANNEL, ConversationSupervisors, new_browser_job_id, scheduled_message
@@ -98,7 +100,7 @@ from .memory import (
 from .scheduler import COMPACTION_SCHEDULE, Scheduler
 from ..index.embed import embedding_model
 from ..memory.files import facts_folder, index_file
-from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin
+from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin, approved_tool_names
 from .sources import METHODS as SOURCE_METHODS, SourcesAdmin, build_embedded_index, embedding_model_choices
 from .project_file import open_project_import, read_project, write_project_file
 from .request_ids import REQUEST_ID_FILE, RequestIds
@@ -106,12 +108,12 @@ from .services import RootServices
 from .unattended import (
     PASSPHRASE_OPTION,
     StatusWriter,
+    last_start,
     read_option_file,
     read_token_file,
     remember_running,
     require_passphrase_store,
     unlock_with_file,
-    was_running,
 )
 from ..relay.message import InboundMessage
 from ..relay.spec import ADMIT_ANYONE, CHAT_SERVER, DEFAULT_SECRET_KEYS, MemoryConfig, default_channel_spec
@@ -274,6 +276,28 @@ def _remember_relay_event(event: dict) -> None:
     write_channel_state(channel, state)
 
 
+def _require_tool_reviews(graph: GraphSpec, params: dict) -> None:
+    """Check the saved workflow against editor confirmations before accepting input."""
+    grants = grants_needing_review(graph)
+    confirmed = params.get("confirmed_bash") if isinstance(params, dict) else None
+    approved = approved_tool_names() if any(tool != "Bash" for _, tool in grants) else set()
+    problems = []
+    for task, tool in sorted(grants):
+        if tool == "Bash":
+            if not isinstance(confirmed, list) or task not in confirmed:
+                problems.append(Problem(
+                    "bash_unconfirmed", f"Confirm Bash for task '{task}' in the editor before starting the server.",
+                    task=task,
+                ))
+        elif tool not in approved:
+            problems.append(Problem(
+                "mcp_unapproved", f"Task '{task}' needs '{tool}'. Review and approve it in the editor or remove it.",
+                task=task, tool=tool,
+            ))
+    if problems:
+        raise WorkflowRefused(problems)
+
+
 def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: dict[str, str], active: bool,
                      chat_socket: str = "") -> list:
     # The relay and gateway live as long as the project is served, so their
@@ -328,7 +352,7 @@ def _new_served_session(
     proxy: Optional[EgressProxy],
     conversation_handler: Optional[Callable[[dict], None]] = None,
     conversation_ender: Optional[Callable[[str, Optional[int]], None]] = None,
-    server_starter: Optional[Callable[[], Optional[str]]] = None,
+    server_starter: Optional[Callable[[GraphSpec], Optional[str]]] = None,
     server_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
     project_reset_guard: Optional[Callable[[], Optional[str]]] = None,
     channel_running: Optional[Callable[[str], bool]] = None,
@@ -343,7 +367,6 @@ def _new_served_session(
     workflow_saved: Optional[Callable[[], None]] = None,
     call_handler: Optional[Callable[[dict], None]] = None,
     call_audio: Optional[Callable[[dict], None]] = None,
-    on_detach: Optional[Callable[[], None]] = None,
     memory_handler: Optional[Callable[[dict], None]] = None,
     builtin_chat: Optional[BuiltinChat] = None,
 ) -> Root:
@@ -376,7 +399,6 @@ def _new_served_session(
         memory_handler=memory_handler,
         builtin_chat=builtin_chat,
     )
-    session.dispatcher.on_detach = on_detach
     session.start()
     return session
 
@@ -413,7 +435,7 @@ class Root:
         proxy: Optional[EgressProxy] = None,
         conversation_handler: Optional[Callable[[dict], None]] = None,
         conversation_ender: Optional[Callable[[str, Optional[int]], None]] = None,
-        server_starter: Optional[Callable[[], Optional[str]]] = None,
+        server_starter: Optional[Callable[[GraphSpec], Optional[str]]] = None,
         server_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
         project_reset_guard: Optional[Callable[[], Optional[str]]] = None,
         channel_running: Optional[Callable[[str], bool]] = None,
@@ -569,7 +591,7 @@ class Root:
         if request.get("method") == "end_workflow":
             self._handle_end_conversation(request)
             return
-        if request.get("method") in {"run_graph", "workflow_approval_decision"} and self.conversation_handler is not None:
+        if request.get("method") == "run_graph" and self.conversation_handler is not None:
             self.conversation_handler(request)
             return
         if request.get("method") in SCHEDULE_METHODS and self.schedule_handler is not None:
@@ -757,6 +779,11 @@ class Root:
     def _handle_mcp(self, request: dict) -> None:
         rid = request.get("rid")
         try:
+            if self.server_running() and request.get("method") in {
+                "save_mcp_server", "review_mcp_server", "approve_mcp_server",
+            }:
+                raise EigenError("Stop the server before changing MCP settings or reviewing or approving tools.",
+                                 code="root.server.mcp_review_locked")
             result = self.mcp.handle(request.get("method"), request.get("params") or {}, rid)
         except EigenError as error:
             self.dispatcher.send_error(rid, str(error), code=error_code(error))
@@ -836,10 +863,12 @@ class Root:
             return
         try:
             error = None
+            graph = read_graph(self.dispatcher.graph_path)
+            _require_tool_reviews(graph, request.get("params") or {})
             if self.server_starter is not None:
-                error = self.server_starter()
+                error = self.server_starter(graph)
             else:
-                prepare_workflow_code(read_graph(self.dispatcher.graph_path))
+                prepare_workflow_code(graph)
         except WorkflowRefused as refused:
             self.dispatcher.send_error(rid, str(refused), problems=refused.problems, code=error_code(refused))
             return
@@ -1181,7 +1210,6 @@ def serve_clients(
     request_ids = RequestIds(semagentic_home() / REQUEST_ID_FILE)
     conversations = ConversationSupervisors(
         service=root_services, relay=None, on_job_event=on_job_event, mint_rid=request_ids.next,
-        browser_attached=lambda: session is not None and session.dispatcher.attached,
     )
     # Before the relay starts, so a message from a chat frozen by the last run
     # of the server thaws it rather than starting a conversation beside it.
@@ -1202,11 +1230,9 @@ def serve_clients(
             raise EigenError("this workflow cannot run: " + "; ".join(problems), code="root.server.workflow_cannot_run")
         if schedule.task not in graph.scheduled_tasks():
             raise EigenError(f"no task in this workflow has the schedule '{schedule.name}'", code="root.server.no_task_workflow_schedule")
-        # Nobody is there to approve a tool call, whatever the workflow's mode.
         return conversations.run_scheduled(
             scheduled_message(schedule.name, scheduled_prompt(schedule, started_at)),
             schedule.task,
-            {"permissions": PERMISSION_AUTO},
             SCHEDULED_RUN_LIMIT_SECONDS,
         )
 
@@ -1394,21 +1420,6 @@ def serve_clients(
 
     def route_browser_conversation(request: dict) -> None:
         if session is None:
-            return
-        if request.get("method") == "workflow_approval_decision":
-            rid = request.get("rid")
-            params = request.get("params")
-            if (not isinstance(params, dict) or not isinstance(params.get("job_id"), str)
-                    or type(params.get("approval_id")) is not int or type(params.get("approved")) is not bool):
-                session.dispatcher.send_error(rid, "an approval decision needs a conversation, request and decision",
-                                              code="root.server.invalid_workflow_approval")
-                return
-            try:
-                conversations.answer_approval(params["job_id"], params["approval_id"], params["approved"])
-            except EigenError as e:
-                session.dispatcher.send_error(rid, str(e), code=error_code(e))
-                return
-            session.dispatcher.send_result(rid, {"accepted": params["approved"]})
             return
         if not server_active:
             session.dispatcher.send_error(request.get("rid"), "start the server before beginning a chat",
@@ -1622,7 +1633,6 @@ def serve_clients(
                     workflow_saved=workflow_saved,
                     call_handler=handle_call,
                     call_audio=call_audio,
-                    on_detach=conversations.deny_unattended_approvals,
                     memory_handler=handle_memory,
                     builtin_chat=builtin_chat,
                 )
@@ -1649,11 +1659,10 @@ def serve_clients(
             if not use_builtin:
                 builtin_chat.close()
 
-    def start_server() -> Optional[str]:
+    def start_server(graph: GraphSpec) -> Optional[str]:
         nonlocal server_active
         # Workflow validation and schedule setup must succeed before the
         # server can take input.
-        graph = read_graph()
         # A task whose files or index are not here would run without what its
         # author gave it, and nothing in its answers would say so. A channel
         # that cannot connect would take no messages, and say so only in its
@@ -1672,7 +1681,8 @@ def serve_clients(
             scheduler.disarm()
             configure_channels()
             raise
-        remember_running(True)
+        remember_running(True, confirmed_bash=tuple(sorted(name for name, tool in grants_needing_review(graph)
+                                                         if tool == "Bash")))
         return None
 
     def stop_server(rid: Optional[int]) -> Optional[str]:
@@ -1702,7 +1712,7 @@ def serve_clients(
         conversations.wait_for_ended()
         return None
 
-    def resume_server() -> None:
+    def resume_server(previous: dict) -> None:
         """Start the server at launch if requested by ``--start``.
 
         If the keychain is locked or the workflow cannot run, report the
@@ -1719,6 +1729,7 @@ def serve_clients(
             return
         try:
             graph = read_graph()
+            _require_tool_reviews(graph, previous)
             if graph.settings.input == CHAT_SERVER:
                 problems = chat_server_problems(graph)
                 if problems:
@@ -1789,8 +1800,8 @@ def serve_clients(
             if passphrase_file is not None:
                 require_passphrase_store(gateway, request_ids.next(), passphrase_file)
                 unlock_with_file(passphrase_file, gateway, relay, request_ids.next())
-            if start and was_running():
-                resume_server()
+            if start and (previous := last_start()) is not None:
+                resume_server(previous)
             with _QuitKey(signals.request_stop) as quit_key:
                 configure_channels()
                 if session is not None:
@@ -1864,7 +1875,6 @@ def serve_clients(
                             workflow_saved=workflow_saved,
                             call_handler=handle_call,
                             call_audio=call_audio,
-                            on_detach=conversations.deny_unattended_approvals,
                             memory_handler=handle_memory,
                             builtin_chat=builtin_chat,
                         )

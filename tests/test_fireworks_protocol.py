@@ -326,7 +326,7 @@ def test_agent_sends_its_reasoning_back_on_a_tool_followup(monkeypatch, tmp_path
         ],
     )
     agent = Agent(provider=build_provider(MODEL), registry=ToolRegistry.default(), system="test",
-                  model=MODEL, permissions="auto", allowed_tools=["ReadFiles"])
+                  model=MODEL, allowed_tools=["ReadFiles"])
     events = list(agent.run(1, "Read note.txt"))
 
     assert len(requests) == 2

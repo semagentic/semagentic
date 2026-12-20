@@ -240,7 +240,7 @@ def test_agent_sends_its_reasoning_and_the_tools_name_back_on_a_followup(monkeyp
         [_part(content="hello"), DONE],
     )
     agent = Agent(provider=build_provider(MODEL), registry=ToolRegistry.default(), system="test",
-                  model=MODEL, permissions="auto", allowed_tools=["ReadFiles"])
+                  model=MODEL, allowed_tools=["ReadFiles"])
     events = list(agent.run(1, "Read note.txt"))
 
     assert len(requests) == 2

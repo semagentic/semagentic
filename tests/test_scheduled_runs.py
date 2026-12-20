@@ -108,7 +108,7 @@ class _Registry:
 
     def run(self, task="research", limit_seconds=3600.0) -> bool:
         return self.root.run_scheduled(
-            scheduled_message("digest", "Scheduled run"), task, {"permissions": "auto"}, limit_seconds)
+            scheduled_message("digest", "Scheduled run"), task, limit_seconds)
 
     def finish(self, child, **result) -> None:
         """End ``child``'s pass, and wait for what it wrote to be published or dropped."""
@@ -135,7 +135,7 @@ def test_a_run_s_pass_runs_its_chain_starting_with_the_schedule_s_text():
 
     params = child.requests[0]["params"]
     assert (params["inputs"], params["chain"], params["opening"]) == ({}, "research", "Scheduled run")
-    assert params["config"] == {"permissions": "auto"}
+    assert "config" not in params
     registry.root.close()
 
 

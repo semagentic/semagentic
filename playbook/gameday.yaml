@@ -17,7 +17,6 @@ workflow:
     - wikipedia.com
     - cbssports.com
     - '*.sports.yahoo.com'
-    permissions: ask
   nodes:
   - kind: agent
     description: Expert

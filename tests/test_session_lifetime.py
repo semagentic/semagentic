@@ -342,6 +342,53 @@ def test_server_configures_relay_from_channel_install_state(monkeypatch):
     assert FakeRelayProcess.instances[0].closed is True
 
 
+def test_only_confirmed_tasks_can_start_with_bash(monkeypatch):
+    from support import declare_graph
+    from semagentic.root.unattended import last_start
+    from semagentic.supervisor.workspace import open_graph
+
+    declare_graph({"solo": {"can_interact": True}}, defaults={"allowed_tools": ["Emit", "Bash"]})
+    monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"id": 1, "method": "start_server", "params": {"confirmed_bash": ["other"]}})
+        assert _reply(tab, 1)["problem_details"][0]["code"] == "bash_unconfirmed"
+        assert last_start() is None
+        tab.send_json({"id": 2, "method": "start_server", "params": {"confirmed_bash": ["solo", "other"]}})
+        assert _reply(tab, 2)["ok"] is True
+        assert last_start()["confirmed_bash"] == ["solo"]
+
+        graph = open_graph()
+        graph["nodes"][0]["spec"]["config"] = {"disallowed_tools": ["Bash"]}
+        tab.send_json({"id": 3, "method": "save_graph", "params": graph})
+        assert _reply(tab, 3)["ok"] is True
+        graph["nodes"][0]["spec"]["config"] = {}
+        tab.send_json({"id": 4, "method": "save_graph", "params": graph})
+        assert _reply(tab, 4)["code"] == "supervisor.workspace.review_required"
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+@pytest.mark.parametrize("confirmed, active", [((), False), (("solo",), True)])
+def test_unattended_start_only_resumes_confirmed_shell_grants(monkeypatch, confirmed, active):
+    from support import declare_graph
+    from semagentic.root.unattended import remember_running
+
+    declare_graph({"solo": {"can_interact": True, "config": {"allowed_tools": ["Emit", "Bash"]}}})
+    remember_running(True, confirmed_bash=confirmed)
+    monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
+    srv = _Server(monkeypatch, start=True)
+    try:
+        tab = srv.tab()
+        tab.send_json({"id": 1, "method": "list_jobs", "params": {}})
+        assert _reply(tab, 1)["result"]["active"] is active
+        _close(tab)
+    finally:
+        srv.stop()
+
+
 def test_unattended_start_and_stop_are_reflected_in_the_status_file(monkeypatch, tmp_path):
     from semagentic.root.unattended import remember_running
     from support import declare_graph
@@ -723,48 +770,6 @@ def _reply(tab, request_id):
     raise AssertionError(f"no answer to request {request_id}")
 
 
-def test_browser_can_answer_a_workflow_tool_approval(monkeypatch):
-    from support import declare_graph
-    from semagentic.root.conversations import ConversationSupervisors
-    from test_root_conversations import FakeProcess
-
-    declare_graph({"solo": {"can_interact": True}}, permissions="ask")
-    FakeProcess.instances = []
-    monkeypatch.setattr(server, "ConversationSupervisors",
-                        lambda **kwargs: ConversationSupervisors(process_factory=FakeProcess, **kwargs))
-    srv = _Server(monkeypatch)
-    tab = srv.tab()
-    try:
-        tab.send_json({"id": 1, "method": "start_server", "params": {}})
-        assert _reply(tab, 1)["ok"]
-        tab.send_json({"id": 2, "method": "run_graph",
-                       "params": {"job_id": "chat", "inputs": {"solo:input": "multiply"}}})
-        assert _reply(tab, 2)["ok"]
-        child = FakeProcess.instances[0]
-        event = {"type": "approval_request", "approval_id": 42, "node": "solo",
-                 "tool_name": "CodeTool__multiply", "input": {"a": 2, "b": 3}}
-        child.on_event({"type": "workflow_approval", "rid": child.rids[0], "event": event})
-        pushed = tab.read_json()
-        assert pushed["job_id"] == "chat" and pushed["approval"] == event
-        tab.send_json({"id": 3, "method": "list_jobs", "params": {}})
-        assert _reply(tab, 3)["result"]["jobs"][0]["approval"] == event
-
-        params = {"job_id": "other-chat", "approval_id": 42, "approved": True}
-        tab.send_json({"id": 4, "method": "workflow_approval_decision", "params": params})
-        assert _reply(tab, 4)["code"] == "root.conversations.no_pending_approval"
-        assert child.approvals == []
-
-        tab.send_json({"id": 5, "method": "workflow_approval_decision", "params": {**params, "job_id": "chat"}})
-        assert tab.read_json()["approval"] is None
-        assert _reply(tab, 5)["result"] == {"accepted": True}
-        assert child.approvals == [(42, True)]
-        tab.send_json({"id": 6, "method": "workflow_approval_decision", "params": {**params, "job_id": "chat"}})
-        assert _reply(tab, 6)["code"] == "root.conversations.no_pending_approval"
-    finally:
-        _close(tab)
-        srv.stop()
-
-
 def test_time_zone_offsets_are_standard_and_do_not_activate_the_workflow(monkeypatch):
     srv = _Server(monkeypatch)
     tab = srv.tab()
@@ -809,7 +814,7 @@ def test_a_scheduled_task_runs_on_its_schedule_beside_a_chat(monkeypatch):
         "solo": {"can_interact": True, "uses_files_from": ["digest"], "listens_to": ["digest:finish_turn"]},
         "digest": {"config": {"allowed_tools": ["PublishFiles"]},
                    "schedules": [{"name": "daily", "repeat": "day", "at": "07:00", "timezone": "UTC"}]},
-    }, input="local", permissions="ask")
+    }, input="local")
     FakeProcess.instances = []
     monkeypatch.setattr(
         server, "ConversationSupervisors",
@@ -831,7 +836,7 @@ def test_a_scheduled_task_runs_on_its_schedule_beside_a_chat(monkeypatch):
         params = FakeProcess.instances[0].requests[0]["params"]
         assert params["inputs"] == {}
         assert params["chain"] == "digest"
-        assert params["config"] == {"permissions": "auto"}
+        assert "config" not in params
         assert params["origin"]["channel"] == "schedule"
 
         tab.send_json({"id": 4, "method": "run_graph", "params": {"job_id": "chat", "inputs": {"solo:input": "hi"}}})
@@ -1003,7 +1008,7 @@ def test_test_sessions_leave_no_state_after_ending():
     dispatcher.dispatch_request({
         "rid": 1,
         "method": "start_session",
-        "params": {"node": "alpha", "config": {"permissions": "ask"}, "test": True},
+        "params": {"node": "alpha", "test": True},
     })
     assert "alpha" in dispatcher.sessions
 

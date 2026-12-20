@@ -781,8 +781,9 @@ through [Publishing files](#publishing-files).
 ### Actions allowed
 
 On **Agent**, click **+** under **Actions allowed** to grant a built-in
-action. Click its tag to remove it. Grant only what the task needs. To
-decide which calls also need your approval, see [Tool permissions](#tool-permissions).
+action. Click its tag to remove it. Grant only what the task needs.
+The task can use every selected action without asking first. See
+[Tool permissions](#tool-permissions).
 
 The **sandbox** is the task's [isolated container](#files-each-task-can-access).
 The [gateway](#gateway-and-egress) runs on the host and handles requests
@@ -825,9 +826,11 @@ with an [index](#searching-documents), and `CodeTool` when a task has
 gateway.
 
 In [workflow.yaml](#workflowyaml), `config.allowed_tools` lists the task's
-grants. If you edit YAML by hand, omitting the list offers all available
-tools except `PublishFiles`. An empty list (`[]`) starts with no grants.
-Include `Emit` for a task with outputs and `PublishFiles` for a publisher.
+grants. New tasks in the editor start with only `Emit`. If you omit the list
+in YAML, the task gets `Emit`, read and search tools, `TodoWrite`, `WebSearch`
+and `WebFetch`, plus `DocumentSearch` if it has an index. An empty list (`[]`)
+starts with no grants. Include `Emit` for a task with outputs and
+`PublishFiles` for a publisher.
 Semagentic adds `CodeTool` for registered Python tools. Use `disallowed_tools`
 to block all of them or a specific tool such as `CodeTool__prove`.
 
@@ -999,7 +1002,7 @@ For a voice model, see [Testing a voice task](#testing-a-voice-task).
 - Tests start without saved model history. **End this test** or **End this
   chat** ends the selected test and clears its history, not the server.
 
-With [Ask](#tool-permissions), approve or deny calls that need permission.
+Tests use the same [tool grants](#tool-permissions) as conversations.
 After changing the model or configuration, end the test and start a new
 one. Use a conversation to view [static image attachments](#static-images).
 While the test is available, you can open maps from compatible MCP tools.
@@ -1375,7 +1378,7 @@ the connection. Ollama loads the model on demand.
 Choose **Chat server** to give visitors a separate page for text, images
 and optional [interactive Mapbox maps](#interactive-maps-from-mcp-servers).
 They don't need access to the editor. Built-in hosting also supports
-[voice calls](#voice-calls). [Tool approvals](#tool-permissions) stay with the operator.
+[voice calls](#voice-calls). You choose [which tools the task can use](#tool-permissions) in the editor.
 
 - **[Built-in hosting](#built-in-hosting)** runs with Semagentic. Try the
   visitor page on your computer or share it temporarily with someone else.
@@ -1917,8 +1920,7 @@ The tools are managed together and never saved in `allowed_tools`.
 | Forget from memory | `MemoryForget` | Deletes one fact and discards the visitor's search index. |
 | Update user profile | `MemoryUpdateProfile` | Replaces the visitor's whole profile. |
 
-The tools run in the gateway. They never ask for approval, whatever **Tool's
-permission** says, because they only reach the signed-in visitor's own
+The tools run in the gateway and can reach only the signed-in visitor’s own
 memory. When a visitor asks the assistant to forget something, the assistant
 is instructed to remove it from the profile and delete matching facts.
 Deleting saved memory cannot retract text already in an open chat, message
@@ -2222,11 +2224,8 @@ the entry to that file, or type the name under **Local model…**.
 - **The task can use its tools on a call.** The task carries on talking while a tool runs, and
   tells you what it found once it has finished what it was saying. Tools run one at a time, and
   each appears in the editor. Visitors see the conversation and the task's replies.
-- **A tool that needs approval is not available on a call**, because nothing can ask you for it
-  during one. Under `permissions: ask`, that rules out `Bash`, `WriteFiles`, `Edit`, and registered task code
-  tools. Under `auto` the task has all its granted tools. If you turn one of these on
-  under **Actions allowed**, it is listed under **Errors**, and the server cannot start until you fix
-  it. A task with no `allowed_tools` is not checked: it has every tool that can run.
+- **Calls use the same tool grants as typed chats.** Choose the actions a task
+  can take before starting the server.
 - **Anything else goes to a connected task**, which does it with its own tools. The voice
   task carries on talking meanwhile.
 - **With no tools and no connection, the task cannot look anything up.** It is told to say so.
@@ -2484,8 +2483,7 @@ def add_numbers(a: int, b: int) -> dict[str, int]:
 3. Leave **Call style** on **Named arguments**. Use **Add input** to add
    `a` and `b`, both with **Type** set to **Integer** and **Required** checked.
 4. On an interactive task with a system prompt, open **Test → Chat** and
-   ask it to add 2 and 3 using the registered tool. If **Tool's permission**
-   is set to **Ask**, approve the call. The trace shows `CodeTool__add_numbers`
+   ask it to add 2 and 3 using the registered tool. The trace shows `CodeTool__add_numbers`
    returning `{"sum": 5}`.
 
 Use the Python parameter names for **Named arguments**. Leave **Required**
@@ -2663,8 +2661,7 @@ the two parts with an edge.
 
 1. Add a non-interactive task with a prompt describing the whole job and no
    incoming connections. Connect any other tasks belonging to that job.
-2. Grant its tools. All tasks in the background run use `auto`, regardless
-   of conversation permissions; nobody is there to approve calls.
+2. Grant each task only the tools it needs to run unattended.
 3. Open its **Schedule** tab and press **Add schedule**. Choose the repeat,
    time, and time zone; optionally expand **Message** for run instructions.
    Adding a schedule locks **Interaction** at **No**. A task on
@@ -2879,11 +2876,9 @@ and approved tool definitions, including supported UI metadata.
 ![Approved tools on the hangingcontext MCP server, with the approved count and descriptions of the tools available to tasks](images/mcpservers.jpg)
 
 Tasks are offered only their granted MCP tools, named
-`mcp__<server>__<tool>`. In hand-authored YAML, a task with `allowed_tools`
-unset gets all approved tools. An explicit list keeps only its named tools
-when a server is re-approved with more. Select new tools individually.
-
-Approval on the server's page covers that tool's calls in both `ask` and `auto`.
+`mcp__<server>__<tool>`. In hand-authored YAML, list each one in
+`allowed_tools`. Approving more tools on the server never adds them to a
+task automatically.
 Untick tools that book, pay, or delete from tasks that should not do that.
 
 Results retain text (up to 100 KiB per text block) and supported images.
@@ -3041,18 +3036,22 @@ Store API keys and channel tokens through **Manage secrets**. Limit the
 permissions of the accounts or tokens behind external tools to what the
 workflow needs. See [Secrets](#secrets).
 
-Under **Workflow > Settings > Tool's permission**, choose **Ask** or **Auto**
-for conversations and task tests.
+Granting a tool authorizes the task to use it in tests, typed chats, voice
+calls and scheduled runs. The editor doesn't need to stay open. A visitor can
+influence what the agent does with any tool you select.
 
-| Mode | What happens when a task calls a granted tool |
-| --- | --- |
-| **Ask** (`ask`) | File writes and edits, shell commands, and registered code tools request approval. The approval card flags suspicious shell commands. Approved MCP tools run under their existing approval. |
-| **Auto** (`auto`, workflow default) | Granted tools run without a per-call approval prompt. |
+The workflow author completes tool reviews in the editor before starting
+the server. Visitors never approve tools. Stop the server to grant Bash or
+MCP tools or to review an MCP server. Startup lists any task that still needs
+an MCP tool approved. Unused MCP servers can stay unapproved.
 
-In the browser, check the task, tool, and arguments on the approval card
-before choosing **Approve** or **Deny**. Disconnecting the browser denies
-pending approvals. External channels deny calls that require approval.
-Scheduled tasks use **Auto**, so grant them only tools that can run unattended.
+**Run shell commands** lets the task run arbitrary commands inside its
+container. Read the warning and type `Bash` to confirm. Cancel leaves the
+task's actions unchanged. When you open a workflow that already grants Bash,
+**Start server** asks you to confirm the listed tasks. An unattended restart
+with `--start` can reuse the previous start's confirmation for those tasks.
+Leave Bash off when a narrower action such as **Read files** meets the
+task's needs.
 
 ### Files each task can access
 
@@ -3139,7 +3138,7 @@ See [Testing a task](#testing-a-task) and [Audit mode and logs](#audit-mode-and-
 Open **Workflow > Settings** in the sidebar to configure the whole workflow.
 The editor saves these choices in `workflow.yaml`. See [workflow.yaml](#workflowyaml).
 
-![Workflow settings panel with Discord selected, a conversation limit of 64, conversation timeouts, and Auto tool approval](images/workflow_settings.jpg)
+![Workflow settings for Morning report with Discord selected, a limit of 64 conversations, suspension after 5 minutes and ending after 90 minutes](images/workflow_settings.jpg)
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -3147,7 +3146,6 @@ The editor saves these choices in `workflow.yaml`. See [workflow.yaml](#workflow
 | **Channel** | **Chat** | Where people send messages and receive replies. Use **Configure** beside the channel to open its options. See [Channels](#channels). |
 | **Max conversations** | 64 | Keep 1–256 suspended and ended conversations. Above the limit, the least recently active conversation drops off the list first. |
 | **Timeouts** | Suspend after 5 minutes, end after 90 minutes | Set how long a quiet chat can sit before suspension (1–60 minutes), and how long it can stay suspended before ending (60–300 minutes). See [History](#history). |
-| **Tool's permission** | **Auto** | Choose **Ask** or **Auto** for conversations and task tests. See [Tool permissions](#tool-permissions). |
 
 To control which hosts the workflow can reach, use **Workflow > Allowed
 hosts**. See [Gateway and egress](#gateway-and-egress).
@@ -3248,7 +3246,6 @@ defaults:
 settings:
   name: Research desk
   input: local
-  permissions: auto
 nodes:
   - name: operator
     kind: agent
@@ -3283,7 +3280,6 @@ apply across the execution.
 | `name` | blank | Display name; blank appears as **Untitled workflow**. |
 | `max_parallel` | `4` | Tasks running concurrently within one execution, not a project-wide conversation limit. |
 | `input` | `local` | Browser chat, or `telegram`, `discord`, `slack`. |
-| `permissions` | `auto` | Conversation tool permissions are `ask` or `auto`. Scheduled tasks use `auto`. |
 | `idle_timeout_minutes` | `5` | Whole minutes before a quiet chat is suspended; 1-60. |
 | `suspended_timeout_minutes` | `90` | Whole minutes from suspension before a chat ends; 60-300. |
 | `max_saved_conversations` | `64` | Suspended and ended conversations retained together; whole number, 1-256. The least recently active is removed first. |
@@ -3388,7 +3384,6 @@ See [Gateway and egress](#gateway-and-egress).
 | `... closed the connection: ...` | The rest of the message is the provider's reason, such as a key it refuses or a model it does not offer. |
 | `no task in this workflow takes voice calls` | Choose a voice model under **Model** on a task, save, and restart the server. |
 | `this task works only on a call` | The task is on a voice model. Press **Call** to talk to it. |
-| `cannot run shell commands on a voice call`, or another action | Nobody can approve a tool during a call. Change **Tool's permission** to **Auto** under **Workflow > Settings**, or turn the action off under **Actions allowed**. |
 | `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
 | Call button does not appear | Choose a voice model on the interactive task, save and restart the server. Use **Chat** in the editor or **Chat server** with **Built-in** hosting for visitors. Reopen the visitor page after changing models. |
 | The visitor call disconnected or failed | Check microphone access and the connection to the visitor page. The host can check **History** for provider errors. Only one tab can call from the same chat at a time. |

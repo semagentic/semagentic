@@ -11,9 +11,7 @@ this is a path of its own rather than a mode of the agent loop:
   speaking or the user interrupted, and this says so with ``call_turn_done``, which
   is when the supervisor collects what the node emitted. An Emit made with no speech
   under way is a turn of its own, because nothing else would end one.
-* **The model has the node's tools on a call**, except any that would stop to ask a
-  person. Stdin carries the call's audio, and an approval reads
-  stdin for its one answer. So those are neither offered nor run.
+* **The model has the node's tools on a call.** Dispatch enforces the same grants as a typed turn.
 * **A tool never holds up the call.** Reading the model is what keeps its audio moving,
   so any tool but Emit runs on a thread of its own, one at a time in the order asked.
   Emit stays on the reading thread: it only writes a file, and a request for a worker
@@ -85,12 +83,6 @@ _DUPLICATE_SECONDS = 10.0
 
 # How often to look for a turn that has gone quiet, for a model that does not mark its turns.
 _WATCH_SECONDS = 0.25
-
-# What a model is told when it calls a tool that would stop to ask a person.
-_NEEDS_APPROVAL = (
-    "This tool needs a person's approval, which cannot be asked for on a voice call. "
-    "To use it, set Tool's permission to Auto."
-)
 
 # WebSocket close codes that say the request itself was refused, such as a bad
 # key. A new connection would meet the same answer.
@@ -311,20 +303,16 @@ class LiveCall:
 
     # -- the voice model ---------------------------------------------------
 
-    def _offered(self) -> List[ToolDef]:
-        """The tools the model is told of, which leaves out any that cannot run with nobody there to ask."""
-        return [tool for tool in self.agent._tool_defs() if self.agent.can_run_unattended(tool.name, {})]
-
     def _send_opening(self) -> None:
         tools = [
             ToolDef(tool.name, _emit_description(self.spec), tool.input_schema) if tool.name == EMIT_TOOL else tool
-            for tool in self._offered()
+            for tool in self.agent._tool_defs()
         ]
         for message in self.provider.opening(self._system(), tools, self.agent.history):
             self._to_model(message)
 
     def _system(self) -> str:
-        names = [tool.name for tool in self._offered()]
+        names = [tool.name for tool in self.agent._tool_defs()]
         has_tools = any(name != EMIT_TOOL for name in names)
         # Where its files are is of use only to a model with a tool that can open them.
         cfg = self.runtime.cfg
@@ -519,18 +507,10 @@ class LiveCall:
                 self._finish_unknown()
 
     def _run_tool(self, use: ToolUse) -> Tuple[str, bool]:
-        """Run one call and show it in the transcript. Returns its text, and whether it failed.
-
-        Checked here as well as left out of what the model was offered, because a model
-        can name a tool it was never offered. ``Agent._dispatch`` holds the node's grants.
-        """
+        """Dispatch through the agent and show the result in the transcript."""
         self._event(serialize_agent_event(ToolCallEvent(id=use.id, name=use.name, input=use.input)))
-        app = None
-        if self.agent.asks_approval(use.name, use.input):
-            text, is_error = _NEEDS_APPROVAL, True
-        else:
-            content, is_error = self.agent._dispatch(self.rid, use)
-            text, app = content.to_text(), content.app
+        content, is_error = self.agent._dispatch(self.rid, use)
+        text, app = content.to_text(), content.app
         self._event(serialize_agent_event(ToolResultEvent(id=use.id, name=use.name, output=text, is_error=is_error, app=app)))
         return text, is_error
 

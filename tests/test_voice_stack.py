@@ -97,7 +97,7 @@ def stack(monkeypatch, tmp_path):
         [sys.executable, "-m", "semagentic.runtime", "--stdio"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
     )
-    cfg = AgentConfig(model="gpt-test", working_dir=str(workspace), permissions="auto")
+    cfg = AgentConfig(model="gpt-test", working_dir=str(workspace))
     endpoint = GatewayEndpoint(channel.host, channel.port, "s1", "t1")
     backend._request(1, "start_session", {"config": asdict(cfg), "gateway": endpoint.to_wire()})
     yield backend, script, workspace, sessions, gemini

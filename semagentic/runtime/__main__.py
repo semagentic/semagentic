@@ -9,19 +9,13 @@ Its method set is the supervisor's backend interface, so driving a runtime here
 and driving one in a container differ in how the process is started and in
 nothing else.
 
-Two frames travel the other way, from this process to its parent:
-
-* **events**, streamed during a turn;
-* **an approval request**, when a tool needs the user's word. That one is a
-  question, so this process then blocks reading the answer — the same
-  round-trip the supervisor already makes to the client, one hop further out.
+The runtime streams events to its parent during each turn.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import threading
 from typing import IO, Optional
@@ -56,54 +50,13 @@ class _Session:
         self.runtime = RuntimeServer()
         self._link = None
 
-    # -- the approval round-trip ------------------------------------------
-
-    def approve(self, rid: int, tool_name: str, input_dict: dict) -> bool:
-        """Ask the supervisor, which asks the user.
-
-        Blocks on stdin for the decision. Safe because the supervisor is
-        reading this process's stdout when it arrives — it is mid-turn, draining
-        events — so it sees the question immediately.
-        """
-        approval_id = int.from_bytes(os.urandom(4), "big")
-        _send(
-            self.writer,
-            {
-                "rid": rid,
-                "type": "approval_request",
-                "approval_id": approval_id,
-                "tool_name": tool_name,
-                "input": input_dict,
-            },
-        )
-
-        while True:
-            raw = self.reader.readline()
-            if not raw:
-                return False  # the supervisor is gone; nothing is approved
-            try:
-                msg = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            # Logged here as well as in the main loop, because this is the
-            # other place a frame is read from stdin. Without it an approval
-            # is the one exchange in the system whose send has no matching
-            # receive, and tools/log_to_csv.py reports it as unpaired.
-            log_message(_SUPERVISOR, _AGENT, msg, "receive")
-            if msg.get("method") != "approval_decision":
-                continue
-            params = msg.get("params") or {}
-            if int(params.get("approval_id", -1)) != approval_id:
-                continue
-            return bool(params.get("approved", False))
-
     # -- verbs -------------------------------------------------------------
 
     def start_session(self, rid: int, params: dict) -> dict:
         endpoint = GatewayEndpoint.from_wire(params.get("gateway") or {})
         self._link = endpoint.link()
         cfg = AgentConfig.from_dict(params.get("config") or {})
-        self.runtime.start_session(cfg, self.approve, self._link, rid)
+        self.runtime.start_session(cfg, self._link, rid)
         return self.status()
 
     def run_turn(self, rid: int, params: dict) -> dict:

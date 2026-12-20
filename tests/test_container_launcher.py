@@ -328,7 +328,7 @@ def test_a_containerized_runtime_serves_a_session(session):
     )
 
     try:
-        backend.start_session(cfg, lambda *_: False, endpoint, rid=1)
+        backend.start_session(cfg, endpoint, rid=1)
         status = backend.status(rid=2)
         assert status.model == cfg.model
         # The workspace tools come from inside the sandbox, the credentialed
@@ -477,7 +477,7 @@ def test_stopping_a_session_removes_its_container(session):
     )
 
     try:
-        backend.start_session(cfg, lambda *_: False, endpoint, rid=1)
+        backend.start_session(cfg, endpoint, rid=1)
         assert _containers_for(gateway.session_id), "the session started no container"
         backend.stop_session(rid=2)
         assert _containers_for(gateway.session_id) == []
@@ -610,7 +610,7 @@ def test_a_cancelled_turn_ends_now_and_its_model_request_with_it(session, monkey
             ended["error"] = str(e)
 
     try:
-        backend.start_session(cfg, lambda *_: False, endpoint, rid=1)
+        backend.start_session(cfg, endpoint, rid=1)
         reader = threading.Thread(target=turn)
         reader.start()
         assert model.streaming.wait(timeout=60), "the turn never reached the model"

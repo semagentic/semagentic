@@ -64,7 +64,7 @@ class CapturingBackend(SandboxBackend):
         self.updated = None
         self.workspace_existed = None
 
-    def start_session(self, cfg, approver, endpoint, rid: int, network=None) -> None:
+    def start_session(self, cfg, endpoint, rid: int, network=None) -> None:
         self.started = cfg
         # Read here rather than after serve(): the claim is that the folder is
         # there *before* the runtime is started, since the container backend
@@ -86,7 +86,6 @@ class CapturingBackend(SandboxBackend):
     def status(self, rid: int) -> SessionStatus:
         return SessionStatus(
             model="fake",
-            permissions="ask",
             provider_kind="openai",
             history_messages=0,
             tool_names=[],
@@ -228,13 +227,13 @@ def test_the_nodes_own_spec_configures_it():
 
 
 def test_what_the_run_asked_for_beats_the_nodes_spec():
-    declare_one_node(config={"model": "claude-opus-5-5", "permissions": "auto"})
+    declare_one_node(config={"model": "claude-opus-5-5", "max_tokens": 2048})
 
     backend = CapturingBackend()
     _serve(backend, [_start(config={"model": "qwen3.5"})])
 
     assert backend.started.model == "qwen3.5"        # the flag
-    assert backend.started.permissions == "auto"     # still the spec
+    assert backend.started.max_tokens == 2048     # still the spec
 
 
 def test_a_later_change_does_not_undo_an_earlier_one():
@@ -245,26 +244,22 @@ def test_a_later_change_does_not_undo_an_earlier_one():
         backend,
         [
             _start(config={"model": "qwen3.5"}),
-            {"rid": 2, "method": "set_config", "params": {"config": {"permissions": "auto"}}},
+            {"rid": 2, "method": "set_config", "params": {"config": {"max_tokens": 2048}}},
         ],
     )
 
     assert backend.updated.model == "qwen3.5"
-    assert backend.updated.permissions == "auto"
+    assert backend.updated.max_tokens == 2048
 
 
-def test_a_removed_permission_mode_does_not_change_the_running_config():
+def test_omitted_grants_allow_answers_but_never_shell_or_file_changes():
     declare_one_node()
     backend = CapturingBackend()
-    frames = _serve(backend, [
-        _start(config={"permissions": "ask"}),
-        {"rid": 2, "method": "set_config", "params": {"config": {"permissions": "plan"}}},
-        {"rid": 3, "method": "set_config", "params": {"config": {"max_tokens": 1234}}},
-    ])
-    rejected = next(frame for frame in frames if frame.get("rid") == 2)
-    assert rejected["code"] == "config.invalid_permissions"
-    assert backend.updated.permissions == "ask"
-    assert backend.updated.max_tokens == 1234
+    _serve(backend, [_start()])
+    tools = set(backend.started.allowed_tools)
+    assert "Emit" in tools
+    assert tools.isdisjoint({"Bash", "WriteFiles", "Edit", "PublishFiles", "CodeTool"})
+
 
 def test_the_directory_the_command_ran_in_configures_nothing(tmp_path):
     """A settings file beside the user is not read: a node cannot see there."""

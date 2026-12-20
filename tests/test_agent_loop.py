@@ -153,8 +153,6 @@ def test_write_then_read_cycle():
             registry=registry,
             system="test",
             model="fake",
-            permissions="auto",            # auto-approve Write
-            approver=lambda _rid, _n, _i: True,
         )
 
         text, tool_results, done = _collect(agent, "make a note and read it")
@@ -174,7 +172,7 @@ def test_write_then_read_cycle():
         assert done[0].usage.output_tokens == 18
 
 
-def test_denied_mutation_is_reported_to_model():
+def test_an_ungranted_write_is_refused_and_reported_to_the_model():
     with tempfile.TemporaryDirectory() as d:
         WorkspacePath.set_root(d)
         turns = [
@@ -196,29 +194,13 @@ def test_denied_mutation_is_reported_to_model():
             registry=ToolRegistry.default(),
             system="test",
             model="fake",
-            permissions="ask",
-            approver=lambda _rid, _n, _i: False,   # deny everything
+            allowed_tools=["ReadFiles"],
         )
         _, tool_results, done = _collect(agent, "write a file")
         assert tool_results[0].is_error
-        assert "denied" in tool_results[0].output.lower()
+        assert "not one of this node's tools" in tool_results[0].output
         assert not (Path(d) / "x.txt").exists()
         assert done[0].stop_reason == "end_turn"
-
-
-def test_asks_approval_says_what_dispatch_would_do():
-    def agent(permissions):
-        return Agent(
-            provider=ScriptedProvider([]),
-            registry=ToolRegistry.default(),
-            system="test",
-            model="fake",
-            permissions=permissions,
-        )
-
-    assert agent("ask").asks_approval("WriteFiles", {}) is True
-    assert agent("ask").asks_approval("ReadFiles", {}) is False
-    assert agent("auto").asks_approval("WriteFiles", {}) is False
 
 
 def test_an_emit_on_any_port_ends_the_turn_without_a_follow_up_completion():
@@ -249,7 +231,6 @@ def test_an_emit_on_any_port_ends_the_turn_without_a_follow_up_completion():
                 registry=registry,
                 system="test",
                 model="fake",
-                permissions="auto",
             )
 
             _, tool_results, done = _collect(agent, "hey")
@@ -272,8 +253,6 @@ def test_context_overflow_triggers_compaction_and_retry():
             registry=ToolRegistry.default(),
             system="test",
             model="fake",
-            permissions="auto",
-            approver=lambda _rid, _n, _i: True,
             max_history_messages=10,
             max_history_chars=600,
             context_overflow_retries=1,
@@ -359,8 +338,6 @@ def test_context_budget_adapts_from_model_metadata_only_when_unset():
             registry=ToolRegistry.default(),
             system="test",
             model="fake",
-            permissions="auto",
-            approver=lambda _rid, _n, _i: True,
             max_history_chars=max_history_chars,
         )
 
@@ -378,7 +355,7 @@ def test_context_budget_adapts_from_model_metadata_only_when_unset():
 
 if __name__ == "__main__":
     test_write_then_read_cycle()
-    test_denied_mutation_is_reported_to_model()
+    test_an_ungranted_write_is_refused_and_reported_to_the_model()
     test_sandbox_blocks_escape()
     test_vllm_prefix_routes_to_openai_provider()
     test_a_node_is_dialled_at_the_address_it_names()
@@ -468,8 +445,7 @@ def _planner(d: str, turns: list) -> Agent:
     spec = NodeSpec(name="planner", outputs=(Port("plan"),))
     registry = ToolRegistry.default()
     registry.register(EmitTool(spec, Mailbox(Path(d), "planner")))
-    return Agent(provider=ScriptedProvider(turns), registry=registry, system="test", model="fake",
-                 permissions="auto")
+    return Agent(provider=ScriptedProvider(turns), registry=registry, system="test", model="fake")
 
 
 def test_a_task_with_an_output_port_requires_a_tool_call():
@@ -485,8 +461,7 @@ def test_a_task_with_an_output_port_requires_a_tool_call():
 
 def test_a_task_with_no_output_port_can_answer_in_text():
     provider = RecordingProvider([_reply("done")])
-    agent = Agent(provider=provider, registry=ToolRegistry.default(), system="test", model="fake",
-                  permissions="auto")
+    agent = Agent(provider=provider, registry=ToolRegistry.default(), system="test", model="fake")
 
     list(agent.run(1, "hello"))
 
@@ -556,7 +531,7 @@ def test_a_task_with_no_output_ports_is_not_asked_to_emit():
     with tempfile.TemporaryDirectory() as d:
         WorkspacePath.set_root(d)
         agent = Agent(provider=ScriptedProvider([_reply("All done.")]), registry=ToolRegistry.default(),
-                      system="test", model="fake", permissions="auto")
+                      system="test", model="fake")
 
         events = list(agent.run(1, "hi"))
 

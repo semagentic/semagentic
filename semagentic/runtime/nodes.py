@@ -200,7 +200,6 @@ class AgentNode(Node):
 
     def apply_config(self, cfg) -> None:
         self.agent.model = cfg.model
-        self.agent.permissions = cfg.permissions
         self.agent.max_tokens = cfg.max_tokens
         self.agent.thinking_budget = cfg.thinking_budget
         self.agent.thinking_level = cfg.thinking_level

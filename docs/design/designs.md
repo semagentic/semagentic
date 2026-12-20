@@ -23,7 +23,7 @@ Anything a user configures belongs in [the user guide](../user/users.md) instead
 
 | Role | Where it runs | Responsibilities |
 | --- | --- | --- |
-| Editor | Browser, `semagentic.web` | Authors the workflow, renders events and collects approvals and the keychain passphrase. |
+| Editor | Browser, `semagentic.web` | Authors the workflow, renders events, handles MCP reviews and collects the keychain passphrase. |
 | Root | Host, `semagentic.root` | Serves the editor, manages the project, starts and stops the workflow and admits senders. |
 | Supervisor | Host, `semagentic.supervisor` | Runs one conversation or scheduled execution, starts task containers, mints session identities and writes the log. |
 | Gateway | Host, `semagentic.gateway` | Reads model and tool-provider keys from the keychain and runs credentialed tools. |
@@ -249,8 +249,7 @@ in, the identity it is registered at the gateway under, the config chain that
 decides what it runs with, and starting and ending it. **Nothing in it writes
 to a client** — it produces events and returns status, and who is watching is
 not its business. That is what lets a turn outlive the tab that started it, and
-it is why `run_graph` is handed its `send` and `approver` rather than reaching
-for them.
+why `run_graph` takes a `send` callback.
 
 `GraphRunner` uses that `send` callback for the same stream as a node's runtime
 events: it reports `agent_started`, forwards the node's own events, reports
@@ -627,22 +626,10 @@ names are unique across the workflow, because the scheduler's record is keyed by
 name. The check that a workflow has an interactive task applies only to its
 conversation part, so a workflow that is nothing but a chain is valid.
 
-**Every task in a chain runs in `auto`.** Nobody is attached when a schedule
-comes due, so `ask` would refuse every gated tool call (§5.2 of the architecture).
-Root passes `auto` as the run's
-`config`, whatever `WorkflowSettings.permissions` says. That setting is the
-conversations' mode, and a chain's existence does not change it. Chains are
-allowed on any channel, because nothing they do reaches a chat directly: an
-event starts a pass in each chat's own conversation, which runs in that
-conversation's mode.
-
-A conversation supervisor applies the permission mode from its workflow
-snapshot before any explicit run override. In `ask` mode, a child sends a
-tool approval request to root. Root exposes it as live state on the browser
-conversation's job and routes a decision back to that child. A decision must
-match the job and the pending approval identifier. Without an attached
-browser, root denies the request. Prompts are cleared when the conversation
-ends or the browser disconnects.
+**Task grants apply to every run.** The supervisor resolves the same tool list
+for a scheduled chain, a voice call, a typed conversation and a task test. Each
+recipient of a scheduled event runs with its own grants. No turn waits for
+the editor to approve a tool call.
 
 **What the scheduler remembers is root's own file.** `.semagentic/schedules.json`
 holds, per schedule, the time up to which its due times have been dealt with, its
@@ -687,8 +674,8 @@ leaves that run's record frozen, and `restore` marks it ended.
 does all of it, and no supervisor does, because what is published serves every
 conversation and a supervisor works for one. A task publishes when
 `NodeSpec.publishes` is true: it is an agent whose `allowed_tools` names
-`PublishFiles` (`PUBLISH_TOOL`). An absent `allowed_tools` gives every other tool
-but not this one, because what a task publishes is read in every conversation.
+`PublishFiles` (`PUBLISH_TOOL`). Publishing requires an explicit grant because the published files
+are available across conversations.
 Root stages `publishing/<task>/` in the
 folder of each conversation or scheduled run that runs the task, in
 `ConversationSupervisors._start`, before the child starts. It is mounted
@@ -702,8 +689,7 @@ the supervisor gave the node a `publish_dir`. The tool copies one file the node
 can read into `/publish` under the file's own name. `WorkspacePath` lets the
 file tools read `/publish` and refuses their writes there, so the tool is the
 one way a model puts a file in it. `Bash` can still write the folder, since the
-path check is a guardrail and not the boundary (architecture §2.2). The tool
-asks for approval under `ask`, like `WriteFiles`. Six constraints shape publishing:
+path check is a guardrail and not the boundary (architecture §2.2). Six constraints shape publishing.
 
 - A reader never sees a half-written file, so the task writes in a folder
   readers cannot see, and a version goes out whole. `publish` copies the folder
@@ -1697,10 +1683,8 @@ tags alone — everything in the stylesheet has already followed the attribute.
 omission. A key like that would run a command on the machine the *client* is on;
 for a page that machine is the browser, and the same key here could only mean
 running commands on the supervisor's host, outside the sandbox that exists to contain
-exactly that. There is no command line at all now: the model, the tools and the
-permission mode are controls, and what they send is `save_graph` and
-`set_config` — the same verbs over the same seam that `/model` and
-`/permissions` sent.
+exactly that. The editor writes the model and tool grants to the workflow with
+`save_graph`.
 
 **The page reports its own half of the log.** The supervisor is the only
 process that writes the log, so every other process has to say what it saw:
@@ -1887,10 +1871,7 @@ requests*, asks its transport to interrupt the waiting read. Then:
 | Waiting for a request | The read ends as end-of-input, the loop leaves, and the teardown runs. |
 | Inside a turn | The turn finishes. Its events and result reach the client unchanged; the flag is read at the top of the loop, so the stop is the next thing after that result. |
 
-The read is deliberately left alone during a turn: an approval round-trip asks
-the client and waits for the answer on that same connection, and a read cut
-short there is not a stop but a silent refusal of whatever the model asked to
-do. The interrupt happens after the loop instead, where it also tells
+During a turn, the interrupt happens after the loop, where it also tells
 `_drain_client_logs` that no more entries are coming — on a connection this end
 is closing, there is no end-of-input arriving on its own.
 
@@ -1985,16 +1966,7 @@ Three things follow, and each is a piece of `Supervisor`:
 
 **One attachment at a time, and the newest wins.** `_bind` displaces the
 previous one, telling it `{"type": "detached"}` first so a page that has been
-taken over says so instead of going quiet. One view means an approval has
-exactly one place to go, which two would make ambiguous.
-
-**An approval with nobody attached is refused.** `_ask_approval` waits on a
-mailbox the reading thread fills, in `APPROVAL_POLL` steps rather than
-indefinitely, and gives up as soon as there is no attachment. A mutation gated
-on a person is not assumed when there is no person: the turn carries on with
-the call denied, exactly as it would had they said no. Permissions set to
-`auto` never reach here — the runtime does not ask — so an unattended session
-runs as freely as its permissions already said it could.
+taken over says so instead of going quiet.
 
 **Ending is asked for.** Since leaving no longer ends a session, `shutdown`
 does, and it is the only thing that does apart from the server stopping.
@@ -2174,6 +2146,16 @@ messages at shutdown, leaving the record in place. At launch with
 was active. Root reports a locked store or workflow validation failure and
 continues serving the editor with the server stopped.
 
+The editor asks the author to type `Bash` when granting it and collects any
+outstanding confirmations for loaded tasks before sending `start_server`.
+Root checks the saved workflow against the task names in `confirmed_bash`
+and records only the tasks actually granted Bash in `running.json`. The
+record stays local to the project. Both startup paths check those grants
+and the approved MCP tool names before arming schedules or accepting input.
+Workflow defaults and task exclusions apply to both checks. The editor
+connection holds author authority. Visitor connections cannot send these
+requests.
+
 `--status-file` reports the version, `server_running`, the channel, the count
 of conversations with running containers, and the next scheduled time.
 `workflow_running` is an alias for existing status readers.
@@ -2323,21 +2305,19 @@ design draws (§1.2, §4.2).
 
 What the runtime holds instead is
 `GatewayToolCatalog` — `GatewayToolDescriptor` records of name, description, JSON
-schema, and the `requires_approval`, `parallelizable` and `preapproved` flags. A
-descriptor has no `call` to reach by accident. The runtime advertises those tools
-to the model and gates them by permission mode like its own, except that `ask`
-does not ask before a `preapproved` one. An invocation travels to the
+schema and the `parallelizable` flag. A descriptor has no `call` method.
+The runtime shows the task only its granted tools. An invocation travels to the
 gateway over the same JSON-lines protocol as everything else, carrying the session
 token.
 
-Every tool declares its schema, whether it mutates (`requires_approval`), and
+Every tool declares its schema and
 whether it is safe to fan out (`parallelizable`). The registry dispatches by name;
 unknown names raise `ToolError`, which the loop turns into an `is_error` tool
 result the model can recover from.
 
 **Calls that are safe to overlap run together.** `Agent._call_groups` splits one
 response's calls into groups in the order asked: each run of consecutive calls
-to `parallelizable` tools that need no approval is one group, and every other
+to `parallelizable` tools is one group, and every other
 call is a group of its own, so a call that changes something stays ordered
 against everything around it. A group's calls are all reported, then run on a
 thread pool, then their results are reported in the order asked; clients pair a
@@ -2482,8 +2462,12 @@ call. The gateway holds it as a `SessionGrant`.
   `Session` in root calls it directly, and a child supervisor's `RootLink`
   reaches it through `RootServices`. The child sends the node's two lists and
   root adds the rest.
-- **A grant is a snapshot.** A server approved or removed while a conversation
-  runs changes nothing for the sessions already registered.
+- **A grant is a snapshot.** While the workflow server runs, root refuses
+  new Bash and MCP grants, MCP settings changes, reviews and approvals.
+  Removing a grant leaves already registered sessions unchanged. A changed
+  tool list seen during review prevents startup with that server's tools
+  until the author approves it. The gateway independently checks the live
+  fingerprint before a session's first call.
 - **The grant also names the node's indexes**, each as a source folder's name
   and the path of its index file ([Source indexes](#source-indexes)).
 - **Removing a server takes its tools out of every task.** `McpAdmin` calls
@@ -2494,8 +2478,11 @@ call. The gateway holds it as a `SessionGrant`.
   so its next save does not write them back.
 - **`invoke` is checked against the node's lists for every gateway tool**,
   built-in ones included. The runtime checks the same lists, but it shares its
-  sandbox with whatever the model makes `Bash` do. A missing `allowed_tools`
-  is no list, which is every tool. A session that has ended may call nothing.
+  sandbox with whatever the model makes `Bash` do. Before registering a session, `Session._cfg_for` resolves a
+  missing tool list to `Emit`, file read and search tools, `TodoWrite`, web
+  search and fetch, and document search where available. Shell, file writes,
+  edits, publishing and MCP tools require explicit grants. A session that has
+  ended may call nothing.
 - **`describe` answers every built-in tool to every session, and an MCP tool
   only to a session granted it.** The runtime refuses to start on an empty
   catalog, so a node granted only `Emit` still has to be told about
@@ -2516,8 +2503,8 @@ call. The gateway holds it as a `SessionGrant`.
 Every MCP tool is described with `requires_approval` and `preapproved` both
 true. Nothing in the protocol says reliably whether a tool changes anything; a
 server's own annotations are its claim. `preapproved` records the operator's
-approval on the server's page, so an `ask` session can call its granted MCP
-tools without another prompt. The task's tool grants limit which calls it can make.
+approval on the server's page. The gateway checks the approved definitions
+and the task's grants before executing a tool.
 
 ### Approval, and the fingerprint
 
@@ -2648,8 +2635,7 @@ call and passes either named arguments or a single dictionary, as registered.
 
 `runtime/code_tool.py` registers names such as `CodeTool__add` in the workspace
 registry. The shared grant is `CodeTool`, added automatically for a configured
-entrypoint and filtered by `disallowed_tools`. The registry applies the same
-approval rules used for deferring a Bash call. The stdio client bounds requests
+entrypoint and filtered by `disallowed_tools`. The stdio client bounds requests
 and replies and closes the child when the session ends.
 The wrapper checks basic object, array, scalar and required-field schemas.
 
@@ -3896,7 +3882,7 @@ session cannot be read back with the ReadFiles tool, and its images are not pass
 
 **GPT-Live's tools are called by a second model, and `LiveCall` cannot tell.** GPT-Live has no tool
 calls of its own. Its session uses Responses delegation: it hands work to `_RESPONSES_MODEL` over the same
-connection, on the same key and host. The adapter offers that model what `LiveCall._offered` returns, and
+connection, on the same key and host. The adapter offers that model the task's granted tools, and
 reads each of its function calls as `ToolCall`. So a call takes the path every voice model's does, through
 `_call_tool` and `Agent._dispatch`. The result goes back as `function_call_output`, followed by `response.create`,
 because a result alone does not resume that model. Parallel calls are off, because a call runs its tools one
@@ -3913,22 +3899,9 @@ no transcript text either way. Audio does not count: on real calls its traffic m
 call ended. A pause in the middle of what someone is saying splits their turn, which costs a second
 chat bubble and nothing else.
 
-**A voice model has the task's tools on a call, except any that cannot run with nobody there to ask.**
-`approve` reads stdin for its one answer, and on a call stdin carries the audio, so reaching it would
-discard the audio and any hang-up. `LiveCall._offered` leaves out each tool `Agent.can_run_unattended`
-rules out because `asks_approval` says it would stop to ask. `_run_tool` refuses
-one that would ask if a model names it anyway, and `_dispatch` uses the same `asks_approval`, so the two
-cannot disagree. A task with `permissions: auto` therefore has all its tools, and one on `ask` has those
-that need no approval, such as `WebSearch` and `ReadFiles`. For a voice task, `RuntimeServer.status` reports the
-same list as `tool_names`.
-
-**A ticked tool that a call cannot run is a workflow problem.** Left out silently, it would look like a tool
-the model does not have. `NodeSpec.tools_a_call_cannot_run` finds these from `allowed_tools` and the workflow's
-`permissions`, and `GraphSpec._voice_problems` reports `voice_tools_need_auto`, which stops the workflow being started
-like any other problem. A built-in tool says whether it asks, task code tools require approval, and
-external MCP tools are approved on their server's page. A test in `test_voice_runtime.py` holds this
-to what `Agent.can_run_unattended` does. A task with no `allowed_tools` is given every tool and has named none,
-so it is not reported.
+**Calls use the task's grants.** `LiveCall` offers the definitions from
+`Agent._tool_defs` and runs requests through `Agent._dispatch`. This checks
+the grant even if a model names a tool it was never offered.
 
 **A command run by `Bash` gets no stdin.** The runtime's stdin carries every frame the supervisor sends,
 and on a call that includes the audio and `call_end`. A command that inherited it could read them.

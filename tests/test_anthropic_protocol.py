@@ -236,7 +236,7 @@ def test_agent_preserves_signed_thinking_for_tool_followup(monkeypatch, tmp_path
     monkeypatch.setattr(anthropic_mod._requester, "post_stream", fake_post_stream)
     agent = Agent(provider=anthropic_mod.AnthropicProvider(),
                   registry=ToolRegistry.default(), system="test", model=MODEL,
-                  permissions="auto", allowed_tools=["ReadFiles"])
+                  allowed_tools=["ReadFiles"])
     events = list(agent.run(1, "Read note.txt"))
 
     assert len(requests) == 2

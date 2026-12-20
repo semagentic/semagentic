@@ -14,7 +14,6 @@ workflow:
     suspended_timeout_minutes: 90
     max_saved_conversations: 64
     egress_allowlist: []
-    permissions: ask
   nodes:
   - kind: agent
     description: Paul

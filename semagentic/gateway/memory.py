@@ -209,8 +209,5 @@ def _row(name: str, description: str, properties: dict, required: list, *, paral
         "name": name,
         "description": description,
         "input_schema": {"type": "object", "properties": properties, "required": required},
-        # They read and write only this person's own memory, in this
-        # conversation, as the conversation itself would.
-        "requires_approval": False,
         "parallelizable": parallel,
     }

@@ -42,7 +42,6 @@ class SupervisorClient:
         # to say; this end only speaks the protocol over what it is handed.
         self.transport = transport
         self._seq = 0
-        self._pending_approval_ids: set[int] = set()
         # Whether this connection has been opened. Not the same question as
         # whether the transport is: the supervisor was serving before this
         # client existed, and opening is this end deciding to speak to it.
@@ -143,17 +142,6 @@ class SupervisorClient:
         """One turn on the session this connection started, as a stream of events."""
         return self.events("run_turn", {"prompt": prompt})
 
-    def send_approval(self, approval_id: int, approved: bool) -> None:
-        request_id = self._next_id()
-        self._pending_approval_ids.add(request_id)
-        self._send(
-            {
-                "id": request_id,
-                "method": "approval_decision",
-                "params": {"approval_id": approval_id, "approved": bool(approved)},
-            }
-        )
-
     # -- the wire -----------------------------------------------------------
 
     def _next_id(self) -> int:
@@ -204,9 +192,6 @@ class SupervisorClient:
             while True:
                 msg = self._read()
                 mid = msg.get("id")
-                if mid in self._pending_approval_ids and msg.get("type") == "result":
-                    self._pending_approval_ids.discard(mid)
-                    continue
                 if mid != request_id:
                     continue
                 if msg.get("type") == "event":

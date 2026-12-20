@@ -48,12 +48,14 @@ from ..graph.problems import Problem, problem_details
 from ..graph.spec import (
     Edge,
     GraphSpec,
+    NodeKind,
     NodeSpec,
     valid_node_name,
 )
 from ..graph.workflow_config import read_workflow, write_workflow
 from ..graph.workflow_settings import WorkflowSettings
 from ..index.store import index_path, index_root
+from ..mcp.spec import TOOL_PREFIX
 from ..relay.spec import CHAT_SERVER
 from ..runtime.errors import EigenError, GraphError
 from ..home import INSTANCE_FILE, project_root
@@ -414,6 +416,25 @@ def open_graph(graph_path: Optional[str] = None) -> dict:
     return read_graph(graph_path).to_authored()
 
 
+def grants_needing_review(graph: GraphSpec) -> set[tuple[str, str]]:
+    """Effective grants requiring author review, including inherited grants."""
+    grants = set()
+    for name, node in graph.nodes.items():
+        if node.kind != NodeKind.AGENT:
+            continue
+        config = {**graph.defaults, **node.config}
+        for key in ("allowed_tools", "disallowed_tools"):
+            names = config.get(key)
+            if names is not None and (not isinstance(names, list) or not all(isinstance(t, str) for t in names)):
+                raise GraphError(f"Task '{name}' needs a list of tool names for {key}.",
+                                 code="supervisor.workspace.invalid_tool_list")
+        denied = config.get("disallowed_tools") or ()
+        for tool in config.get("allowed_tools") or ():
+            if (tool == "Bash" or tool.startswith(TOOL_PREFIX)) and tool not in denied:
+                grants.add((name, tool))
+    return grants
+
+
 def save_graph(params: dict, graph_path: Optional[str] = None, *, code_locked: bool = False) -> dict:
     """Write the authored graph: every node in it, and the file wiring them together.
 
@@ -434,6 +455,9 @@ def save_graph(params: dict, graph_path: Optional[str] = None, *, code_locked: b
         saved_code = {name: spec.code for name, spec in saved.nodes.items() if spec.code is not None}
         if incoming_code != saved_code:
             raise _code_read_only()
+        if grants_needing_review(graph) - grants_needing_review(saved):
+            raise GraphError("Stop the server before granting Bash or MCP tools.",
+                             code="supervisor.workspace.review_required")
     path = graph_paths(graph_path)
     names = sorted(graph.nodes)
     sources = _make_source_dirs(names)

@@ -308,7 +308,6 @@ task chain (§1.9).
      `MemoryListRecent`, `MemorySave`, `MemoryForget` and
      `MemoryUpdateProfile`. It has no `Emit`, no edges, no `PublishFiles`, and
      no web, shell or MCP tools.
-   - It runs in `auto`, because nobody is there to approve.
    - It runs for at most 30 minutes.
 
    The compaction task rewrites the profile, uses consistent categories, merges

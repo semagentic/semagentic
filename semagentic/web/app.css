@@ -891,7 +891,7 @@ option { background: var(--surface-2); color: var(--text-primary); }
 
 .empty { font-size: 14px; color: var(--text-muted); }
 
-.thinking-warning {
+.thinking-warning, .shell-warning {
   color: var(--text-warning);
   font-size: 13px;
   margin: 8px 0;
@@ -2104,36 +2104,6 @@ select.settings-input { width: auto; }
   font-size: 12px;
   color: var(--text-muted);
 }
-
-/* -- approvals ----------------------------------------------------------- */
-
-.approval {
-  border: 0.5px solid var(--text-warning);
-  background: var(--bg-warning);
-  border-radius: var(--radius);
-  padding: 10px 12px;
-  font-family: var(--font-mono);
-  font-size: 13px;
-}
-
-.approval .head {
-  color: var(--text-warning);
-  margin-bottom: 6px;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.approval pre {
-  margin: 0 0 10px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--text-primary);
-}
-
-.approval .buttons { display: flex; gap: 8px; }
-.approval .verdict { color: var(--text-secondary); }
-.job-approval:not(:empty) { margin: 8px 0; }
 
 .btn {
   display: inline-flex;

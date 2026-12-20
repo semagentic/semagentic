@@ -403,8 +403,8 @@ class _Recording(ScriptedBackend):
     configs: dict = {}
     prompts: dict = {}
 
-    def start_session(self, cfg, approver, endpoint, rid, network=None):
-        super().start_session(cfg, approver, endpoint, rid, network)
+    def start_session(self, cfg, endpoint, rid, network=None):
+        super().start_session(cfg, endpoint, rid, network)
         _Recording.configs[self.node] = cfg
 
     def run_turn(self, rid, prompt):

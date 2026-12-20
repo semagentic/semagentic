@@ -48,8 +48,8 @@ class FakeConversations:
     def open_users(self):
         return set(self.open)
 
-    def run_compaction(self, message, workflow, binding, config, limit_seconds):
-        self.compactions.append((message, workflow, binding, config))
+    def run_compaction(self, message, workflow, binding, limit_seconds):
+        self.compactions.append((message, workflow, binding))
         self.started.set()
         if not self.hold:
             self.compactor.compaction_finished(self.outcomes.get(binding.user_id, OUTCOME_PUBLISHED), "")
@@ -59,7 +59,7 @@ class FakeConversations:
         self.compactor.compaction_finished(OUTCOME_STOPPED, "")
 
     def compacted(self):
-        return [binding.user_id for _, _, binding, _ in self.compactions]
+        return [binding.user_id for _, _, binding in self.compactions]
 
 
 class Pass:
@@ -152,7 +152,7 @@ def test_memory_schedules_daily_passes_using_the_interactive_model_by_default(co
     user("someone", "Weekly sync")
     conversations = FakeConversations()
     assert Pass(conversations).run() == (COMPACTION_SCHEDULE, OUTCOME_DONE)
-    [(_, workflow, binding, _)] = conversations.compactions
+    [(_, workflow, binding)] = conversations.compactions
     assert workflow.nodes[COMPACTION_TASK].config["model"] == "test-chat-model"
     assert binding.grant.instructions == INSTRUCTIONS
 
@@ -375,10 +375,9 @@ def test_the_compaction_task_is_the_only_task_and_names_no_tools():
     conversations = FakeConversations()
     Pass(conversations).run()
 
-    [(_, workflow, binding, config)] = conversations.compactions
+    [(_, workflow, binding)] = conversations.compactions
     assert list(workflow.nodes) == [COMPACTION_TASK]
     assert workflow.nodes[COMPACTION_TASK].config["allowed_tools"] == []
     assert workflow.nodes[COMPACTION_TASK].config["model"] == COMPACTION["model"]
     assert binding.node == COMPACTION_TASK
     assert binding.user_id == someone
-    assert config["permissions"] == "auto"

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import re
@@ -525,49 +524,6 @@ def test_log_frames_are_never_themselves_logged(monkeypatch, tmp_path):
 
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     assert [e["message"]["method"] for e in entries] == ["status"]
-
-
-def test_an_approval_decision_is_logged_when_the_runtime_reads_it(monkeypatch, tmp_path):
-    """The approval round-trip is read outside the main loop, and still logged.
-
-    The runtime reads stdin in two places: the verb loop, and the blocking wait
-    inside ``approve``. Only the first used to log, which left the supervisor's
-    send of the decision with no matching receive anywhere — the one exchange
-    in the system that `tools/log_to_csv.py` could never pair, and so the one
-    hop with no measurable latency.
-    """
-    logger = _reload_logger()
-    log_path = tmp_path / "log.jsonl"
-    log_into(monkeypatch, str(tmp_path))
-
-    from semagentic.runtime.__main__ import _Session
-
-    writer = io.StringIO()
-
-    class AnsweringReader:
-        """Approves whatever it is asked, quoting the id it was asked with."""
-
-        def readline(self) -> str:
-            request = json.loads(writer.getvalue().splitlines()[-1])
-            return json.dumps(
-                {
-                    "rid": request["rid"],
-                    "method": "approval_decision",
-                    "params": {"approval_id": request["approval_id"], "approved": True},
-                }
-            ) + "\n"
-
-    assert _Session(AnsweringReader(), writer).approve(7, "WriteFiles", {"path": "x"}) is True
-
-    entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    asked = [e for e in entries if e["message"].get("type") == "approval_request"]
-    answered = [e for e in entries if e["message"].get("method") == "approval_decision"]
-
-    assert len(asked) == 1 and asked[0]["status"] == "send"
-    assert len(answered) == 1, "the decision the runtime read was never logged"
-    assert answered[0]["status"] == "receive"
-    assert (answered[0]["from"], answered[0]["to"]) == ("super", "agent")
-    assert answered[0]["message"]["params"]["approval_id"] == asked[0]["message"]["approval_id"]
 
 
 def _one_client_supervisor():

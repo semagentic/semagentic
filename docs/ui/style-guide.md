@@ -128,6 +128,13 @@ and status rows.
   route text readable when the viewer closes or fails. Wrap actions at narrow
   widths and keep the input and **End this chat** reachable.
 
+## User guide illustrations
+
+Use the Excalidraw style for every screen drawing in the [user guide](../user/users.md).
+Match the [existing illustrations](../user/images/) with handwritten labels,
+hand-drawn outlines and lightly hatched highlights. Use screenshots as
+references and check the finished drawing against the current controls.
+
 ## Verify a change
 
 Compare the edited screen with its reference in light and dark themes, at a

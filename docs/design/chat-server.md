@@ -29,7 +29,7 @@ written §n.n are [semagentic-architecture.md](semagentic-architecture.md)'s.
 New Chat server configurations use **Built-in**. Saved website
 configurations keep **External**. The separate **Chat** workflow input
 serves the operator in the editor. Both the editor and built-in visitor
-page support voice calls and interactive maps. Tool approvals stay in the editor.
+page support voice calls and interactive maps. Designers grant tools in the editor.
 
 ```
 Preview tab ────► /chat/ on the editor port ─► visitor.sock ─┐
@@ -983,9 +983,9 @@ way. A message's `account` and `email` reach root and no further: root maps
 the account to an opaque user id and binds that user's memory to the
 conversation ([memory.md](memory.md)). No task sees the account or the email.
 
-**A visitor is a channel sender, and nothing more.** A visitor cannot approve
-a tool or change the workflow (§1.7). Approvals are not delivered into a chat
-(§9.1).
+**Visitors can influence how an agent uses its grants.** Only the designer
+can change a task's tool list. The agent can use those tools without an
+operator present.
 
 ## Inside the install
 
@@ -1137,7 +1137,7 @@ they spend over a day ([Decisions still open](#decisions-still-open)).
 | A visitor loads someone else's image | **Get an image** answers only for an image in the cookie's own chat |
 | The store's site sends the relay huge or malformed answers | the relay's size, count and id checks; its proxy identity reaches only the store's host |
 | The store's site is broken into | the attacker can read the chats and pose as any visitor. They still cannot approve a tool, change the workflow, or make the install reach any other host. This is the same exposure as a chat server such as Telegram. |
-| A visitor tries to talk the workflow into misusing a tool | not new to this channel: visitors are hostile input (§1.1), approvals stay with the owner (§1.7) |
+| A visitor tries to talk the workflow into misusing a tool | not new to this channel: visitors are hostile input (§1.1), limit each task to the tools visitors should be able to influence |
 | The relay restarts and asks again from an older cursor | the cursor is checkpointed after each message, so the gap is one message at most; root drops a message it has already seen |
 
 ## What the store is responsible for
@@ -1190,8 +1190,6 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
 
 - **Interactive maps on store websites.** The external widget accepts static
   images. Only the installed built-in visitor page hosts the Mapbox viewer.
-- **Approvals in the chat.** Approvals go to the owner, never to a visitor
-  (§9.1).
 - **Stores on site builders.** Their owners cannot run server code. Someone
   would have to run a chat server for them, speaking this same protocol.
   Nothing in the install would change.

@@ -157,6 +157,21 @@ test("the MCP review approval button uses the shared green action style", () => 
   assert.match(html, /<button class="btn success" id="mcpApprove" type="button">Approve these 2 tools<\/button>/);
 });
 
+test("MCP settings and review are locked during startup and while the server runs", () => {
+  const run = editor();
+  run(`mcp.servers = [{name: "maps", url: "https://maps.example.com", host: "maps.example.com", tools: []}];
+       mcp.reviews.maps = {tools: [{name: "route"}]};`);
+  for (const state of ["serverTransition", "serverActive"]) {
+    const html = run(`session = {${state}: true};
+                     renderMcpServerPanel(document.getElementById("panel"), "maps");
+                     document.getElementById("panel").innerHTML`);
+    assert.match(html, /Stop the server before/);
+    for (const id of ["mcpApprove", "mcpReview", "mcpSave"]) {
+      assert.match(html, new RegExp('id="' + id + '" type="button" disabled'));
+    }
+  }
+});
+
 test("Add task in the empty panel uses the next-step style and adds a task when clicked", () => {
   const run = editor();
   run("addTask = () => { workflow.tasks.push({ node: 'task-1' }); }; drawDetail();");

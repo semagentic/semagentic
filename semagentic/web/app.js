@@ -162,7 +162,6 @@ class Connection {
     this.nextId = 0;
     this.pending = new Map();   // id -> {resolve, reject}
     this.turn = null;           // {id, rid, onEvent, resolve, reject}
-    this.ignored = new Set();   // ids whose result is not awaited
     this.onShutdown = () => {};
     this.onClose = () => {};
     this.onDetached = () => {};  // another page took this session over
@@ -389,17 +388,6 @@ class Connection {
     this.socket.send(JSON.stringify({ method: "call_audio", params: { node, data }, unlogged: true }));
   }
 
-  /** Answer an approval request. Its own result is acknowledgement, not news. */
-  sendApproval(approvalId, approved) {
-    const id = ++this.nextId;
-    this.ignored.add(id);
-    this._send({
-      id,
-      method: "approval_decision",
-      params: { approval_id: approvalId, approved: Boolean(approved) },
-    });
-  }
-
   _dispatch(raw) {
     let msg;
     try {
@@ -452,11 +440,6 @@ class Connection {
     }
 
     const id = msg.id;
-
-    if (id !== undefined && this.ignored.has(id)) {
-      if (msg.type === "result") this.ignored.delete(id);
-      return;
-    }
 
     const turn = this.turn;
     if (turn && id !== undefined && id === turn.id) {
@@ -604,8 +587,6 @@ function updateJob(frame) {
   job.ended = frame.ended;
   job.lastActive = frame.last_active;
   job.run.status = frame.status;
-  const approvalChanged = job.approval?.approval_id !== frame.approval?.approval_id;
-  job.approval = frame.approval || null;
   // Root sends no `call_ended` for a conversation it stops, and the microphone is still open.
   if (statusChanged && (frame.status === "ended" || frame.status === "frozen") &&
       typeof endCallFor === "function") endCallFor(frame.job_id);
@@ -636,10 +617,9 @@ function updateJob(frame) {
   // swallow a click that is half done.
   if (watching) {
     if (ev && session.workflowView) session.workflowView.handle(ev);
-    if (approvalChanged) paintJobApproval(job);
     // Ending turns the chat read-only: the prompt box and End this chat go.
     if (statusChanged && frame.status === "ended") renderDetail();
-    else if (statusChanged || approvalChanged) paintJobState(job);
+    else if (statusChanged) paintJobState(job);
   } else if (view.panel === "jobs") {
     refreshJobRow(job);
   }
@@ -665,7 +645,7 @@ function restoreJobs(snapshot) {
     return { jobId: entry.job_id, channel: jobChannel(entry.channel), senderLabel: entry.sender_label,
       conversationLabel: entry.conversation_label,
       seq: entry.seq, revision: entry.revision, started: entry.started, ended: entry.ended,
-      lastActive: entry.last_active, approval: entry.approval || null, run };
+      lastActive: entry.last_active, run };
   }).filter(Boolean);
   const kept = session.jobs.filter((job) => !present.has(job.jobId) &&
     (!job.run || job.revision > (snapshot.revision || 0)));
@@ -971,7 +951,6 @@ async function enterApp() {
       setState("working", "starting " + nodeFromUrl());
       session.status = await conn.request("start_session", {
         node: nodeFromUrl(),
-        config: { permissions: workflow.permissions },
       });
       session.node = session.status.node || nodeFromUrl();
       adoptExistingNode(session.node);
@@ -1251,7 +1230,6 @@ class TurnView {
       case "output":         return this._output(ev.output || {});
       case "notice":         return;
       case "turn_done":      return this._done(ev);
-      case "approval_request": return this._approval(ev);
       case "call_started":   return this._plain("Call started", "system");
       case "call_ended":     return this._plain("Call ended", "system");
       case "call_failed":    return this._plain(serverErrorText(ev.detail, ev.code || ""), "system bad");
@@ -1467,69 +1445,6 @@ class TurnView {
     div.append(body);
     append(div);
   }
-
-  /** The one event that is a question rather than a report.
-   *
-   * The turn is blocked in the supervisor until this is answered, which is why
-   * the card replaces itself with the verdict: an approval that looks
-   * answerable twice would leave the user waiting on a decision already made.
-   */
-  _approval(ev) {
-    this._reset();
-    append(approvalCard(ev, this.nodeName, (approved) => session.conn.sendApproval(ev.approval_id, approved)));
-  }
-}
-
-function approvalCard(ev, node, answer) {
-  const card = document.createElement("div");
-  card.className = "approval";
-  if (node) {
-    const label = document.createElement("div");
-    label.className = "msg-label";
-    label.textContent = node;
-    card.append(label);
-  }
-
-  const head = document.createElement("div");
-  head.className = "head";
-  head.append(iconEl("alert-triangle"), document.createTextNode(`Approve ${ev.tool_name || "tool"}?`));
-
-  const detail = document.createElement("pre");
-  const input = ev.input && typeof ev.input === "object" ? ev.input : {};
-  detail.textContent = ev.tool_name === "Bash" && typeof input.command === "string"
-    ? input.command : JSON.stringify(input, null, 2);
-
-  const buttons = document.createElement("div");
-  buttons.className = "buttons";
-  const approve = document.createElement("button");
-  approve.type = "button";
-  approve.className = "btn primary";
-  approve.textContent = "Approve";
-  const deny = document.createElement("button");
-  deny.type = "button";
-  deny.className = "btn";
-  deny.textContent = "Deny";
-  buttons.append(approve, deny);
-  const verdict = document.createElement("div");
-  verdict.className = "verdict";
-  verdict.setAttribute("role", "status");
-  card.append(head, detail, buttons, verdict);
-
-  const decide = async (approved) => {
-    approve.disabled = deny.disabled = true;
-    verdict.textContent = "";
-    try {
-      await answer(approved);
-      buttons.remove();
-      verdict.textContent = approved ? "Approved" : "Denied";
-    } catch (error) {
-      verdict.textContent = errorText(error);
-      approve.disabled = deny.disabled = false;
-    }
-  };
-  approve.onclick = () => decide(true);
-  deny.onclick = () => decide(false);
-  return card;
 }
 
 /** Draw the events of a graph run in one continuous, node-labeled transcript. */
@@ -2662,11 +2577,6 @@ async function startTest(task, seed = "") {
     session.status = await session.conn.request("start_session", {
       node: task.node,
       test: true,
-      // Only what belongs to the run. The model, its limits and the tools are
-      // the node's own and were just written into its spec, so sending them
-      // here as well would be a second, session-wide copy that the next task's
-      // session would inherit.
-      config: { permissions: workflow.permissions },
     });
     await refreshRecentModels(session.conn);
     session.node = task.node;
@@ -2676,7 +2586,7 @@ async function startTest(task, seed = "") {
     await catchUp(session.conn, task.node);
     say(
       `session started · ${session.status.node || task.node} · ${modelLabel(session.status.model)} · ` +
-      `${session.status.provider_kind} · permissions ${session.status.permissions}`,
+      `${session.status.provider_kind}`,
       "system"
     );
     if (seed.trim()) await submit(seed);
@@ -2981,7 +2891,6 @@ const NEW_JOB_STATUS = { text: "new", tone: "success" };
 
 /** What a job's status is called and how its dot looks: one answer for the list and the chat. */
 function jobStatus(job) {
-  if (job?.approval) return { text: "Needs approval", tone: "running" };
   const run = job ? job.run : null;
   return run ? JOB_STATUS[run.status] || JOB_STATUS.running : NEW_JOB_STATUS;
 }
@@ -3006,18 +2915,6 @@ function paintJobState(job) {
   const shown = el("jobState");
   if (!shown || !job || view.panel !== "run" || view.jobId !== job.jobId) return;
   paintStatus(shown, jobStatus(job), "");
-}
-
-function paintJobApproval(job) {
-  const host = el("jobApproval");
-  if (!host) return;
-  host.replaceChildren();
-  const approval = job?.approval;
-  if (approval) {
-    host.append(approvalCard(approval, approval.node, (approved) => session.conn.request("workflow_approval_decision", {
-      job_id: job.jobId, approval_id: approval.approval_id, approved,
-    })));
-  }
 }
 
 /** What a channel job's conversation is called.
@@ -3211,13 +3108,11 @@ function renderWorkflowRun(panel, jobId) {
     header +
     '<div class="dt-body">' +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
-    '<div id="jobApproval" class="job-approval" aria-live="polite"></div>' +
     promptInput +
     footer + '</div></div>';
 
   chat.msgs = el("chatMsgs");
   if (clean) chat.msgs.classList.add("conversation-only");
-  paintJobApproval(job);
 
   // Replay the client mirror of the server transcript after rebuilding the panel.
   session.workflowView = new WorkflowView(job?.channel || "");
@@ -3301,6 +3196,24 @@ function renderWorkflowRun(panel, jobId) {
   };
 }
 
+// A playbook can request Bash, but cannot carry the author's confirmation.
+const confirmedBash = new WeakMap();
+
+async function confirmBash(tasks) {
+  const names = tasks.map((task) => "<strong>" + esc(task.name || task.node) + "</strong>" +
+    (task.name && task.name !== task.node ? " (" + esc(task.node) + ")" : "")).join(", ");
+  const confirmed = await confirmByTyping({
+    title: "Allow shell commands?",
+    body: names + " can run arbitrary shell commands in the sandbox without asking again. " +
+      "Visitor messages can influence commands that change workspace files, read mounted data " +
+      "and contact allowed hosts.",
+    word: "Bash",
+    action: "Allow Bash",
+  });
+  if (confirmed) for (const task of tasks) confirmedBash.set(task, task.node);
+  return confirmed;
+}
+
 /** Save the workflow, then start its server on the configured channel. */
 async function startServer() {
   const conn = session.conn;
@@ -3321,6 +3234,12 @@ async function startServer() {
     setState("working", "saving workflow");
     await saveWorkflow(conn);
     saved = true;
+    const shell = workflow.tasks.filter((task) => task.agent.tools?.includes("Bash"));
+    const pending = shell.filter((task) => confirmedBash.get(task) !== task.node);
+    if (pending.length && !await confirmBash(pending)) {
+      setState("idle", "server not started");
+      return;
+    }
     // Already unlocked at attach in the ordinary case. Asked again because a
     // relay that restarted since then has its own copy of the store locked.
     if ((await conn.request("needs_unlock", {})).needed && (await unlockSecretsStore()) === null) {
@@ -3328,7 +3247,7 @@ async function startServer() {
       return;
     }
     setState("working", "starting server");
-    await conn.request("start_server", {});
+    await conn.request("start_server", shell.length ? {confirmed_bash: shell.map((task) => task.node)} : {});
     started = true;
     session.serverActive = true;
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
@@ -3414,7 +3333,7 @@ async function sendChatPrompt(jobId) {
     // Accepted is all this answers. The pass's events, and its end, arrive as
     // updates to the job (`updateJob`).
     const reply = await session.conn.runGraph(
-      { config: { permissions: workflow.permissions }, inputs: runInputs, job_id: jobId }
+      { inputs: runInputs, job_id: jobId }
     );
     // During a call it has gone into the call instead of waiting.
     if (queued && !(reply && reply.in_call)) say("Queued. It runs after the current work finishes.", "system");
@@ -3434,25 +3353,6 @@ async function sendChatPrompt(jobId) {
       return;
     }
     render();
-  }
-}
-
-/** Send the workflow's permission mode to a session already running.
- *
- * Called by the Settings panel. A permission mode belongs to the run rather
- * than to a node's spec, so it travels as a config override — which is the
- * same thing `start_session` sends and the reason it is the only key there.
- */
-async function applyPermissions() {
-  if (!session.conn || !session.node) return;
-  if (session.status.permissions === workflow.permissions) return;
-  try {
-    session.status = await session.conn.request("set_config", {
-      config: { permissions: workflow.permissions },
-    });
-    if (view.panel === "settings") renderDetail();
-  } catch (e) {
-    console.warn("could not apply permissions:", e.message || e);
   }
 }
 

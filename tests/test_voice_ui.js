@@ -389,7 +389,7 @@ function appPage() {
     document: { getElementById: () => null },
     LOCAL_INPUT: "local",
     console,
-    workflow: { recentModels: [], input: "local", permissions: "auto" },
+    workflow: { recentModels: [], input: "local" },
     view: { panel: "run", jobId: "job-1" },
   });
   vm.runInContext(read("messages.js"), context);
@@ -415,17 +415,6 @@ test("a call is drawn in the chat, and none of its events shows as raw data", ()
   assert.ok(texts.includes("hello") && texts.includes("hi"));
   assert.equal(page.said.filter((s) => /bad/.test(s[1])).length, 0, "a call needs no Emit to have answered");
   assert.ok(!texts.some((t) => t.startsWith("{")));
-});
-
-test("a tool a call cannot run is said as what it does, not by its internal name", () => {
-  const page = appPage();
-  page.run(`
-    globalThis.toolLabel = (name) => ({ Bash: "Run shell commands", WriteFiles: "Write files" })[name] || name;
-  `);
-  const said = page.run(`friendlyProblem({ code: "voice_tools_need_auto", text: "t",
-    params: { task: "front", tools: "Bash,WriteFiles", permissions: "ask" } })`);
-  assert.ok(said.includes("run shell commands") && said.includes("write files"));
-  assert.ok(!said.includes("Bash"));
 });
 
 test("a typed pass that sent nothing is still told so after a call", () => {

@@ -2,8 +2,7 @@
 
 Exact string replacement in a file. ``old_string`` must occur exactly once
 unless ``replace_all`` is set; otherwise the edit is rejected so the model
-must supply more surrounding context. Mutating → requires approval under
-``ask`` mode."""
+must supply more surrounding context."""
 
 from __future__ import annotations
 
@@ -19,9 +18,6 @@ class EditTool(Tool):
         "(including whitespace) and be unique in the file unless `replace_all` "
         "is true. Fails if the string is absent or ambiguous."
     )
-
-    def requires_approval(self, input: dict) -> bool:
-        return True
 
     def input_schema(self) -> dict:
         return {

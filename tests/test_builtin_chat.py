@@ -713,7 +713,13 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay)
     code, _ = create_invite("chat_server")
     spec, = project.mcp_servers
     write_server(spec)
-    tools, _ = normalize_tools("mapbox", [MAP_TOOL])
+    # The visitor exercises the interactive map, but the playbook also grants
+    # the navigator these six tools for finding places and preparing routes.
+    tools, _ = normalize_tools("mapbox", [MAP_TOOL, *(
+        {"name": name, "description": name, "inputSchema": {"type": "object"}}
+        for name in ("directions_tool", "ground_location_tool", "place_details_tool",
+                     "reverse_geocode_tool", "search_and_geocode_tool", "static_map_image_tool")
+    )])
     approve_server(spec, tools)
     fingerprint = tools_hash(tools)
     tool = "mcp__mapbox__render_map_tool"
