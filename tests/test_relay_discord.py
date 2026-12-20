@@ -341,8 +341,9 @@ def test_send_refuses_a_conversation_that_is_not_a_channel_id():
     channel = DiscordChannel()
     channel._ctx = _ctx(http=http).ctx
 
-    with pytest.raises(ProviderError, match="not a channel id"):
+    with pytest.raises(ProviderError) as raised:
         channel.send(OutboundMessage("discord", "777/../../users/@me", "hello"))
+    assert raised.value.code == "plugins.discord.discord_conversation_id_not"
     assert http.calls == []
 
 

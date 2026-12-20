@@ -37,8 +37,9 @@ def test_workflow_rejects_unknown_version(tmp_path):
     path = tmp_path / "workflow.yaml"
     path.write_text("format: semagentic.workflow\nversion: 0.2\n", encoding="utf-8")
 
-    with pytest.raises(GraphError, match="unsupported workflow version"):
+    with pytest.raises(GraphError) as raised:
         load_workflow(path)
+    assert raised.value.code == "graph.workflow_config.unsupported_workflow_version_expected"
 
 
 def test_workflow_rejects_unsafe_yaml(tmp_path):
@@ -48,8 +49,9 @@ def test_workflow_rejects_unsafe_yaml(tmp_path):
         encoding="utf-8",
     )
 
-    with pytest.raises(GraphError, match="not valid YAML"):
+    with pytest.raises(GraphError) as raised:
         load_workflow(path)
+    assert raised.value.code == "graph.workflow_config.not_valid_yaml"
 
 
 def test_workflow_rejects_duplicate_nodes(tmp_path):
@@ -67,8 +69,9 @@ nodes:
         encoding="utf-8",
     )
 
-    with pytest.raises(GraphError, match="duplicate node"):
+    with pytest.raises(GraphError) as raised:
         load_workflow(path)
+    assert raised.value.code == "graph.workflow_config.duplicate_node"
 
 
 def test_workflow_writer_does_not_emit_json_sidecars(tmp_path):

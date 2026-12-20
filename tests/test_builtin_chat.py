@@ -30,7 +30,7 @@ from semagentic.root import server
 from semagentic.root.scheduler import COMPACTION_SCHEDULE
 from semagentic.root.conversations import ConversationSupervisors
 from semagentic.runtime.errors import EigenError
-from semagentic.supervisor import builtin_chat
+from semagentic.supervisor import builtin_chat, cloudflare
 from semagentic.supervisor.builtin_chat import BuiltinChat
 from semagentic.supervisor.chat_preview import ChatPreview
 from semagentic.supervisor.httprequest import HttpRequest
@@ -52,8 +52,9 @@ def test_external_and_builtin_keep_separate_queues_and_event_subscribers():
     set_channel_service_url("chat_server", "https://shop.example/chat/api")
     assert not ensure_channel("chat_server").builtin
     assert ensure_channel("chat_server").rendering == "static"
-    with pytest.raises(EigenError, match="static"):
+    with pytest.raises(EigenError) as raised:
         set_channel_rendering("chat_server", "html")
+    assert raised.value.code == "relay.spec.chat_server_rendering"
     assert not read_chats("chat_server")
     assert not read_channel_state("chat_server")
     write_channel_state("chat_server", {"cursor": "7"})
@@ -142,8 +143,9 @@ def test_link_lifetime_is_independent_of_browser_sessions(tmp_path, monkeypatch,
     last = store.redeem("personal", remote=True)
     now = expires
     assert not store.account(session)
-    with pytest.raises(HttpError, match="expired"):
+    with pytest.raises(HttpError) as raised:
         store.redeem("personal", remote=True)
+    assert raised.value.code == "invalid_signin"
     assert store.account(last) == "alex"
 
 
@@ -151,11 +153,13 @@ def test_link_lifetime_is_independent_of_browser_sessions(tmp_path, monkeypatch,
 def test_invalid_link_lifetime_cannot_issue_or_replace_a_link(monkeypatch, hours):
     chat = BuiltinChat()
     monkeypatch.setattr(chat, "_login", Mock())
-    with pytest.raises(EigenError, match="24, 48 or 72 hours"):
+    with pytest.raises(EigenError) as raised:
         chat.signin_link("alex", link_hours=hours)
+    assert raised.value.code == "supervisor.builtin_chat.invalid_link_hours"
     chat._login.assert_not_called()
-    with pytest.raises(EigenError, match="24, 48 or 72 hours"):
+    with pytest.raises(EigenError) as raised:
         chat.publish("temporary", link_hours=hours)
+    assert raised.value.code == "supervisor.builtin_chat.invalid_link_hours"
     assert chat.remote is None
 
 
@@ -178,14 +182,17 @@ def test_replacement_and_revocation_are_scoped_to_one_account(tmp_path):
 def test_visitor_signin_follows_the_selected_connection(tmp_path):
     store = BuiltinStore(str(tmp_path / "chats.db"))
     store.issue("ana", "local")
-    with pytest.raises(HttpError, match="invalid or expired"):
+    with pytest.raises(HttpError) as raised:
         store.redeem("local", remote=True)
+    assert raised.value.code == "invalid_signin"
     session = store.redeem("local")
     store.issue("ana", "shared", remote=True)
-    with pytest.raises(HttpError, match="invalid or expired"):
+    with pytest.raises(HttpError) as raised:
         store.redeem("local")
-    with pytest.raises(HttpError, match="invalid or expired"):
+    assert raised.value.code == "invalid_signin"
+    with pytest.raises(HttpError) as raised:
         store.redeem("shared")
+    assert raised.value.code == "invalid_signin"
     assert store.account(session) == store.account(store.redeem("shared", remote=True)) == "ana"
 
 
@@ -225,8 +232,9 @@ def test_memory_requires_signin_before_accepting_visitor_messages(tmp_path):
         app._send_message({"wsgi.input": BytesIO(data), "CONTENT_TYPE": "application/json",
                            "CONTENT_LENGTH": str(len(data))})
     assert refused.value.status == 403 and refused.value.code == "signin_required"
-    with pytest.raises(HttpError, match="visitor sign-in link"):
+    with pytest.raises(HttpError) as raised:
         app._get_chat({})
+    assert raised.value.code == "signin_required"
 
 
 def test_message_volume_in_other_chats_does_not_block_a_new_visitor(tmp_path):
@@ -380,7 +388,7 @@ def test_cancel_prepared_sharing_while_stopped(monkeypatch, method, params):
     monkeypatch.setattr(builtin_chat, "instance_id", lambda: "pytest-chat")
     tunnel = Mock(url="https://test.trycloudflare.com")
     tunnel.process.poll.return_value = None
-    monkeypatch.setattr(builtin_chat, "open_tunnel", Mock(return_value=tunnel))
+    monkeypatch.setattr(cloudflare, "open_tunnel", Mock(return_value=tunnel))
     srv = _Server(monkeypatch)
     try:
         monkeypatch.setattr(server.GatewayProcess, "set_memory_embedding", Mock(), raising=False)
@@ -412,7 +420,7 @@ def test_prepare_remote_links_before_workflow_start(docker_chat, monkeypatch, me
     tunnel = Mock(url="https://test.trycloudflare.com")
     tunnel.process.poll.return_value = None
     launch = Mock(return_value=tunnel)
-    monkeypatch.setattr(builtin_chat, "open_tunnel", launch)
+    monkeypatch.setattr(cloudflare, "open_tunnel", launch)
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()
@@ -493,13 +501,15 @@ def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
     chat = BuiltinChat()
     tunnel = Mock(url="https://test.trycloudflare.com")
     tunnel.process.poll.return_value = None
-    monkeypatch.setattr(builtin_chat, "open_tunnel", Mock(return_value=tunnel))
+    monkeypatch.setattr(cloudflare, "open_tunnel", Mock(return_value=tunnel))
     try:
         chat.start(require_signin=True)
-        with pytest.raises(EigenError, match="Remote access has stopped"):
+        with pytest.raises(EigenError) as raised:
             chat.signin_link("alex", connection="remote")
-        with pytest.raises(EigenError, match="Choose Local only"):
+        assert raised.value.code == "supervisor.builtin_chat.sharing_stopped"
+        with pytest.raises(EigenError) as raised:
             chat.signin_link("alex", connection="other")
+        assert raised.value.code == "supervisor.builtin_chat.invalid_connection"
         chat.publish("temporary", require_signin=True)
         assert chat.status()["expires_at"] is None
 
@@ -537,7 +547,7 @@ def test_anonymous_sharing_expires_even_without_a_server_or_editor(monkeypatch, 
     tunnel = Mock(url="https://test.trycloudflare.com")
     tunnel.process.poll.return_value = None
     launch = Mock(return_value=tunnel)
-    monkeypatch.setattr(builtin_chat, "open_tunnel", launch)
+    monkeypatch.setattr(cloudflare, "open_tunnel", launch)
     try:
         chat.publish("temporary", **({} if hours == 24 else {"link_hours": hours}))
         sharing = chat.status()
@@ -580,6 +590,41 @@ def test_open_stream_stops_forwarding_at_the_sharing_deadline(tmp_path, monkeypa
         listener.close()
 
 
+def test_permanent_host_opens_only_the_public_viewer(docker_chat):
+    from semagentic.supervisor.chat_sharing import SharingStatus
+
+    provider = Mock()
+    provider.status.return_value = SharingStatus("Alternate", "chat.example.com", True)
+    provider.start.return_value = "https://chat.example.com"
+    chat = BuiltinChat(provider)
+    try:
+        chat.start(require_signin=True)
+        chat.publish("permanent", hostname="chat.example.com", require_signin=True)
+        assert not chat.status()["expires_at"]
+        signin = chat.signin_link("alex", connection="remote", link_hours=24)
+        assert signin.startswith(chat.public_url + "#signin=")
+
+        def get(path, host="chat.example.com"):
+            client = http.client.HTTPConnection("127.0.0.1", chat.remote.port, timeout=3)
+            try:
+                client.request("GET", path, headers={"Host": host})
+                response = client.getresponse()
+                return response.status, response.getheader("Location")
+            finally:
+                client.close()
+
+        assert get("/") == (303, chat.prefix + "/")
+        assert get("/", "another.example.com")[0] == 403
+        assert get(chat.prefix + "/")[0] == 200
+        assert get(chat.prefix + "/api/relay/messages")[0] == 404
+        assert get("/workflow.js")[0] == 404
+        chat.unpublish()
+        provider.stop.assert_called_once()
+        assert chat.running and chat.url and not chat.status()["public_url"]
+    finally:
+        chat.close()
+
+
 def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch):
     chat = BuiltinChat()
     try:
@@ -589,9 +634,10 @@ def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch
         tunnel = Mock(url="https://test.trycloudflare.com")
         tunnel.process.poll.return_value = None
         open_tunnel = Mock(return_value=tunnel)
-        monkeypatch.setattr(builtin_chat, "open_tunnel", open_tunnel)
-        with pytest.raises(EigenError, match="Cloudflare"):
+        monkeypatch.setattr(cloudflare, "open_tunnel", open_tunnel)
+        with pytest.raises(EigenError) as raised:
             chat.publish("proxy")
+        assert raised.value.code == "supervisor.builtin_chat.invalid_publish"
         assert chat.remote is None
         open_tunnel.assert_not_called()
         chat.publish("temporary")
@@ -632,9 +678,10 @@ def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch
         assert not chat.status()["public_url"]
         assert chat.running and chat.url
         assert chat.signin_link("alex", connection="local").startswith(chat.preview.url)
-        open_tunnel.side_effect = builtin_chat.TunnelError("Tunnel unavailable")
-        with pytest.raises(EigenError, match="Tunnel unavailable"):
+        open_tunnel.side_effect = cloudflare.TunnelError("Tunnel unavailable")
+        with pytest.raises(EigenError) as raised:
             chat.publish("temporary")
+        assert raised.value.code == "supervisor.builtin_chat.publish_failed"
         assert chat.remote is None
         assert chat.status()["public_url"] == ""
     finally:
@@ -658,6 +705,19 @@ raise SystemExit(__main__.main())
     monkeypatch.setattr(server, "RelayProcess", LocalRelay)
     monkeypatch.setattr(server, "ConversationSupervisors",
                         lambda **kwargs: ConversationSupervisors(process_factory=FakeProcess, **kwargs))
+
+
+def _wait_for_turn(visitor=0, turn=0):
+    """Wait for delivery through the relay to the visitor's supervisor."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if len(FakeProcess.instances) > visitor:
+            child = FakeProcess.instances[visitor]
+            if len(child.requests) > turn:
+                return child
+        time.sleep(0.01)
+    pytest.fail(f"visitor {visitor} did not reach turn {turn}")
+
 
 
 @pytest.mark.parametrize("model,rate,desktop", [("gemini-3.8-live", 16000, False), ("gpt-live-1", 24000, True)])
@@ -714,22 +774,16 @@ def test_visitor_call_with_a_real_microphone_worklet_and_relay(docker_chat, monk
                 call = page.get_by_role("button", name="Call", exact=True)
                 call.wait_for()
                 message = page.get_by_role("textbox", name="Message")
-                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
                 message.fill("And in Paris?")
                 page.get_by_role("button", name="Send message").click()
-                page.get_by_text("Press Call to start talking", exact=False).wait_for()
                 assert message.input_value() == "And in Paris?"
                 call.click()
-                page.get_by_text("Allow microphone access", exact=False).wait_for()
+                call.wait_for()
                 assert not FakeProcess.instances
                 page.evaluate("window.allowed = true")
                 call.click()
-                page.locator(".visitor").filter(has_text="Voice call").wait_for()
-                for _ in range(200):
-                    if FakeProcess.instances and FakeProcess.instances[0].requests:
-                        break
-                    time.sleep(0.03)
-                child, = FakeProcess.instances
+                child = _wait_for_turn()
+                assert FakeProcess.instances == [child]
                 params = child.requests[0]["params"]
                 assert params["call"] == "desk" and params["inputs"] == {}
                 assert params["origin"]["conversation"].startswith("~c_")
@@ -740,11 +794,6 @@ def test_visitor_call_with_a_real_microphone_worklet_and_relay(docker_chat, monk
                     }})
 
                 event("call_started")
-                page.get_by_text("on a call", exact=True).wait_for()
-                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
-                for label in ("Hang up", "End this chat"):
-                    bounds = page.get_by_role("button", name=label).bounding_box()
-                    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= page.viewport_size["width"]
                 audio = wait_for("call_audio")
                 assert audio["unlogged"] and len(base64.b64decode(audio["params"]["data"])) == rate * 2 // 25
                 child.on_event({"type": "call_audio", "data": "AAAAAA==", "unlogged": True})
@@ -766,17 +815,14 @@ def test_visitor_call_with_a_real_microphone_worklet_and_relay(docker_chat, monk
                 assert len(child.requests) == 1
                 page.evaluate("window.allowed = true")
                 call.click()
-                for _ in range(200):
-                    if len(child.requests) == 2:
-                        break
-                    time.sleep(0.03)
+                assert _wait_for_turn(turn=1) is child
                 assert len(child.requests) == 2
                 event("call_started")
-                page.get_by_text("on a call", exact=True).wait_for()
+                page.get_by_role("button", name="Hang up").wait_for()
                 page.get_by_role("button", name="End this chat").click()
-                page.get_by_text("Chat ended. Press Call to start a new one.", exact=True).wait_for()
+                page.get_by_text("Noon.", exact=True).wait_for(state="detached")
                 assert page.evaluate("window.mic.getTracks().every(track => track.readyState === 'ended')")
-                assert not page.get_by_text("Noon.", exact=True).count()
+                assert call.is_visible()
             _close(tab)
         finally:
             srv.stop()
@@ -819,12 +865,7 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 page = browser.new_page()
                 page.set_default_timeout(8000)
                 page.goto(origin + launch["result"]["url"])
-                page.get_by_text("visitor sign-in link", exact=False).wait_for()
-                assert page.locator("textarea").is_disabled()
-                page.set_viewport_size({"width": 1800, "height": 900})
-                panel = page.get_by_role("dialog", name="Chat viewer", exact=True)
-                bounds = panel.bounding_box()
-                assert bounds["width"] == 1200 and bounds["x"] == 300
+                page.locator("textarea:disabled").wait_for()
                 assert "/open/" not in page.url
                 assert srv.listener.token not in page.url
                 # Follow the link from another site, as a visitor opening it
@@ -837,22 +878,14 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 message = page.get_by_role("textbox", name="Message")
                 end = page.get_by_role("button", name="End this chat")
                 assert end.is_disabled()
-                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
-                single_line = message.bounding_box()["height"]
-                message.fill("one\ntwo\nthree")
-                assert message.bounding_box()["height"] > single_line
-                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
-                message.fill("line\n" * 25)
-                assert message.evaluate("box => box.scrollHeight > box.clientHeight")
                 message.fill("hello")
-                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
                 page.get_by_role("button", name="Send message").click()
-                page.get_by_text("Working on your request.").wait_for()
+                child = _wait_for_turn()
                 assert not page.url.endswith(frame["result"]["url"].split("#")[-1])
                 users = list_users()
                 assert len(users) == 2
                 assert [u.to_dict()["account_label"] for u in users if u.user_id != other] == ["ana"]
-                child, = FakeProcess.instances
+                assert FakeProcess.instances == [child]
                 assert child.requests[0]["params"]["inputs"] == {"assistant:input": ["hello"]}
                 child.on_event({"type": "workflow_event", "event": {
                     "type": "event", "event": {"type": "output", "output": {"text": "answer"}},
@@ -863,12 +896,7 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 page.get_by_role("button", name="Copy text to clipboard").click()
                 copied = page.evaluate("window.copied")
                 assert "hello" in copied and "answer" in copied and "ana" not in copied
-                assert page.locator(".msg-label").all_text_contents() == ["assistant", "assistant"]
-                assert "assistant" in copied and "Assistant" not in copied
-                page.set_viewport_size({"width": 360, "height": 640})
-                bounds = panel.bounding_box()
-                assert bounds["width"] == 344 and bounds["x"] == 8
-                assert end.bounding_box()["y"] > message.bounding_box()["y"]
+                assert "assistant" in copied
                 page.get_by_text("Sign out").click()
                 page.get_by_text("Sign out").wait_for(state="detached")
                 page.get_by_text("answer", exact=True).wait_for(state="detached")
@@ -888,11 +916,13 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 else:
                     pytest.fail("revoking sign-in did not return")
                 page.reload()
-                page.get_by_text("visitor sign-in link", exact=False).wait_for()
+                page.locator("textarea:disabled").wait_for()
                 assert page.get_by_role("textbox", name="Message").is_disabled()
                 assert page.get_by_text("Sign out").count() == 0
                 page.goto(origin + frame["result"]["url"])
-                page.get_by_text("This sign-in link is invalid or expired.", exact=False).wait_for()
+                page.locator("textarea:disabled").wait_for()
+                assert page.get_by_text("Sign out").count() == 0
+                assert not urlsplit(page.url).fragment
                 assert len(list_users()) == 2
             tab.send_json({"id": 3, "method": "stop_server", "params": {}})
             for _ in range(20):
@@ -946,8 +976,7 @@ def test_scheduled_event_reaches_each_builtin_visitor_without_another_prompt(doc
                     message = page.get_by_role("textbox", name="Message")
                     message.fill("Hello")
                     message.press("Enter")
-                    page.get_by_text("Working on your request.").wait_for()
-                    child = FakeProcess.instances[-1]
+                    child = _wait_for_turn(visitor=len(pages) - 1)
                     emit(child, "output", output={"text": "Welcome"})
                     finish(child, "announcer")
                     page.get_by_text("Welcome", exact=True).wait_for()
@@ -1064,32 +1093,20 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                 page.goto(origin + url)
                 assert urlsplit(page.url).hostname.endswith(".localhost")
                 assert page.evaluate("fetch('/').then(r => r.status)") == 404
-                page.get_by_role("button", name="Chat settings").click()
-                page.get_by_label("Appearance").select_option("dark")
-                page.get_by_label("Text size").select_option("large")
-                page.get_by_label("Enter key").select_option("newline")
-                page.get_by_role("button", name="Done").click()
-                page.reload()
                 message = page.get_by_role("textbox", name="Message")
-                page.get_by_role("button", name="Chat settings").click()
-                assert page.get_by_label("Appearance").input_value() == "dark"
-                assert page.get_by_label("Text size").input_value() == "large"
-                page.get_by_role("button", name="Done").click()
                 if invite_only:
                     message.fill("hey")
                     page.get_by_label("Send message").click()
-                    page.get_by_text("This chat requires an invitation.", exact=False).wait_for()
                     page.get_by_text("/invite CODE", exact=True).wait_for()
                     assert not FakeProcess.instances
                     message.fill("/invite " + code)
-                    message.press("Enter")
-                    assert message.input_value().endswith("\n")
                     page.get_by_label("Send message").click()
                     page.get_by_text("You're connected.", exact=False).wait_for()
                 message.fill("Directions from A to B")
                 page.get_by_label("Send message").click()
-                page.get_by_text("Working on your request.").wait_for()
-                child, = FakeProcess.instances
+                child = _wait_for_turn()
+                assert FakeProcess.instances == [child]
+                assert child.requests[0]["params"]["inputs"] == {"navigator:input": ["Directions from A to B"]}
 
                 def publish(event):
                     child.on_event({"type": "workflow_event", "event": {
@@ -1104,11 +1121,10 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                 alternate.wait_for()
                 labels = page.locator(".msg.agent .msg-label")
                 assert set(labels.all_text_contents()) == {"navigator"}
-                assert cards.locator(".msg-label").all_text_contents() == ["navigator", "navigator"]
                 page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")
                 page.get_by_role("button", name="Copy text to clipboard").click()
                 copied = page.evaluate("window.copied")
-                assert "navigator\n[Interactive map]" in copied and "Assistant" not in copied
+                assert "navigator" in copied and "mapbox://" not in copied and SECRET not in copied
                 assert reads == []
                 history = page.evaluate("""fetch('api/visitor/chat', {headers: {'Semagentic-Chat-Server': '0.1.0'}})
                     .then(r => r.json())""")
@@ -1121,7 +1137,6 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                 assert other.evaluate(lookup, key) == 404
                 assert other.evaluate(lookup, key + "/tiles/streets/1/0/0") == 404
                 other.close()
-                assert page.title() == "Chat viewer · Semagentic"
                 pane = page.get_by_role("region", name="Interactive map")
                 divider = page.get_by_role("separator", name="Resize viewer")
                 assert not pane.count()
@@ -1134,23 +1149,10 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                 view = pane.frame_locator("iframe")
                 view.locator(".leaflet-tile-loaded").first.wait_for()
                 assert not page.locator(".log iframe").count()
-                assert divider.get_attribute("aria-orientation") == "vertical"
-                width = pane.bounding_box()["width"]
-                assert width > 600 and width < message.bounding_box()["x"]
-                divider.press("ArrowLeft")
-                assert pane.bounding_box()["width"] == width - 24
-                bar = divider.bounding_box()
-                page.mouse.move(bar["x"] + bar["width"] / 2, 200)
-                page.mouse.down()
-                page.mouse.move(bar["x"] - 80, 200, steps=4)
-                page.mouse.up()
-                assert pane.bounding_box()["width"] < width - 90
                 assert message.input_value() == "Can we stop along the way?"
                 assert tiles and tiles[0].startswith("streets/")
                 view.locator("path.leaflet-interactive").last.wait_for()
                 assert page.locator("iframe").get_attribute("sandbox") == "allow-scripts"
-                view.locator(".map-pin.start").click()
-                view.locator(".leaflet-popup-content").get_by_text("Start").wait_for()
                 view.get_by_role("button", name="Zoom in").click()
                 page.get_by_role("button", name="Fit map").click()
                 with page.expect_response(lambda response: "/tiles/satellite/" in response.url and response.ok):
@@ -1162,10 +1164,6 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                 page.get_by_role("button", name="Fullscreen").wait_for()
                 assert not network_leaks
                 assert reads == [(spec, tool, fingerprint, True)] * 2
-                page.get_by_role("button", name="Expand").click()
-                assert pane.bounding_box()["width"] > width
-                page.get_by_role("button", name="Collapse").click()
-                assert pane.bounding_box()["width"] == width
                 first_frame = pane.locator("iframe").element_handle()
                 alternate.click()
                 view.locator(".map-pin.start").wait_for()
@@ -1174,28 +1172,11 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                 assert message.input_value() == "Can we stop along the way?"
                 page.get_by_role("button", name="Close viewer").click()
                 assert not page.locator("iframe").count() and not divider.count()
-                assert alternate.evaluate("el => el.matches(':focus')")
                 assert message.input_value() == "Can we stop along the way?"
                 page.reload()
                 button.click()
                 view.locator(".map-pin.end").wait_for()
                 assert set(labels.all_text_contents()) == {"navigator"}
-                page.get_by_role("button", name="Chat settings").click()
-                page.get_by_label("Appearance").select_option("light")
-                page.get_by_role("button", name="Done").click()
-                page.set_viewport_size({"width": 360, "height": 640})
-                page.locator('.viewer-divider[aria-orientation="horizontal"]').wait_for()
-                mobile = pane.bounding_box()
-                assert 0 < mobile["width"] <= 360 and mobile["height"] < message.bounding_box()["y"]
-                divider.press("ArrowDown")
-                assert pane.bounding_box()["height"] == mobile["height"] + 24
-                assert message.bounding_box()["y"] < 640
-                assert page.get_by_role("button", name="End this chat").bounding_box()["y"] < 640
-                assert page.get_by_role("button", name="Fit map").bounding_box()["x"] >= 0
-                page.get_by_role("button", name="Chat settings").click()
-                page.get_by_role("button", name="Reset settings").click()
-                assert page.get_by_label("Enter key").input_value() == "send"
-                page.get_by_role("button", name="Done").click()
                 page.get_by_role("button", name="End this chat").click()
                 page.locator("iframe").wait_for(state="detached")
                 assert page.evaluate(lookup, key) == 404

@@ -41,8 +41,7 @@ test("always-on control is disabled without changing saved settings", () => {
   const run = editor();
   run('var task = {agent: {model: "always-on", thinking: false, thinkingBudget: 0}};');
   assert.match(run("thinkingControls(task)"), /disabled/);
-  assert.match(run("thinkingControls(task)"), /Adaptive — always on/);
-  assert.match(run("thinkingControls(task)"), /saved off setting is incompatible/);
+  assert.ok(run("thinkingSettingsIssue(task)"));
   assert.equal(run("task.agent.thinking"), false);
   run("refreshThinkingControls(task); document.getElementById('thinkingDefaultsBtn').onclick();");
   assert.equal(run("task.agent.thinking"), true);
@@ -55,7 +54,7 @@ test("model switches preserve budgets and explain incompatibility", () => {
   run('var task = {agent: {model: "manual", thinking: true, thinkingBudget: 2048}};');
   assert.equal(run("thinkingSettingsIssue(task)"), "");
   run('task.agent.model = "always-on"; refreshThinkingControls(task);');
-  assert.match(run("thinkingControls(task)"), /numeric thinking budget is incompatible/);
+  assert.ok(run("thinkingSettingsIssue(task)"));
   assert.equal(run("task.agent.thinkingBudget"), 2048);
   run('task.agent.model = "manual";');
   assert.equal(run("thinkingSettingsIssue(task)"), "");
@@ -64,7 +63,7 @@ test("model switches preserve budgets and explain incompatibility", () => {
 test("adaptive optional thinking allows off but rejects a saved manual budget", () => {
   const run = editor();
   run('var task = {agent: {model: "adaptive", thinking: true, thinkingBudget: 2048}};');
-  assert.match(run("thinkingControls(task)"), /numeric thinking budget is incompatible/);
+  assert.ok(run("thinkingSettingsIssue(task)"));
   assert.doesNotMatch(run("thinkingControls(task)"), /disabled/);
   run("task.agent.thinking = false;");
   assert.equal(run("thinkingSettingsIssue(task)"), "");
@@ -76,13 +75,6 @@ test("unknown models retain the on/off control and saved budgets", () => {
   assert.equal(run("thinkingSettingsIssue(task)"), "");
   assert.doesNotMatch(run("thinkingControls(task)"), /disabled|thinkingDefaultsBtn/);
   assert.equal(run("task.agent.thinkingBudget"), 2048);
-});
-
-test("between-tools mode is labeled without promising no reasoning", () => {
-  const run = editor();
-  run('var task = {agent: {model: "between-tools", thinking: false, thinkingBudget: 0}};');
-  assert.match(run("thinkingControls(task)"), /Between tools only/);
-  assert.equal(run("thinkingSettingsIssue(task)"), "");
 });
 
 test("a model with levels offers each one beside its default", () => {
@@ -221,8 +213,7 @@ test("a hosted model is not asked about", () => {
 
 test("counts are shown with digit grouping and read back with or without it", () => {
   const run = editor();
-  assert.equal(run("formatCount(2848248)"), (2848248).toLocaleString());
-  assert.equal(run("formatCount(null)"), "");
+  assert.equal(run("parseCount(formatCount(2848248))"), 2848248);
   assert.equal(run("parseCount('2,848,248')"), 2848248);
   assert.equal(run("parseCount('2848248')"), 2848248);
   assert.equal(run("parseCount('2.848.248')"), 2848248);

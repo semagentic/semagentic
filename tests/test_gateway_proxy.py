@@ -211,7 +211,7 @@ def test_the_control_channel_serves_no_tool_at_all(monkeypatch):
 
     reply = json.loads(fake_out.getvalue().strip())
     assert reply["ok"] is False
-    assert "not served on the control channel" in reply["error"]
+    assert reply["code"] == "gateway.worker.not_served_control_channel"
 
 
 def test_the_requester_holds_no_process_and_starts_nothing():

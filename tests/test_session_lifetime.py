@@ -561,7 +561,7 @@ def test_workflow_does_not_start_on_a_locked_keychain(monkeypatch):
         tab.send_json({"id": 1, "method": "start_server", "params": {}})
         reply = tab.read_json()
         assert reply["ok"] is False
-        assert "unlock the keychain" in reply["error"]
+        assert reply["code"] == "root.server.keychain_locked"
         assert all(specs == [] for specs, _cursors, _proxies in FakeRelayProcess.instances[0].configured)
         _close(tab)
     finally:

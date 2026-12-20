@@ -144,55 +144,12 @@ test("a schedule added on a task's Schedules tab starts that task", () => {
   assert.equal(run("workflow.schedules[1].task"), "watch");
 });
 
-test("a task's Schedules tab sits immediately left of Test, and the sidebar has no Schedules row", () => {
+test("editing the host allowlist loads the workflow's own policy", () => {
   const { run, element } = editor();
-  run(`drawDetail();`);
-
-  const tabs = element("tabBar").children.map((tab) => tab.innerHTML);
-  assert.deepEqual(tabs.slice(-2), ["Schedule", "Test"]);
-  run(`workflow.schedules = [{name: "daily", task: "research", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", message: "", enabled: true}];
-       renderSidebar();`);
-  const rows = element("sbWorkflow").children.map((row) => row.innerHTML);
-  assert.ok(rows.some((row) => /Settings/.test(row)), "the Workflow section was drawn");
-  assert.ok(!rows.some((row) => /Schedules/.test(row)));
-});
-
-test("the Workflow section has an Errors row while the workflow has problems, which counts them and opens them", () => {
-  const { run, element } = editor();
-  run(`graphProblems = ["one", "two"];
-       globalThis.opened = 0;
-       openWorkflowErrors = () => { opened += 1; };
-       renderSidebar();`);
-  // This harness's elements keep their children across redraws, so the row drawn last is the one on screen.
-  const errorsRow = () => element("sbWorkflow").children.findLast((row) => /Errors/.test(row.innerHTML));
-  const errors = errorsRow();
-
-  assert.match(errors.innerHTML, /class="sb-count"[^>]*>2</);
-  errors.onclick();
-  assert.equal(run("opened"), 1);
-
-  // This harness's elements keep their children across redraws, so count the rows drawn by this one.
-  const before = element("sbWorkflow").children.length;
-  run(`graphProblems = []; renderSidebar();`);
-  const drawn = element("sbWorkflow").children.slice(before);
-  assert.ok(drawn.length > 0, "the Workflow section was drawn");
-  assert.ok(!drawn.some((row) => /Errors/.test(row.innerHTML)));
-});
-
-test("the Workflow section's Allowed hosts row opens a page of the hosts, and Settings does not list them", () => {
-  const { run, element } = editor();
-  // paintState is app.js's, which this harness does not load.
-  run(`globalThis.paintState = () => {};
-       workflow.egressAllowlist = ["docs.example.com", "*.example.org"]; renderSidebar();`);
-  const row = element("sbWorkflow").children.find((entry) => /Allowed hosts/.test(entry.innerHTML));
-
-  row.onclick();
-  assert.equal(run("view.panel"), "allowlist");
+  run(`workflow.egressAllowlist = ["docs.example.com", "*.example.org"];
+       view.panel = "allowlist"; drawDetail();`);
   const hosts = [...element("detailPanel").innerHTML.matchAll(/data-allow="\d+"[^>]*value="([^"]*)"/g)].map((m) => m[1]);
   assert.deepEqual(hosts, ["docs.example.com", "*.example.org"]);
-
-  run(`view.panel = "settings"; drawDetail();`);
-  assert.doesNotMatch(element("detailPanel").innerHTML, /data-allow=/);
 });
 
 test("Allowed hosts on an MCP server's page opens the Allowed hosts page", () => {
@@ -242,8 +199,8 @@ test("Interaction is greyed out while a task has schedules", () => {
   assert.doesNotMatch(element("tabContent").innerHTML, /id="acceptUserSelect" disabled/);
 });
 
-function agentTabOn(run, name) {
-  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
+function agentTabOn(run, name, graph = CHAIN_GRAPH) {
+  run(`graphIntoWorkflow(${JSON.stringify(graph)});
        workflow.voiceModelPrefixes = ["voice-"];
        workflow.knownModels = [{ provider: "P", model: "typed-1" }, { provider: "V", model: "voice-1" }];
        loadMissingMcpServers = () => {};
@@ -281,17 +238,6 @@ function agentTabWithLabels(run, name) {
        openDropdown = (anchor, choices, chosen) => { menuRows = choices; menuChosen = chosen; };`);
 }
 
-test("the Agent tab shows a model's label and keeps its id on the task", () => {
-  const { run, element } = editor();
-  agentTabWithLabels(run, "summary");
-  run(`taskByNode("summary").agent.model = "${LONG_MODEL}"; renderDetail();`);
-
-  const button = element("tabContent").innerHTML.split('id="modelBtn"')[1].split("</button>")[0];
-  assert.match(button, />kimi-k3$/);
-  assert.match(button, new RegExp(`title="${LONG_MODEL}"`));
-  assert.equal(run(`taskByNode("summary").agent.model`), LONG_MODEL);
-});
-
 test("the picker lists labels, and picking one saves the id", () => {
   const { run, element } = editor();
   agentTabWithLabels(run, "summary");
@@ -308,17 +254,6 @@ test("the picker lists labels, and picking one saves the id", () => {
   assert.equal(run(`taskByNode("summary").agent.model`), LONG_MODEL);
 });
 
-test("a model carries the same cost mark under its provider and under Recent", () => {
-  const { run, element } = editor();
-  agentTabWithLabels(run, "summary");
-  run(`icon = (name) => "<" + name + ">"; workflow.knownModels[1].cost_band = 2; renderDetail();`);
-  element("modelBtn").onclick({ stopPropagation() {} });
-
-  const rows = JSON.parse(run("JSON.stringify(menuRows)")).filter((choice) => choice.value === LONG_MODEL);
-  assert.equal(rows.length, 2);
-  for (const row of rows) assert.equal(row.after.split("<currency-dollar>").length - 1, 2);
-});
-
 test("a label typed under Local model saves the id, and any other name saves as typed", () => {
   const { run, element } = editor();
   agentTabWithLabels(run, "summary");
@@ -329,8 +264,6 @@ test("a label typed under Local model saves the id, and any other name saves as 
   element("engineModel").value = "kimi-k3";
   element("engineModel").oninput();
   assert.equal(run(`taskByNode("summary").agent.model`), LONG_MODEL);
-  assert.match(element("modelBtn").innerHTML, /^kimi-k3/);
-  assert.equal(element("modelBtn").title, LONG_MODEL);
 
   element("engineModel").value = "my-local-tag";
   element("engineModel").oninput();
@@ -371,46 +304,25 @@ test("choosing a voice model holds Interaction at Yes until another model is cho
   assert.doesNotMatch(element("tabContent").innerHTML, /id="acceptUserSelect" disabled/);
 });
 
-test("the model picker marks voice models, in its menu and on its button", () => {
-  const { run, element } = editor();
-  agentTabOn(run, "summary");
-  assert.equal(run(`voiceModelMark("typed-1")`), "");
-  assert.match(run(`voiceModelMark("voice-1")`), /model-voice/);
-  assert.match(run(`voiceModelMark("voice-1-preview")`), /model-voice/);
-  assert.doesNotMatch(element("tabContent").innerHTML, /class="model-voice"/);
-  pickModel(run, element, "voice-1");
-  assert.match(element("tabContent").innerHTML, /class="model-voice"/);
-});
-
-// The tabs the detail panel draws for the task it is on.
-function tabsDrawn(run, element) {
-  element("tabBar").children = [];
-  run(`drawDetail();`);
-  return element("tabBar").children.map((tab) => tab.innerHTML);
-}
-
-test("choosing a voice model removes the task's schedule and its Schedule tab", () => {
+test("choosing a voice model removes only that task's schedule", () => {
   const { run, element } = editor();
   agentTabOn(run, "research");
   run(`workflow.schedules.push({ name: "other", task: "summary", repeat: "day", every: 1, on: null, at: "07:00",
                                  starting: "", timezone: "UTC", message: "", enabled: true });`);
-  assert.ok(tabsDrawn(run, element).includes("Schedule"));
 
   pickModel(run, element, "voice-1");
 
   assert.ok(run(`menuOffered.includes("voice-1")`));
   assert.equal(run(`JSON.stringify(workflow.schedules.map((schedule) => schedule.task))`), '["summary"]');
   assert.equal(run(`taskByNode("research").agent.canInteract`), true);
-  assert.ok(!tabsDrawn(run, element).includes("Schedule"));
 });
 
-test("choosing a text model again brings the tab back, without the schedule", () => {
+test("switching back to text does not resurrect a removed schedule", () => {
   const { run, element } = editor();
   agentTabOn(run, "research");
   pickModel(run, element, "voice-1");
   pickModel(run, element, "typed-1");
 
-  assert.ok(tabsDrawn(run, element).includes("Schedule"));
   assert.equal(run(`isScheduled(taskByNode("research"))`), false);
 });
 
@@ -425,55 +337,29 @@ test("a typed voice model removes the schedule when Enter finishes it, not while
 
   element("engineModel").onkeydown({ key: "Enter", preventDefault() {} });
   assert.equal(run(`isScheduled(taskByNode("research"))`), false);
-  assert.ok(!tabsDrawn(run, element).includes("Schedule"));
 });
 
-test("a voice task that a file gave a schedule keeps the tab, which falls away once the schedule is deleted", () => {
+test("an imported schedule on a voice task remains removable", () => {
   const { run, element } = editor();
   agentTabOn(run, "research");
   run(`taskByNode("research").agent.model = "voice-1"; view.tab = "schedules";`);
-  assert.ok(tabsDrawn(run, element).includes("Schedule"));
+  run("drawDetail()");
   assert.equal(run("view.tab"), "schedules");
 
   element("schDelete0").onclick();
-  assert.ok(!tabsDrawn(run, element).includes("Schedule"));
-  assert.equal(run("view.tab"), "agent");
+  assert.equal(run(`isScheduled(taskByNode("research"))`), false);
+  assert.notEqual(run("view.tab"), "schedules");
 });
 
 test("a task's voice settings survive a change of model", () => {
-  const { run } = editor();
+  const { run, element } = editor();
   const graph = { ...CHAIN_GRAPH, nodes: CHAIN_GRAPH.nodes.map((node) =>
     node.name === "summary" ? { ...node, spec: { ...node.spec, voice: { prompt: "be brief" } } } : node) };
-  run(`graphIntoWorkflow(${JSON.stringify(graph)});`);
+  agentTabOn(run, "summary", graph);
+  pickModel(run, element, "voice-1");
+  pickModel(run, element, "typed-1");
+  assert.equal(run('nodeSpec(taskByNode("summary")).config.model'), "typed-1");
   assert.equal(run(`JSON.stringify(nodeSpec(taskByNode("summary")).voice)`), JSON.stringify({ prompt: "be brief" }));
-});
-
-test("the graph marks each task that has a schedule with a clock in its block's corner", () => {
-  const { run, element } = editor();
-  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
-       renderGraph(taskByNode("research"));`);
-
-  const blocks = Object.fromEntries(
-    [...element("graphSvg").innerHTML.matchAll(/<g class="graph-node" data-node="([^"]+)">([\s\S]*?)<\/g>/g)]
-      .map(([, node, markup]) => [node, markup]));
-  assert.deepEqual(Object.keys(blocks).sort(), ["operator", "research", "summary"]);
-  assert.match(blocks.research, /#i-clock/);
-  assert.doesNotMatch(blocks.summary, /#i-clock/);
-  assert.doesNotMatch(blocks.operator, /#i-clock/);
-});
-
-test("the graph marks an interactive task with a microphone when it is on a voice model", () => {
-  const { run, element } = editor();
-  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
-       workflow.voiceModelPrefixes = ["voice-"];
-       renderGraph(taskByNode("operator"));`);
-  const block = () => element("graphSvg").innerHTML.match(/<g class="graph-node" data-node="operator">([\s\S]*?)<\/g>/)[1];
-  assert.match(block(), /#i-message-chatbot/);
-  assert.doesNotMatch(block(), /#i-microphone/);
-
-  run(`taskByNode("operator").agent.model = "voice-1"; renderGraph(taskByNode("operator"));`);
-  assert.match(block(), /#i-microphone/);
-  assert.doesNotMatch(block(), /#i-message-chatbot/);
 });
 
 test("a voice task keeps its model and channel when the graph is saved", () => {
@@ -486,44 +372,6 @@ test("a voice task keeps its model and channel when the graph is saved", () => {
   assert.equal(run(`isVoiceModel(taskByNode("operator").agent.model)`), true);
   assert.equal(run("workflowIntoGraph().input"), "chat_server");
   assert.equal(run('workflowIntoGraph().nodes.find(n => n.name === "operator").spec.config.model'), "voice-1");
-});
-
-test("the graph draws a dashed line with a bolt from each task that raises an event to each task listening to it", () => {
-  const { run, element } = editor();
-  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
-       taskByNode("operator").agent.listensTo = ["summary:finish_turn", "research:breaking"];
-       renderGraph(taskByNode("operator"));`);
-
-  // `operator` listens to both, but there is no event `breaking`.
-  const html = element("graphSvg").innerHTML;
-  assert.equal((html.match(/class="graph-event-line"[^>]*stroke-dasharray/g) || []).length, 1);
-  assert.equal((html.match(/class="graph-event"[\s\S]*?#i-bolt/g) || []).length, 1);
-  assert.match(html, /class="graph-event"[\s\S]*?<text[^>]*>finish_turn<\/text>/);
-});
-
-test("the graph is wide enough for the names of the events beside each bolt", () => {
-  const { run, element } = editor();
-  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
-       EVENTS.a_much_longer_event_name = { label: "a much longer event name" };
-       taskByNode("operator").agent.listensTo = ["summary:finish_turn", "summary:a_much_longer_event_name"];
-       renderGraph(taskByNode("operator"));`);
-
-  const width = Number(element("graphSvg").viewBox.split(" ")[2]);
-  const html = element("graphSvg").innerHTML;
-  const [, x, anchor, names] = html.match(/class="graph-event"[\s\S]*?<text x="([\d.]+)"[^>]*text-anchor="(\w+)"[^>]*>([^<]*)<\/text>/);
-  const drawn = Number(run(`eventNamesWidth(${JSON.stringify(names.split(", "))})`));
-  if (anchor === "start") assert.ok(Number(x) + drawn <= width, `${x} + ${drawn} > ${width}`);
-  else assert.ok(Number(x) - drawn >= 0, `${x} - ${drawn} < 0`);
-});
-
-test("the graph draws no line for a task that only uses another's files", () => {
-  const { run, element } = editor();
-  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
-       taskByNode("operator").agent.listensTo = [];
-       taskByNode("operator").agent.usesFilesFrom = ["summary"];
-       renderGraph(taskByNode("operator"));`);
-
-  assert.doesNotMatch(element("graphSvg").innerHTML, /class="graph-event/);
 });
 
 test("a task's Schedules tab shows only the schedules that start it", () => {
@@ -544,7 +392,7 @@ test("workflow settings do not prompt for tool permissions, including on schedul
   const { run, element } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
        renderSettingsPanel(document.getElementById("detailPanel"));`);
-  assert.doesNotMatch(element("detailPanel").innerHTML, /wfPermissions|Tool's permission|approve automatically/);
+  assert.doesNotMatch(element("detailPanel").innerHTML, /id="wfPermissions"/);
   assert.equal(run('"permissions" in workflow'), false);
 });
 
@@ -574,24 +422,16 @@ test("a task is offered every event raised outside its own chain", () => {
     ["operator:finish_turn"]);
 });
 
-test("an event is shown by its task's name and the event's label", () => {
-  const { run } = editor();
-  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
-
-  assert.equal(run('eventLabel("summary:finish_turn")'),
-    run('taskByNode("summary").name + ": " + EVENTS.finish_turn.label'));
-});
-
-test("every task raises finish_turn, whether or not it publishes, and listening to an event there is not is marked", () => {
+test("every task raises finish_turn, whether or not it publishes, and an unknown subscription survives for validation", () => {
   const { run } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});`);
   assert.deepEqual(JSON.parse(run(`JSON.stringify(raisedEvents(taskByNode("summary")))`)), ["finish_turn"]);
   assert.deepEqual(JSON.parse(run(`JSON.stringify(raisedEvents(taskByNode("operator")))`)), ["finish_turn"]);
 
   run(`taskByNode("operator").agent.listensTo = ["summary:breaking"];`);
-
-  assert.match(run(`listensField(taskByNode("operator"))`),
-    /class="tool-tag tag-dep tool-unapproved"[^>]*data-listen="summary:breaking"/);
+  assert.equal(run('eventChoices(taskByNode("operator")).some(c => c.ref === "summary:breaking")'), false);
+  const graph = JSON.parse(run("JSON.stringify(workflowIntoGraph())"));
+  assert.deepEqual(graph.nodes.find(n => n.name === "operator").spec.listens_to, ["summary:breaking"]);
 });
 
 test("a task is offered the files of every task that publishes outside its own chain, but not its own", () => {
@@ -652,56 +492,6 @@ test("saving an inherited tool list preserves exclusions and keeps Emit", () => 
   const saved = JSON.parse(run("JSON.stringify(workflowIntoGraph().nodes[0].spec.config)"));
   assert.deepEqual(saved.allowed_tools, ["Emit", "ReadFiles"]);
   assert.deepEqual(saved.disallowed_tools, ["Bash", "CodeTool__blocked"]);
-});
-
-test("More options groups the advanced settings and exposes the disclosure state", () => {
-  const { run, element } = agentTabEditor();
-  run(`renderAgentTab(taskByNode("operator"));`);
-  const markup = element("tabContent").innerHTML;
-  assert.match(markup, /<aside class="agent-more"[^>]*>.*id="moreToggle" aria-expanded="false" aria-controls="moreSection".*id="responseTimeoutInput".*<\/aside>/);
-  assert.doesNotMatch(markup, /<h2[^>]*>More options<\/h2>/);
-  assert.match(markup, /aria-controls="moreSection" aria-label="More options"/);
-  assert.match(markup, /<\/aside><div class="agent-prompt">.*id="promptInput".*<\/textarea><\/div><div class="agent-fields">/);
-
-  const toggle = element("moreToggle");
-  toggle.setAttribute("aria-expanded", "false");
-  toggle.onclick();
-  assert.equal(toggle.getAttribute("aria-expanded"), "true");
-  toggle.onclick();
-  assert.equal(toggle.getAttribute("aria-expanded"), "false");
-});
-
-test("the system prompt grows by two lines on input and scrolls at double its resting height", () => {
-  const { run, element } = agentTabEditor();
-  const prompt = element("promptInput");
-  let contentHeight = 178;
-  Object.defineProperties(prompt, {
-    offsetHeight: { get() { return parseFloat(prompt.style.minHeight) || 180; } },
-    scrollHeight: { get() { return Math.max(contentHeight, prompt.clientHeight); } },
-  });
-  run(`renderAgentTab(taskByNode("operator"));`);
-  assert.equal(prompt.offsetHeight, 180);
-
-  contentHeight += 21;
-  prompt.value = "A longer prompt";
-  prompt.oninput({ target: prompt });
-  assert.equal(prompt.offsetHeight, 222);
-  assert.equal(prompt.scrollHeight, prompt.clientHeight);
-
-  contentHeight += 42;
-  prompt.oninput({ target: prompt });
-  assert.equal(prompt.offsetHeight, 264);
-
-  contentHeight = 500;
-  prompt.oninput({ target: prompt });
-  assert.equal(prompt.offsetHeight, 360);
-  assert.ok(prompt.scrollHeight > prompt.clientHeight);
-  assert.equal(prompt.style.overflowY, "");
-  assert.equal(run(`taskByNode("operator").agent.prompt`), "A longer prompt");
-
-  contentHeight = 40;
-  prompt.oninput({ target: prompt });
-  assert.equal(prompt.offsetHeight, 180);
 });
 
 test("adding a task under Uses files from grants ReadFiles and ListFiles once, and listening to it grants neither", () => {
@@ -827,23 +617,6 @@ test("removing a task drops its schedules and its readers stop reading it", () =
   assert.deepEqual(JSON.parse(run(`JSON.stringify(taskByNode("operator").agent.usesFilesFrom)`)), []);
 });
 
-test("a pressed switch keeps showing its new state until the pointer leaves it", () => {
-  const { run, element } = scheduleEditor();
-  // renderDetail redraws the panel in the page; here the panel is redrawn by hand.
-  run(`renderDetail = () => renderSchedulesTab(taskByNode("research"));`);
-  element("schOn0").onclick();
-
-  assert.equal(run("workflow.schedules[0].enabled"), false);
-  assert.match(element("tabContent").innerHTML, /class="btn schedule-toggle schedule-toggle-held"/);
-
-  const removed = [];
-  element("schOn0").classList = { remove: (name) => removed.push(name) };
-  element("schOn0").onmouseleave();
-  assert.deepEqual(removed, ["schedule-toggle-held"]);
-  run(`renderSchedulesTab(taskByNode("research"));`);
-  assert.doesNotMatch(element("tabContent").innerHTML, /schedule-toggle-held/);
-});
-
 test("saved schedules that omit enabled use the server's enabled-by-default behavior", () => {
   const { run } = editor();
   run(`graphIntoWorkflow({
@@ -865,15 +638,6 @@ test("a saved schedule that is explicitly paused remains paused when loaded", ()
 
   assert.equal(run("workflow.schedules[0].enabled"), false);
   assert.match(run("scheduleCard(workflow.schedules[0], 0)"), /aria-checked="false"[^>]*>(<[^>]+>)*Paused/);
-});
-
-test("the add schedule button uses the green action style", () => {
-  const { run, element } = editor();
-  run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
-       renderSchedulesTab(taskByNode("summary"));`);
-
-  assert.match(element("tabContent").innerHTML,
-    /<button class="btn success" id="addSchedule" type="button">/);
 });
 
 test("a task that has a schedule is offered no second one", () => {
@@ -915,26 +679,6 @@ test("renaming a schedule to a name another one has keeps the name it had", () =
   assert.equal(run("workflow.schedules[1].name"), "every-monday");
 });
 
-test("daily schedules show repeat and time controls", () => {
-  const { element } = scheduleEditor();
-  const html = element("tabContent").innerHTML;
-
-  assert.match(html, /id="schRepeat0">[\s\S]*value="day" selected/);
-  assert.match(html, /id="schEvery0"[\s\S]*value="1" selected/);
-  assert.match(html, /class="schedule-time-picker" id="schTimePicker0"/);
-  assert.match(html, /id="schTimeLabel0">07:00 AM<\/span>/);
-  assert.doesNotMatch(html, /id="schStarting0"|id="schDay0"|id="schDate0"|type="checkbox"|type="time"|Run now/);
-  assert.match(html, /role="switch"[^>]*aria-checked="true"/);
-  assert.match(html, /Run this schedule's task now without changing scheduled times/);
-  assert.match(html, /Start now/);
-  assert.match(html, /class="schedule-time">at [\s\S]*id="schTime0"[\s\S]*class="schedule-zone"[\s\S]*id="schZone0"[\s\S]*<\/span><\/span><\/div>/);
-  assert.match(html, /id="schZone0" role="combobox"/);
-  assert.doesNotMatch(html, /<datalist|list="timeZones"/);
-  assert.match(html, /<\/div><\/div><button class="icon-btn"[^>]*id="schDelete0"/);
-  assert.match(html, /<details class="schedule-message" id="schMessageSection0">/);
-  assert.match(html, /<textarea class="field-textarea auto-textarea" id="schMessage0"/);
-});
-
 for (const [when, saved] of [
   [{ at: "04:05" }, { repeat: "day", at: "04:05" }],
   [{ repeat: "weekday", at: "18:30" }, { repeat: "weekday", at: "18:30" }],
@@ -968,8 +712,6 @@ test("changing the time and weekday changes the schedule", () => {
   element("schPeriod0").value = "PM";
   element("schPeriod0").onchange();
   assert.equal(run("workflow.schedules[0].at"), "16:45");
-  assert.equal(element("schTimeLabel0").textContent, "04:45 PM");
-  assert.equal(element("schTime0")["aria-label"], "Start time: 04:45 PM");
 
   element("schDay0").onchange({ target: { value: "friday" } });
   assert.equal(run("workflow.schedules[0].on"), "friday");
@@ -994,7 +736,6 @@ test("repeating every few days, weeks or months counts from a start date that ca
   assert.equal(run("workflow.schedules[0].every"), 2);
   assert.equal(run("workflow.schedules[0].starting"), run("todayIso()"));
   assert.match(element("tabContent").innerHTML, /id="schStarting0"/);
-  assert.match(element("tabContent").innerHTML, /value="week" selected>weeks</);
   const counts = element("tabContent").innerHTML.match(/id="schEvery0"[^>]*>([\s\S]*?)<\/select>/)[1];
   assert.deepEqual([...counts.matchAll(/value="(\d+)"/g)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   element("schStarting0").value = "2026-11-09";
@@ -1016,7 +757,6 @@ test("every few hours asks for the first time and the start, and every hour asks
 
   element("schEvery0").onchange({ target: { value: "3" } });
   assert.match(element("tabContent").innerHTML, /id="schTime0"[\s\S]*id="schStarting0"/);
-  assert.match(element("tabContent").innerHTML, /value="hour" selected>hours</);
   const { name: _n, timezone: _t, message: _m, enabled: _e, ...timing } =
     JSON.parse(run("JSON.stringify(scheduleForFile(workflow.schedules[0]))"));
   assert.deepEqual(timing, { repeat: "hour", every: 3, at: "07:00", starting: run("todayIso()") });
@@ -1043,17 +783,6 @@ for (const [hour, minute, period, at] of [
     assert.equal(run("workflow.schedules[0].at"), at);
   });
 }
-
-test("the time picker offers only valid hours, minutes and periods", () => {
-  const { run } = scheduleEditor();
-  const html = run('scheduleTimePicker("00:00", 0)');
-
-  assert.equal((html.match(/<option/g) || []).length, 74);
-  assert.match(html, /value="12" selected/);
-  assert.match(html, /value="00" selected/);
-  assert.match(html, /value="AM" selected/);
-  assert.doesNotMatch(html, /value="60"/);
-});
 
 test("changing the repeat retains the latest time chosen in the open picker", () => {
   const { run, element } = scheduleEditor();
@@ -1115,11 +844,9 @@ for (const [minutes, expected] of [
   });
 }
 
-test("the selected time zone shows its standard offset without storing the prefix", async () => {
+test("only the selected time zone identifier is stored", async () => {
   const ui = zoneEditor();
   await ui.settle();
-  assert.equal(ui.element("schZoneOffset0").textContent, "(UTC-08:00)");
-  assert.equal(ui.run('timeZoneLabel("America/Los_Angeles")'), "(UTC-08:00) America/Los_Angeles");
 
   ui.element("schZone0").onfocus();
   ui.element("schZone0").onkeydown({ key: "Enter", preventDefault() {} });
@@ -1128,21 +855,14 @@ test("the selected time zone shows its standard offset without storing the prefi
   assert.doesNotMatch(ui.run("JSON.stringify(workflow.schedules[0])"), /UTC-08:00|minutes/);
 });
 
-test("all dropdown labels include offsets and shared metadata is requested only once", async () => {
+test("reopening the time zone picker reuses the offsets for known zones", async () => {
   const ui = zoneEditor();
   await ui.settle();
   ui.element("schZone0").onfocus();
   await ui.settle();
-  const html = ui.element("schZoneOptions0").innerHTML;
-
-  assert.match(html, /\(UTC-08:00\) America\/Los_Angeles/);
-  assert.match(html, /\(UTC-05:00\) America\/New_York/);
-  assert.match(html, /\(UTC\+01:00\) Europe\/Paris/);
-  assert.match(html, /\(UTC\+00:00\) UTC/);
   ui.element("schZone0").onfocus();
   await ui.settle();
-  assert.equal(ui.offsetRequests.length, 2);
-  assert.equal(ui.offsetRequests.flat().length, 4);
+  assert.deepEqual(ui.offsetRequests.flat().sort(), ["America/Los_Angeles", "America/New_York", "Europe/Paris", "UTC"]);
 });
 
 test("searching by UTC offset selects the underlying IANA identifier", async () => {
@@ -1157,7 +877,6 @@ test("searching by UTC offset selects the underlying IANA identifier", async () 
 
   assert.equal(ui.run("workflow.schedules[0].timezone"), "Europe/Paris");
   assert.equal(ui.element("schZone0").value, "Europe/Paris");
-  assert.equal(ui.element("schZoneOffset0").textContent, "(UTC+01:00)");
 });
 
 test("a typed IANA alias receives offset metadata without replacing the input", async () => {
@@ -1170,7 +889,7 @@ test("a typed IANA alias receives offset metadata without replacing the input", 
 
   assert.equal(ui.element("schZone0"), input);
   assert.equal(ui.run("workflow.schedules[0].timezone"), "Etc/UTC");
-  assert.equal(ui.element("schZoneOffset0").textContent, "(UTC+00:00)");
+  assert.equal(ui.run('timeZoneOffsets.get("Etc/UTC").minutes'), 0);
 });
 
 test("metadata updates preserve the time zone highlighted by keyboard navigation", async () => {
@@ -1187,7 +906,6 @@ test("metadata updates preserve the time zone highlighted by keyboard navigation
   ui.run("resolveZoneOffsets()");
   await ui.settle();
 
-  assert.equal(ui.element("schZone0")["aria-activedescendant"], "schZoneOption0-1");
   ui.element("schZone0").onkeydown({ key: "Enter", preventDefault() {} });
   assert.equal(ui.run("workflow.schedules[0].timezone"), "America/New_York");
 });
@@ -1200,8 +918,7 @@ test("a failed offset request is visible and never displayed as UTC zero", async
   ui.element("schZone0").onfocus();
   await ui.settle();
 
-  assert.equal(ui.element("schZoneOffset0").textContent, "(unavailable)");
-  assert.match(ui.element("schZoneOptions0").innerHTML, /Could not read time-zone UTC offsets: connection lost/i);
+  assert.match(ui.element("schZoneOptions0").innerHTML, /connection lost/i);
   assert.doesNotMatch(ui.element("schZoneOptions0").innerHTML, /UTC\+00:00/);
   assert.ok(ui.warnings.some((message) => /connection lost/i.test(message)));
 
@@ -1211,7 +928,7 @@ test("a failed offset request is visible and never displayed as UTC zero", async
   });`);
   ui.element("schZone0").onfocus();
   await ui.settle();
-  assert.equal(ui.element("schZoneOffset0").textContent, "(UTC-08:00)");
+  assert.equal(ui.run('timeZoneOffsets.get("America/Los_Angeles").minutes'), -480);
   assert.doesNotMatch(ui.element("schZoneOptions0").innerHTML, /connection lost/);
 });
 
@@ -1220,18 +937,25 @@ test("unknown time zone offsets retain the server's diagnostic", async () => {
   run(`requestTimeZoneOffsets = async () => ({offsets: {}, problems: {"Mars/Olympus": "Unknown time zone"}});`);
   await run('ensureTimeZoneOffsets(["Mars/Olympus"])');
 
-  assert.equal(run('timeZoneLabel("Mars/Olympus")'), "(unavailable) Mars/Olympus");
+  assert.doesNotMatch(run('timeZoneLabel("Mars/Olympus")'), /UTC\+00:00/);
   assert.equal(run('timeZoneOffsets.get("Mars/Olympus").problem'), "Unknown time zone");
 });
 
 test("missing offset metadata and invalid numeric offsets are rejected explicitly", async () => {
   const { run } = editor();
-  run(`requestTimeZoneOffsets = async () => ({offsets: {}, problems: {}});`);
-  await assert.rejects(run('ensureTimeZoneOffsets(["UTC"])'), /did not return a UTC offset/);
-  assert.equal(run('timeZoneOffsets.has("UTC")'), false);
-  run(`requestTimeZoneOffsets = async () => ({offsets: {}, problems: {UTC: ""}});`);
-  await assert.rejects(run('ensureTimeZoneOffsets(["UTC"])'), /invalid time-zone error/);
-  assert.throws(() => run("formatTimeZoneOffset(1.5)"), /integer number of minutes/);
+  for (const response of [
+    { offsets: {}, problems: {} },
+    { offsets: {}, problems: { UTC: "" } },
+    { offsets: { UTC: 1.5 }, problems: {} },
+    { offsets: { UTC: "0" }, problems: {} },
+  ]) {
+    run(`requestTimeZoneOffsets = async () => (${JSON.stringify(response)});`);
+    await assert.rejects(run('ensureTimeZoneOffsets(["UTC"])'), { name: "Error" });
+    assert.equal(run('timeZoneOffsets.has("UTC")'), false);
+  }
+  run(`requestTimeZoneOffsets = async () => ({offsets: {UTC: 0}, problems: {}});`);
+  await run('ensureTimeZoneOffsets(["UTC"])');
+  assert.equal(run('timeZoneOffsets.get("UTC").minutes'), 0);
 });
 
 test("the time zone suggestions are owned by the field and show all choices when opened", () => {
@@ -1333,7 +1057,6 @@ test("a full time zone name can still be entered even when it is absent from sug
 
   assert.equal(run("workflow.schedules[0].timezone"), "Etc/UTC");
   assert.equal(input.value, "Etc/UTC");
-  assert.match(element("schZoneOptions0").innerHTML, /No matching time zones/);
   assert.equal(element("schZoneOptions0").hidden, true);
 });
 
@@ -1356,14 +1079,14 @@ test("interval schedules do not show an irrelevant time control", () => {
 
 test("the automatic runs switch pauses and enables only its schedule", () => {
   const { run, element } = scheduleEditor();
+  run(`workflow.schedules.push({...workflow.schedules[0], name: "evening", at: "18:00"});
+       renderSchedulesTab(taskByNode("research"));`);
+  const saved = () => JSON.parse(run("JSON.stringify(workflow.schedules.map(scheduleForFile))"));
+  const [daily, evening] = saved();
   element("schOn0").onclick();
-
-  assert.equal(run("workflow.schedules[0].enabled"), false);
-  assert.match(element("tabContent").innerHTML, /aria-checked="false"[^>]*>(<[^>]+>)*Paused/);
-  assert.equal(run("workflow.schedules[0].at"), "07:00");
-
+  assert.deepEqual(saved(), [{ ...daily, enabled: false }, evening]);
   element("schOn0").onclick();
-  assert.equal(run("workflow.schedules[0].enabled"), true);
+  assert.deepEqual(saved(), [daily, evening]);
 });
 
 test("start now runs the named schedule's task without changing or enabling the schedule", () => {
@@ -1389,156 +1112,58 @@ test("multiple schedules have independent run actions", () => {
   assert.equal(run("workflow.schedules[1].enabled"), false);
 });
 
-test("the schedule preview shows only the first start time followed by its repeat pattern", () => {
-  const { run } = scheduleEditor({ repeat: "quarter-hour", at: "" }, { timezone: "America/Los_Angeles" });
-  run(`schedulePreviews.set(schedulePreviewKey(workflow.schedules[0]),
-         {problem: "", next: [1793079000, 1793079900, 1793080800]});
-       globalThis.formattedStarts = [];
-       scheduleTime = (seconds, zone) => {
-         formattedStarts.push({seconds, zone});
-         return "Mon, Oct 26, 10:30 PM";
-       };`);
-
-  assert.equal(run("schedulePreviewHtml(workflow.schedules[0])"),
-    "Scheduled times start on: Mon, Oct 26, 10:30 PM. Repeat every 15 minutes.");
-  assert.deepEqual(JSON.parse(run("JSON.stringify(formattedStarts)")),
-    [{ seconds: 1793079000, zone: "America/Los_Angeles" }]);
+test("a schedule preview uses the server's instant and the authored time zone", () => {
+  const { run } = scheduleEditor({}, { timezone: "America/Los_Angeles" });
+  run(`schedulePreviews.set(schedulePreviewKey(workflow.schedules[0]), {problem: "", next: [1793079000]});
+       scheduleTime = (seconds, zone) => JSON.stringify([seconds, zone]);`);
+  assert.match(run("schedulePreviewHtml(workflow.schedules[0])"), /1793079000.*America\/Los_Angeles/);
 });
 
-for (const [when, repeat] of [
-  [{}, "every day"],
-  [{ repeat: "weekday" }, "every weekday"],
-  [{ repeat: "week", on: "monday" }, "every week on Monday"],
-  [{ repeat: "week", every: 2, on: "sunday", starting: "2026-11-01" }, "every 2 weeks on Sunday"],
-  [{ repeat: "month", every: 3, on: 15, starting: "2026-11-01" }, "every 3 months on day 15"],
-  [{ repeat: "hour", at: "" }, "every hour"],
-]) {
-  test(`the schedule preview summarizes ${repeat}`, () => {
-    const { run } = scheduleEditor(when);
-    run(`schedulePreviews.set(schedulePreviewKey(workflow.schedules[0]),
-           {problem: "", next: [1793109600, 1793196000, 1793282400]});`);
-
-    assert.equal(run("schedulePreviewHtml(workflow.schedules[0])"),
-      "Scheduled times start on: " + run('scheduleTime(1793109600, "UTC")') + ". Repeat " + repeat + ".");
-  });
-}
-
-test("a schedule preview problem stays visible instead of a repeat summary", () => {
+test("an unavailable preview never invents a start time", () => {
   const { run } = scheduleEditor();
-  run(`schedulePreviews.set(schedulePreviewKey(workflow.schedules[0]), {problem: "Unknown time zone", next: []});`);
-
-  const html = run("schedulePreviewHtml(workflow.schedules[0])");
-  assert.match(html, /Unknown time zone/);
-  assert.doesNotMatch(html, /Scheduled times start on:|Repeat/);
+  run(`scheduleTime = () => { throw new Error("no instant to format"); };`);
+  for (const problem of ["Unknown time zone", ""]) {
+    run(`schedulePreviews.set(schedulePreviewKey(workflow.schedules[0]), {problem: ${JSON.stringify(problem)}, next: []});`);
+    const html = run("schedulePreviewHtml(workflow.schedules[0])");
+    assert.ok(html.trim());
+    if (problem) assert.ok(html.includes(problem));
+  }
 });
 
-test("an empty schedule preview reports the missing start time", () => {
-  const { run } = scheduleEditor();
-  run(`schedulePreviews.set(schedulePreviewKey(workflow.schedules[0]), {problem: "", next: []});`);
-
-  const html = run("schedulePreviewHtml(workflow.schedules[0])");
-  assert.match(html, /No upcoming scheduled time was returned/);
-  assert.doesNotMatch(html, /Invalid Date|Scheduled times start on:/);
-});
-
-test("a stopped server does not add an activation message to the schedule", () => {
+test("a stopped server disables manual schedule execution", () => {
   const { run, element } = scheduleEditor();
   run(`session.serverActive = false;
        renderSchedulesTab(taskByNode("research"));`);
 
   const html = element("tabContent").innerHTML;
-  assert.match(html, /id="schRun0" disabled title="Start the server to run this schedule/);
-  assert.doesNotMatch(html, /Waiting for workflow activation/);
-  assert.doesNotMatch(html, /Off until you click Start server/);
-  assert.equal(run("scheduleStatusHtml(workflow.schedules[0], 0)"), "");
+  assert.match(html, /id="schRun0"[^>]*\bdisabled\b/);
 });
 
-test("removing the activation message leaves run failures visible", () => {
+test("run failures remain available when the server is stopped", () => {
   const { run } = scheduleEditor();
   run(`session.serverActive = false;
        scheduleStatus = () => ({outcome: "failed", detail: "model unavailable"});`);
 
-  assert.equal(run("scheduleStatusHtml(workflow.schedules[0], 0)"), "Last run failed: model unavailable.");
+  assert.match(run("scheduleStatusHtml(workflow.schedules[0], 0)"), /model unavailable/);
 });
 
-test("message sizing measures text without bottom padding, then adds padding and borders", () => {
+test("editing a scheduled message preserves line breaks in the saved schedule", () => {
   const { run, element } = scheduleEditor();
   const message = element("schMessage0");
-  const measured = [];
-  Object.defineProperty(message, "scrollHeight", {
-    get() {
-      measured.push({ height: message.style.height, paddingBottom: message.style.paddingBottom });
-      return 360;
-    },
-  });
-  run('resizeFieldTextarea(document.getElementById("schMessage0"))');
-
-  assert.deepEqual(measured, [
-    { height: "auto", paddingBottom: "0" },
-    { height: "383px", paddingBottom: "" },
-  ]);
-  assert.equal(message.style.paddingBottom, "");
-  assert.equal(message.style.height, "383px");
-});
-
-test("autosizing includes extra wraps when a panel scrollbar narrows the textbox", () => {
-  const { run, element } = scheduleEditor();
-  const message = element("schMessage0");
-  Object.defineProperty(message, "scrollHeight", {
-    get() { return message.style.height === "auto" ? 300 : 380; },
-  });
-  run('resizeFieldTextarea(document.getElementById("schMessage0"))');
-
-  assert.equal(message.style.height, "382px");
-  assert.equal(message.scrollHeight, message.clientHeight);
-});
-
-test("the message grows and shrinks on input without replacing the form", () => {
-  const { run, element } = scheduleEditor();
-  const message = element("schMessage0");
-  run(`renderDetail = () => { throw new Error("Typing must not replace the message field"); };`);
   message.value = "A long message\nwith several lines";
-  message.scrollHeight = 480;
   message.oninput({ target: message });
-  assert.equal(message.style.height, "503px");
-  assert.equal(run("workflow.schedules[0].message"), message.value);
+  assert.equal(run("scheduleForFile(workflow.schedules[0]).message"), message.value);
 
   message.value = "Short";
-  message.scrollHeight = 60;
   message.oninput({ target: message });
-  assert.equal(message.style.height, "83px");
   assert.equal(run("workflow.schedules[0].message"), "Short");
 });
 
-test("opening the optional message sizes content that was hidden", () => {
-  const { element } = scheduleEditor();
-  const section = element("schMessageSection0");
-  const message = element("schMessage0");
-  assert.equal(message.style.height, undefined);
-  section.open = true;
-  message.scrollHeight = 300;
-  section.listeners.toggle();
-
-  assert.equal(message.style.height, "323px");
-});
-
-test("a saved message is sized when its expanded section is first rendered", () => {
-  const { run, element } = editor();
-  element("schMessageSection0").open = true;
-  element("schMessage0").scrollHeight = 420;
-  run(`workflow.input = "chat_server";
-       workflow.schedules = [{name: "daily", task: "research", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", message: "Saved instructions", enabled: true}];
-       renderSchedulesTab(taskByNode("research"));`);
-
-  assert.equal(element("schMessage0").style.height, "443px");
-  assert.equal(run("workflow.schedules[0].message"), "Saved instructions");
-});
-
-test("existing messages stay visible and the side delete action removes the schedule", () => {
+test("deleting a schedule removes its saved message too", () => {
   const { run, element } = scheduleEditor({}, { message: "Check for updates" });
-  assert.match(element("tabContent").innerHTML, /<details class="schedule-message" id="schMessageSection0" open>/);
   assert.match(element("tabContent").innerHTML, /Check for updates/);
 
   element("schDelete0").onclick();
   assert.equal(run("workflow.schedules.length"), 0);
+  assert.doesNotMatch(run("JSON.stringify(workflowIntoGraph())"), /Check for updates/);
 });

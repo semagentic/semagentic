@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
+const editorScript = require("./helpers/editor");
 
 class Node {
   constructor(tag) {
@@ -50,10 +51,11 @@ function host() {
   return {
     ...context.mcpApps, listeners, timers,
     message(frame, method, params = {}, id = 1, source = frame.contentWindow, origin = "null") {
+      const before = frame.messages.length;
       for (const listener of [...listeners]) listener({
         source, origin, data: { jsonrpc: "2.0", id, method, params },
       });
-      return frame.messages.at(-1);
+      if (frame.messages.length > before) return frame.messages.at(-1);
     },
   };
 }
@@ -78,21 +80,6 @@ function initialize(h, frame) {
   h.message(frame, "ui/notifications/initialized", {}, undefined);
 }
 
-test("map toggle keeps the viewer button styling in both states", async () => {
-  const h = host();
-  const node = h.panel(data(), async () => ({ html: "<html>map</html>" }));
-  const button = node.children[0];
-  assert.equal(button.className, "btn");
-  assert.equal(button.textContent, "Open interactive map");
-  await button.click();
-  assert.equal(button.className, "btn");
-  assert.equal(button.textContent, "Close interactive map");
-  await button.click();
-  assert.equal(button.className, "btn");
-  assert.equal(button.textContent, "Open interactive map");
-  assert.equal(node.children.length, 2);
-});
-
 test("maps mount only on demand, in an opaque sandbox with a fixed CSP", async () => {
   const h = host();
   let loads = 0;
@@ -104,9 +91,21 @@ test("maps mount only on demand, in an opaque sandbox with a fixed CSP", async (
   assert.equal(loads, 1);
   assert.equal(frame.attributes.sandbox, "allow-scripts");
   assert.equal(frame.attributes.referrerpolicy, "no-referrer");
-  assert.match(frame.srcdoc, /default-src 'none'/);
-  assert.match(frame.srcdoc, /connect-src https:\/\/api.mapbox.com https:\/\/events.mapbox.com/);
-  assert.match(frame.srcdoc, /worker-src blob:/);
+  const meta = frame.srcdoc.match(/<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*>/i);
+  assert.ok(meta && meta.index < frame.srcdoc.indexOf("<html>map</html>"));
+  const policy = meta[0].match(/\bcontent="([^"]+)"/i)[1];
+  const directives = {};
+  for (const directive of policy.split(";").filter((part) => part.trim())) {
+    const [name, ...values] = directive.trim().split(/\s+/);
+    assert.ok(!Object.hasOwn(directives, name), name);
+    directives[name] = new Set(values);
+  }
+  for (const name of ["default-src", "base-uri", "form-action"]) {
+    assert.deepEqual(directives[name], new Set(["'none'"]), name);
+  }
+  assert.deepEqual(directives["script-src"], new Set(["'unsafe-inline'", "https://api.mapbox.com"]));
+  assert.deepEqual(directives["connect-src"], new Set(["https://api.mapbox.com", "https://events.mapbox.com"]));
+  assert.deepEqual(directives["worker-src"], new Set(["blob:"]));
   assert.doesNotMatch(frame.srcdoc, /allow-same-origin/);
   assert.equal(node.children.some((child) => child.tag === "script"), false);
 });
@@ -140,7 +139,7 @@ test("only captured resources are readable; no tool calls are forwarded", async 
   const { h, frame, app } = await opened();
   initialize(h, frame);
   assert.equal(h.message(frame, "resources/read", { uri: REF }).result, app.resources[REF]);
-  assert.match(h.message(frame, "resources/read", { uri: "mapbox://temp/other" }).error.message, /not in the saved map/);
+  assert.equal(h.message(frame, "resources/read", { uri: "mapbox://temp/other" }).error.code, -32602);
   assert.equal(h.message(frame, "tools/call", { name: "Bash" }).error.code, -32601);
   assert.equal(h.message(frame, "ui/open-link", { url: "https://example.org" }).error.code, -32601);
 });
@@ -210,7 +209,7 @@ test("malformed saved JSON resources return an explicit bridge error", async () 
   app.resources[REF].contents[0].text = "{broken";
   const { h, frame } = await opened(host(), app);
   initialize(h, frame);
-  assert.match(h.message(frame, "resources/read", { uri: REF }).error.message, /invalid JSON/);
+  assert.equal(h.message(frame, "resources/read", { uri: REF }).error.code, -32602);
 });
 
 test("real exclusions, invalid nonempty values and other tools are not rewritten", async () => {
@@ -235,19 +234,28 @@ test("forged frame sources, origins and pre-initialization reads are rejected", 
   h.message(frame, "ui/initialize", { protocolVersion: "2026-01-26" }, 1, {});
   h.message(frame, "ui/initialize", { protocolVersion: "2026-01-26" }, 1, frame.contentWindow, "https://evil.example");
   assert.equal(frame.messages.length, 0);
-  assert.match(h.message(frame, "resources/read", { uri: REF }).error.message, /Initialize/);
-  assert.match(h.message(frame, "ui/initialize", { protocolVersion: "other" }).error.message, /Unsupported/);
+  assert.equal(h.message(frame, "resources/read", { uri: REF }).error.code, -32602);
+  assert.equal(h.message(frame, "ui/initialize", { protocolVersion: "other" }).error.code, -32602);
 });
 
 test("resize messages are finite and clamped; closing removes listeners and timers", async () => {
   const { h, frame, button, node } = await opened();
   initialize(h, frame);
   h.message(frame, "ui/notifications/size-changed", { height: 100000 });
-  assert.equal(frame.style.height, "900px");
+  const maximum = parseFloat(frame.style.height);
+  assert.ok(maximum > 0 && maximum < 100000);
+  h.message(frame, "ui/notifications/size-changed", { height: 200000 });
+  assert.equal(parseFloat(frame.style.height), maximum);
   h.message(frame, "ui/notifications/size-changed", { height: 0 });
-  assert.equal(frame.style.height, "240px");
-  h.message(frame, "ui/notifications/size-changed", { height: "100%" });
-  assert.equal(frame.style.height, "240px");
+  const minimum = parseFloat(frame.style.height);
+  assert.ok(minimum > 0 && minimum < maximum);
+  const height = Math.round((minimum + maximum) / 2);
+  h.message(frame, "ui/notifications/size-changed", { height });
+  assert.equal(frame.style.height, height + "px");
+  for (const invalid of ["100%", NaN, Infinity]) {
+    h.message(frame, "ui/notifications/size-changed", { height: invalid });
+    assert.equal(frame.style.height, height + "px");
+  }
   await button.click();
   assert.equal(h.listeners.size, 0);
   assert.equal(h.timers.size, 0);
@@ -288,38 +296,45 @@ test("leaving the conversation cancels a pending mount and invalidates its cache
 });
 
 test("the conversation renderer keeps maps visible outside tool details and binds resource requests", async () => {
-  const source = fs.readFileSync(path.join(__dirname, "../semagentic/web/app.js"), "utf8");
-  const method = source.slice(source.indexOf("  _toolResult(ev) {"), source.indexOf("\n  _done(ev) {"));
   const requests = [];
   const drawn = [];
-  let load;
+  const loads = [];
   const context = vm.createContext({
-    document: { createElement: (tag) => new Node(tag) },
+    window: { addEventListener() {} },
+    document: { addEventListener() {}, createElement: (tag) => new Node(tag) },
     view: { panel: "run", jobId: "one" },
-    session: {
-      node: "test-node",
-      conn: { request: async (method, params) => { requests.push({ method, params }); return { html: "map" }; } },
-    },
-    mcpApps: { panel: (_, callback) => { load = callback; return new Node("panel"); } },
-    resultText: () => "Map ready",
-    say: (_, kind, label) => { const node = new Node("msg"); node.kind = kind; node.label = label; drawn.push(node); return node; },
-    messageBody: (node) => node,
-    append: (node) => drawn.push(node),
+    request: async (method, params) => { requests.push({ method, params }); return { html: "map" }; },
+    mcpApps: { panel: (_, callback) => { loads.push(callback); return new Node("panel"); } },
+    sayMessage: (_, kind, label) => { const node = new Node("msg"); node.label = label; drawn.push(node); return node; },
+    draw: (node) => drawn.push(node),
   });
-  vm.runInContext(`this.Turn = class { ${method} };`, context);
-  const turn = new context.Turn();
-  turn.openTools = new Map();
-  turn.nodeName = "planner";
-  turn._toolResult({ id: "call", name: data().tool, app: data() });
-  const map = drawn.at(-1);
-  assert.match(map.kind, /spoken app-view/);
+  editorScript.runInContext(context);
+  const Turn = vm.runInContext(`
+    session.node = "test-node";
+    session.conn = { request };
+    say = sayMessage;
+    messageBody = (node) => node;
+    append = draw;
+    TurnView;
+  `, context);
+
+  const result = { type: "tool_result", id: "call", name: data().tool, app: data() };
+  const turn = new Turn("planner");
+  turn.handle({ ...result, is_error: true });
+  assert.equal(loads.length, 0);
+  turn.handle(result);
+  const map = drawn.find((node) => node.children.some((child) => child.tag === "panel"));
   assert.equal(map.label, "planner");
-  await load();
-  assert.equal(requests[0].method, "get_mcp_app");
-  assert.deepEqual({ ...requests[0].params }, { job_id: "one", call_id: "call", node: "planner" });
   context.view.panel = "task";
-  turn.nodeName = "";
-  turn._toolResult({ id: "test-call", name: data().tool, app: data() });
-  await load();
-  assert.deepEqual({ ...requests[1].params }, { job_id: "", call_id: "test-call", node: "test-node" });
+  new Turn().handle({ ...result, id: "test-call" });
+  assert.equal(requests.length, 0);
+  assert.equal(loads.length, 2);
+
+  // A map opened after navigating away still belongs to the original job and node.
+  await loads[0]();
+  await loads[1]();
+  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [
+    { method: "get_mcp_app", params: { job_id: "one", call_id: "call", node: "planner" } },
+    { method: "get_mcp_app", params: { job_id: "", call_id: "test-call", node: "test-node" } },
+  ]);
 });

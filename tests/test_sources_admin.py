@@ -412,8 +412,9 @@ def test_an_index_being_built_is_not_built_twice_removed_or_deleted(held):
     for method in ("build_source_index", "remove_source_index", "delete_source"):
         with pytest.raises(EigenError):
             held.handle(method, {"node": NODE, "source": "docs"}, 1)
-    with pytest.raises(EigenError, match="Wait for it to finish"):
+    with pytest.raises(EigenError) as raised:
         held.delete_node({"name": NODE})
+    assert raised.value.code == "root.sources.task_build_in_progress"
 
     held.gateway.release.set()
     assert _settled(held)["index"] is not None

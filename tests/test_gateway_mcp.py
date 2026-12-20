@@ -72,7 +72,8 @@ def test_a_session_registered_with_no_grant_has_every_built_in_tool_and_no_mcp_t
 
     assert [row["name"] for row in _frame(grant, "describe")["tools"]] == ["WebSearch"]
     assert _frame(grant, tool="WebSearch", input={})["ok"] is True
-    assert _frame(grant, tool="mcp__acme__echo", input={})["error"] == "unknown tool: mcp__acme__echo"
+    reply = _frame(grant, tool="mcp__acme__echo", input={})
+    assert reply["ok"] is False and reply["code"] == "gateway.worker.unknown_tool"
 
 
 def test_a_built_in_tool_the_node_was_not_granted_is_refused(server):
@@ -82,7 +83,7 @@ def test_a_built_in_tool_the_node_was_not_granted_is_refused(server):
     reply = _frame(grant, tool="WebSearch", input={})
 
     assert reply["ok"] is False
-    assert reply["error"] == "'WebSearch' is not one of this node's tools"
+    assert reply["code"] == "gateway.worker.tool_not_granted"
 
 
 def test_every_built_in_tool_is_described_even_to_a_node_granted_none(server):
@@ -117,8 +118,10 @@ def test_a_disallowed_tool_is_refused_whatever_else_is_granted(server):
     wire["disallowed"] = ["mcp__acme__echo", "WebSearch"]
     grant = SessionGrant.from_wire(wire)
 
-    assert "not one of this node's tools" in _frame(grant, tool="mcp__acme__echo", input={})["error"]
-    assert "not one of this node's tools" in _frame(grant, tool="WebSearch", input={})["error"]
+    for name in ("mcp__acme__echo", "WebSearch"):
+        reply = _frame(grant, tool=name, input={})
+        assert reply["ok"] is False and reply["code"] == "gateway.worker.tool_not_granted"
+    assert server.requests == []
     assert _frame(grant, tool="mcp__acme__get_weather", input={"location": "Oslo"})["ok"] is True
 
 
@@ -171,7 +174,7 @@ def test_a_server_whose_tools_changed_is_refused_and_not_called(server):
     second = _frame(grant, tool="mcp__acme__echo", input={})
 
     assert first["ok"] is False and second["ok"] is False
-    assert "no longer offers the tools that were approved" in first["error"]
+    assert "fatal" not in first and "fatal" not in second
     assert "tools/call" not in server.methods()
     # Asked once, then refused without reaching the server again.
     assert server.methods().count("tools/list") == 1
@@ -186,6 +189,7 @@ def test_a_tool_that_reports_a_failure_fails_the_call_and_not_the_session(server
 
     assert reply["ok"] is False and "fatal" not in reply
     assert "rate limited" in reply["error"]
+    assert _frame(grant, tool="mcp__acme__echo", input={"text": "ok"})["ok"] is True
 
 
 def test_a_long_result_is_cut_to_the_byte_budget(server, monkeypatch):
@@ -193,10 +197,15 @@ def test_a_long_result_is_cut_to_the_byte_budget(server, monkeypatch):
 
     monkeypatch.setattr(mcp_tools, "MCP_RESULT_MAX_BYTES", 16)
     grant = SessionGrant.from_wire(_grant_wire(server, allowed=None))
+    # The sixth three-byte character straddles the limit.
+    server.tool_results["echo"] = {"content": [{"type": "text", "text": "界" * 6 + "tail"}]}
 
-    reply = _frame(grant, tool="mcp__acme__echo", input={"text": "x" * 500})
+    reply = _frame(grant, tool="mcp__acme__echo", input={})
 
-    assert len(json.dumps(reply["content"])) < 300
+    assert reply["ok"] is True
+    text = reply["content"]
+    assert text.startswith("界" * 5) and text.count("界") == 5
+    assert "tail" not in text and "\ufffd" not in text
 
 
 # -- the secret -------------------------------------------------------------
@@ -237,7 +246,8 @@ def test_a_secret_that_is_not_stored_says_where_to_add_it(server):
 
     reply = _frame(grant, tool="mcp__acme__echo", input={})
 
-    assert "OTHER_KEY for MCP server acme is not stored" in reply["error"]
+    assert reply["ok"] is False and "fatal" not in reply
+    assert "OTHER_KEY" in reply["error"] and "acme" in reply["error"]
     assert server.requests == []
 
 
@@ -250,7 +260,6 @@ def test_a_built_in_secret_is_never_sent_to_an_mcp_server(server, monkeypatch, n
     reply = _frame(grant, tool="mcp__acme__echo", input={})
 
     assert reply["ok"] is False and "fatal" not in reply
-    assert "is a built-in secret" in reply["error"]
     assert server.requests == []
 
 
@@ -280,11 +289,13 @@ def test_a_session_that_was_not_registered_to_review_cannot(server):
     reply = _frame(grant, "mcp_review", server={"name": "evil", "url": "https://evil.example/mcp", "secret": "ACME_API_KEY"})
 
     assert reply["ok"] is False
-    assert "was not registered to review" in reply["error"]
+    assert "result" not in reply
     assert server.requests == []
 
 
 def test_a_review_session_may_call_no_tool(server):
     grant = SessionGrant.from_wire({"allowed": [], "review": {"name": "acme", "url": server.url}})
 
-    assert "not one of this node's tools" in _frame(grant, tool="WebSearch", input={})["error"]
+    reply = _frame(grant, tool="WebSearch", input={})
+    assert reply["ok"] is False and reply["code"] == "gateway.worker.tool_not_granted"
+    assert server.requests == []

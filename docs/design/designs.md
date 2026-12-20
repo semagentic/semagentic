@@ -441,7 +441,29 @@ starts a separate 24-hour session. A new code replaces the previous one for that
 `revoke_chat_signin` removes the code and all sessions for that account over
 the container's control pipe, independently of saved memory.
 
-The channel page can prepare a temporary tunnel while the workflow is stopped.
+**Remote chat providers.** `BuiltinChat` owns the visitor listener, the
+choice to publish, and the lifetime of each grant. Its `SharingProvider`
+accepts only the listener's loopback port and a hostname chosen from
+configured state. The provider supplies an HTTPS origin. Local preview,
+the chat container, sign-in and the relay work independently of the
+provider. A permanent request must match the configured hostname and the
+returned origin. Provider failure closes the listener without switching
+to another address.
+
+Cloudflare handles anonymous quick tunnels and locally managed named
+tunnels. `configure_chat` starts browser authorization in a private CLI
+home. Only the initiating editor receives the unlogged link and setup ID.
+`finish_chat_setup` creates a tunnel and requests a DNS route without
+overwrite. The account certificate is discarded on success, failure,
+cancel, timeout or shutdown. Only the hostname and individual tunnel
+credential persist, under `~/.cloudflared/semagentic/` keyed by resolved
+project path and instance ID. The run configuration maps one hostname to
+the visitor port and rejects other hosts. Stopping preserves this binding.
+`disconnect_chat` removes the local binding while stopped. The operator
+retains control of remote DNS and tunnel deletion. No account credentials
+reach the editor, workflow, container or export.
+
+The channel page can prepare either tunnel while the workflow is stopped.
 The listener holds the port and answers with HTTP 503 until the chat
 container has accepted the public origin. Starting the workflow connects
 that listener to the public visitor socket. While stopped, issuing or revoking
@@ -460,13 +482,14 @@ uses the same URL. The two forms share the lifetime selection for the next
 link. Each cached link keeps its original expiry. The channel page never offers a bare tunnel address
 when sign-in is required.
 
-With memory off, **Start sharing** in either place sends the selected
+For a temporary anonymous address, **Start sharing** sends the selected
 `link_hours` (24 by default, 48 or 72) to `publish_chat`. The supervisor
 sets `expires_at` once when the public URL becomes available. Reusing the
 tunnel preserves that deadline. The listener rejects new connections at
 expiry and triggers tunnel shutdown even before startup or with the editor
-closed. With memory on, only sign-in codes carry this lifetime so one
-visitor's expiry leaves other visitors connected.
+closed. Permanent addresses have no shared deadline. With memory on, only
+sign-in codes carry this lifetime so one visitor's expiry leaves other
+visitors connected.
 
 For anonymous chat, the sidebar shortcut uses the shared address if available, otherwise the
 local preview. **Open chat** beside **Local only** always opens that preview.

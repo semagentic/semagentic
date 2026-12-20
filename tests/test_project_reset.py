@@ -188,7 +188,7 @@ def test_it_is_refused_while_a_session_is_running():
 
     assert sent[0]["ok"] is True, sent[0]
     assert sent[1]["ok"] is False
-    assert "end the session" in sent[1]["error"]
+    assert sent[1]["code"] == "root.server.session_still_open"
     assert "solo" in read_graph().nodes
 
 

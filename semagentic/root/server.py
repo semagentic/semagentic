@@ -395,6 +395,11 @@ def _new_served_session(
     return session
 
 
+_CHAT_METHODS = {
+    "configure_chat", "finish_chat_setup", "cancel_chat_setup", "disconnect_chat",
+    "publish_chat", "unpublish_chat", "chat_signin", "revoke_chat_signin", "open_chat",
+}
+
 
 class Root:
     """Root's own served connection: the gateway it owns, and the session it serves.
@@ -547,7 +552,7 @@ class Root:
         if request.get("method") in {
             "get_channel", "create_channel_invite", "set_channel_admission", "set_channel_rendering",
             "set_channel_credential", "set_channel_service_url", "set_channel_max_open_chats",
-            "set_chat_hosting", "publish_chat", "unpublish_chat", "chat_signin", "revoke_chat_signin", "open_chat",
+            "set_chat_hosting", *_CHAT_METHODS,
         }:
             self._handle_channel(request)
             return
@@ -676,12 +681,24 @@ class Root:
                 if channel != CHAT_SERVER or type(builtin) is not bool or running:
                     raise EigenError("Choose hosting for a stopped chat server.", code="root.server.invalid_hosting")
                 spec = set_chat_hosting(builtin)
-            if method in {"publish_chat", "unpublish_chat", "chat_signin", "revoke_chat_signin", "open_chat"}:
+            if method in _CHAT_METHODS:
                 channel_spec = spec or default_channel_spec(channel)
                 if not chat or not channel_spec.builtin:
                     raise EigenError("Choose built-in chat hosting first.", code="root.server.chat_not_builtin")
-                if method == "publish_chat":
-                    chat.publish(params.get("mode"), link_hours=params.get("link_hours", 24),
+                if method == "configure_chat":
+                    setup = chat.configure(params.get("hostname"))
+                    self.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True,
+                                           "result": setup}, record=False)
+                    return
+                if method == "finish_chat_setup":
+                    chat.finish_setup(params.get("setup_id"))
+                elif method == "cancel_chat_setup":
+                    chat.cancel_setup(params.get("setup_id"))
+                elif method == "disconnect_chat":
+                    chat.disconnect(params.get("hostname"))
+                elif method == "publish_chat":
+                    chat.publish(params.get("mode"), hostname=params.get("hostname", ""),
+                                 link_hours=params.get("link_hours", 24),
                                  require_signin=channel_spec.memory.enabled)
                 elif method == "unpublish_chat":
                     chat.unpublish()

@@ -110,7 +110,7 @@ def test_a_workflow_name_that_is_not_a_string_is_refused():
     with pytest.raises(GraphError) as e:
         GraphSpec.from_authored({"nodes": [], "name": 7})
 
-    assert "'name'" in str(e.value)
+    assert e.value.code == "graph.workflow_settings.name_must_string"
 
 
 def test_a_graph_without_an_input_uses_chat_server():
@@ -193,7 +193,7 @@ def test_a_saved_conversations_limit_that_is_not_a_whole_number_to_256_is_refuse
     with pytest.raises(GraphError) as e:
         GraphSpec.from_authored({"nodes": [], "max_saved_conversations": authored})
 
-    assert "max_saved_conversations" in str(e.value)
+    assert e.value.code == "graph.workflow_settings.max_saved_conversations_must"
 
 
 # -- schedules --------------------------------------------------------------
@@ -423,49 +423,50 @@ def test_a_workflow_that_is_only_a_scheduled_chain_needs_no_interactive_task():
     assert only_chain.problems() == []
 
 
-@pytest.mark.parametrize("tasks, edges", [
+@pytest.mark.parametrize("tasks, edges, code", [
     # A connection into the scheduled task.
     ({}, [{"name": "notes", "from": "research", "to": "summary"},
-          {"name": "again", "from": "summary", "to": "research"}]),
+          {"name": "again", "from": "summary", "to": "research"}], "scheduled_has_senders"),
     # The scheduled task is interactive.
-    ({"research": {"schedules": [_DIGEST], "can_interact": True}}, None),
+    ({"research": {"schedules": [_DIGEST], "can_interact": True}}, None, "scheduled_interactive"),
     # An interactive task in the chain, when the chat has one of its own.
-    ({"summary": {**_PUBLISHES, "can_interact": True}}, None),
+    ({"summary": {**_PUBLISHES, "can_interact": True}}, None, "interactive_in_scheduled_run"),
     # Two scheduled tasks in one chain.
     ({"watch": {"schedules": [{**_DIGEST, "name": "late"}]}},
-     [{"name": "notes", "from": "research", "to": "summary"}, {"name": "tips", "from": "watch", "to": "summary"}]),
+     [{"name": "notes", "from": "research", "to": "summary"},
+      {"name": "tips", "from": "watch", "to": "summary"}], "scheduled_tasks_connected"),
     # Two schedules with one name, on two tasks.
-    ({"watch": {"schedules": [_DIGEST]}}, None),
+    ({"watch": {"schedules": [_DIGEST]}}, None, "schedule_name_duplicate"),
     # Two schedules on one task.
-    ({"research": {"schedules": [_DIGEST, {**_DIGEST, "name": "late"}]}}, None),
+    ({"research": {"schedules": [_DIGEST, {**_DIGEST, "name": "late"}]}}, None, "schedule_too_many"),
     # Listening to a task that is not there.
     ({"operator": {"can_interact": True, "uses_files_from": ["summary"],
-                   "listens_to": ["summary:finish_turn", "gone:finish_turn"]}}, None),
+                   "listens_to": ["summary:finish_turn", "gone:finish_turn"]}}, None, "listens_no_task"),
     # Listening to a task in the listener's own chain.
     ({"research": {"schedules": [_DIGEST], **_PUBLISHES},
-      "summary": {**_PUBLISHES, "listens_to": ["research:finish_turn"]}}, None),
+      "summary": {**_PUBLISHES, "listens_to": ["research:finish_turn"]}}, None, "listens_within_run"),
     # Listening to an event there is not.
     ({"operator": {"can_interact": True, "uses_files_from": ["summary"],
-                   "listens_to": ["summary:finish_turn", "summary:breaking"]}}, None),
+                   "listens_to": ["summary:finish_turn", "summary:breaking"]}}, None, "listens_unknown_event"),
     # A task that listens to its own event.
     ({"operator": {"can_interact": True, "uses_files_from": ["summary"],
                    "listens_to": ["summary:finish_turn", "operator:finish_turn"],
-                   **_PUBLISHES}}, None),
+                   **_PUBLISHES}}, None, "listens_own_event"),
     # Using the files of a task that publishes nothing.
     ({"operator": {"can_interact": True, "uses_files_from": ["summary", "helper"],
                    "listens_to": ["summary:finish_turn"]}, "helper": {}},
      [{"name": "notes", "from": "research", "to": "summary"},
-      {"name": "help", "from": "operator", "to": "helper"}, {"name": "back", "from": "helper", "to": "operator"}]),
+      {"name": "help", "from": "operator", "to": "helper"},
+      {"name": "back", "from": "helper", "to": "operator"}], "files_not_published"),
     # Using its own files.
     ({"operator": {"can_interact": True, "uses_files_from": ["summary", "operator"],
-                   "listens_to": ["summary:finish_turn"], **_PUBLISHES}}, None),
+                   "listens_to": ["summary:finish_turn"], **_PUBLISHES}}, None, "files_own"),
     # Using the files of a task in its own chain.
     ({"research": {"schedules": [_DIGEST], **_PUBLISHES},
-      "summary": {**_PUBLISHES, "uses_files_from": ["research"]}}, None),
+      "summary": {**_PUBLISHES, "uses_files_from": ["research"]}}, None, "files_within_run"),
 ])
-def test_a_scheduled_chain_that_cannot_run_on_its_own_is_reported(tasks, edges):
-    """Each change leaves exactly one thing wrong with a workflow that had nothing wrong."""
-    assert len(_scheduled(tasks, edges).problems()) == 1
+def test_an_invalid_schedule_or_cross_task_grant_is_reported(tasks, edges, code):
+    assert [p.code for p in _scheduled(tasks, edges).problems()] == [code]
 
 
 # -- what a node is ---------------------------------------------------------
@@ -487,14 +488,14 @@ def test_a_name_is_held_to_what_is_safe_as_a_folder():
     assert not valid_node_name("Critic")
     assert not valid_node_name("")
 
-    assert _node("../escape").problems()
+    assert any(p.code == "task_name_invalid" for p in _node("../escape").problems())
 
 
 def test_an_agent_node_without_a_prompt_is_refused():
     """Its own objective is the whole of its system prompt, so there is no default."""
     problems = NodeSpec.from_dict("researcher", {"kind": "agent"}).problems()
 
-    assert any("prompt" in p for p in problems)
+    assert any(p.code == "prompt_missing" and p.params["task"] == "researcher" for p in problems)
 
 
 def test_a_task_granted_no_way_to_emit_is_reported():
@@ -509,7 +510,7 @@ def test_a_task_granted_no_way_to_emit_is_reported():
     spec.outputs = (Port(name="triage", description="to triage"),)
 
     problems = spec.problems()
-    assert any("Emit" in p and "triage" in p for p in problems)
+    assert any(p.code == "emit_not_allowed" and p.params["ports"] == "triage" for p in problems)
 
     # Naming it is enough, and so is granting everything by naming nothing.
     spec.config["allowed_tools"] = ["ReadFiles", "Emit"]
@@ -523,7 +524,7 @@ def test_withholding_emit_is_reported_the_same_way():
     spec.prompt = "do the work"
     spec.outputs = (Port(name="triage", description="to triage"),)
 
-    assert any("Emit" in p for p in spec.problems())
+    assert any(p.code == "emit_withheld" and p.params["ports"] == "triage" for p in spec.problems())
 
 
 def test_a_task_with_no_outputs_is_not_asked_to_emit():
@@ -535,9 +536,9 @@ def test_a_task_with_no_outputs_is_not_asked_to_emit():
 
 
 def test_a_function_node_needs_an_entrypoint_naming_a_callable():
-    assert any("entrypoint" in p for p in NodeSpec.from_dict("scorer", {"kind": "function"}).problems())
+    assert any(p.code == "entrypoint_missing" for p in NodeSpec.from_dict("scorer", {"kind": "function"}).problems())
     assert any(
-        "callable" in p
+        p.code == "entrypoint_no_callable"
         for p in NodeSpec.from_dict("scorer", {"kind": "function", "entrypoint": "fn/score.py"}).problems()
     )
     assert NodeSpec.from_dict(
@@ -551,7 +552,7 @@ def test_a_tool_call_is_not_a_kind_of_node():
         NodeSpec.from_dict("fetch", {"kind": "tool"})
 
     assert "tool" in str(excinfo.value)
-    assert "agent" in str(excinfo.value)      # and what the kinds actually are
+    assert excinfo.value.code == "graph.spec.task_unknown_kind_expected"
 
 
 def test_an_unknown_kind_is_refused_by_name():
@@ -559,7 +560,7 @@ def test_an_unknown_kind_is_refused_by_name():
         NodeSpec.from_dict("odd", {"kind": "oracle"})
 
     assert "oracle" in str(excinfo.value)
-    assert "agent" in str(excinfo.value)   # and what it could have been
+    assert excinfo.value.code == "graph.spec.task_unknown_kind_expected"
 
 
 def test_an_edge_named_like_a_communication_port_is_refused():
@@ -573,7 +574,8 @@ def test_an_edge_named_like_a_communication_port_is_refused():
         [Edge("input", "worker", "front")],
     )
 
-    assert any("'input'" in p and "communication" in p for p in graph.problems())
+    assert any(p.code == "port_clash" and p.params == {"task": "front", "side": "input", "port": "input"}
+               for p in graph.problems())
 
 
 # -- what an edge is --------------------------------------------------------
@@ -583,14 +585,14 @@ def test_an_edge_end_that_still_carries_a_port_is_refused():
     with pytest.raises(GraphError) as excinfo:
         Edge.from_dict({"name": "draft", "from": "researcher", "to": "critic:draft"})
 
-    assert "the port is the edge's" in str(excinfo.value)
+    assert excinfo.value.code == "graph.spec.edge_task_name_not"
 
 
 def test_an_edge_without_a_name_is_refused():
     with pytest.raises(GraphError) as excinfo:
         Edge.from_dict({"from": "researcher", "to": "critic"})
 
-    assert "port at both of its ends" in str(excinfo.value)
+    assert excinfo.value.code == "graph.spec.edge_needs_name_port"
 
 
 def test_an_edge_names_the_port_at_both_of_its_ends():
@@ -609,7 +611,7 @@ def test_an_edge_name_that_is_not_a_port_name_is_refused(name):
     graph = _graph([_node("researcher", can_interact=True), _node("critic")],
                    [Edge(name, "researcher", "critic")])
 
-    assert any("is not a connection name" in p for p in graph.problems())
+    assert any(p.code == "connection_name_invalid" for p in graph.problems())
 
 
 def test_a_hyphenated_edge_name_is_a_port_name():
@@ -622,7 +624,7 @@ def test_a_hyphenated_edge_name_is_a_port_name():
 def test_an_edge_naming_a_node_that_is_not_in_the_graph_is_refused():
     graph = _graph([_node("researcher")], [Edge("draft", "researcher", "nobody")])
 
-    assert any("nobody" in p for p in graph.problems())
+    assert any(p.code == "connection_no_task" and p.params["missing"] == "nobody" for p in graph.problems())
 
 
 def test_the_same_edge_twice_is_refused():
@@ -630,7 +632,7 @@ def test_the_same_edge_twice_is_refused():
     edge = Edge("draft", "researcher", "critic")
     graph = _graph([_node("researcher", can_interact=True), _node("critic")], [edge, edge])
 
-    assert any("duplicate connection" in p for p in graph.problems())
+    assert any(p.code == "connection_duplicate" for p in graph.problems())
 
 
 def test_a_cycle_is_allowed_because_feedback_is_ordinary():
@@ -747,7 +749,8 @@ def test_the_report_names_what_is_wrong_rather_than_refusing_to_describe_it():
                     [Edge("draft", "ghost", "critic")]).describe()
 
     assert [n["name"] for n in report["nodes"]] == ["critic"]
-    assert any("ghost" in p for p in report["problems"])
+    assert any(p["code"] == "connection_no_task" and p["params"]["missing"] == "ghost"
+               for p in report["problem_details"])
 
 
 def test_a_pass_may_only_fill_an_open_input():
@@ -756,8 +759,9 @@ def test_a_pass_may_only_fill_an_open_input():
 
     assert graph.problems() == []                               # authoring is fine
     assert graph.problems(seeded=("operator:input",)) == []      # supplied, fine
-    problem = graph.problems(seeded=("critic:draft",))[0]
-    assert "critic:draft" in problem and "operator:input" in problem
+    problem, = graph.problems(seeded=("critic:draft",))
+    assert problem.code == "input_not_open"
+    assert problem.params == {"endpoint": "critic:draft", "inputs": "operator:input"}
 
 
 def test_a_workflow_with_no_interactive_task_is_refused():
@@ -770,7 +774,7 @@ def test_a_workflow_with_no_interactive_task_is_refused():
     """
     graph = _graph([_node("a"), _node("b")], [Edge("x", "a", "b")])
 
-    assert any("no interactive task" in p for p in graph.problems())
+    assert any(p.code == "no_interactive_task" for p in graph.problems())
 
 
 def test_one_interactive_task_is_enough_to_make_a_workflow():
@@ -864,7 +868,7 @@ def test_a_graph_that_is_not_json_says_so_rather_than_raising_a_decoder_error(tm
     with pytest.raises(GraphError) as excinfo:
         load_graph(tmp_path / "graph.json", tmp_path)
 
-    assert "not valid JSON" in str(excinfo.value)
+    assert excinfo.value.code == "graph.spec.not_valid_json"
 
 
 def test_a_spec_round_trips_through_the_copy_left_in_a_workspace():
@@ -940,7 +944,8 @@ def test_a_prompt_sent_inside_the_spec_is_refused_the_same_way_a_file_is():
 
 def test_a_name_that_is_not_a_node_name_is_refused_before_it_is_a_path():
     """``problems`` is what refuses it, and ``write_node`` is what asks."""
-    assert any("name" in p for p in NodeSpec.from_authored({"name": "../etc", "spec": {}}).problems())
+    problems = NodeSpec.from_authored({"name": "../etc", "spec": {}}).problems()
+    assert any(p.code == "task_name_invalid" for p in problems)
 
 
 def test_a_whole_graph_is_written_and_read_back_as_the_same_graph(tmp_path):

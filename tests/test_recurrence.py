@@ -165,5 +165,6 @@ def test_standard_offsets_exclude_seasonal_daylight_saving(name, expected, month
 
 
 def test_a_standard_offset_for_an_unknown_zone_is_refused():
-    with pytest.raises(GraphError, match="not a time zone"):
+    with pytest.raises(GraphError) as raised:
         recurrence.standard_offset_minutes("Mars/Olympus_Mons", _utc(2026, 10, 26, 12))
+    assert raised.value.code == "root.recurrence.not_time_zone_machine"

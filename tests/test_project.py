@@ -137,8 +137,9 @@ def test_init_from_a_file_keeps_loose_files_in_an_existing_project(tmp_path):
 def test_init_on_a_project_reads_the_new_workflow_before_deleting_the_old(tmp_path):
     root = project.init_project(tmp_path / "gameday", _project_file(tmp_path))
 
-    with pytest.raises(EigenError, match="there is no project file"):
+    with pytest.raises(EigenError) as raised:
         project.init_project(root, tmp_path / "missing.yaml")
+    assert raised.value.code == "root.project.no_project_file"
 
     assert set(load_workflow(root / "workflow.yaml").nodes) == {"operator"}
 
@@ -150,8 +151,9 @@ def test_init_refuses_a_project_that_is_being_served(tmp_path):
     project.lock_project()
     held = project._lock_handle
     try:
-        with pytest.raises(EigenError, match="is being served"):
+        with pytest.raises(EigenError) as raised:
             project.init_project(root)
+        assert raised.value.code == "root.project.being_served_stop_server"
         assert set(load_workflow(root / "workflow.yaml").nodes) == {"operator"}
     finally:
         held.close()
@@ -179,8 +181,9 @@ def test_init_refuses_to_write_over_a_workflow_somebody_wrote(tmp_path):
     root.mkdir()
     (root / "workflow.yaml").write_text("mine\n", encoding="utf-8")
 
-    with pytest.raises(EigenError, match="already exists"):
+    with pytest.raises(EigenError) as raised:
         project.init_project(root)
+    assert raised.value.code == "root.project.already_exists_move_aside"
     assert (root / "workflow.yaml").read_text(encoding="utf-8") == "mine\n"
 
 
@@ -296,8 +299,9 @@ def test_one_server_per_project(tmp_path):
     project.lock_project()
     held = project._lock_handle
     try:
-        with pytest.raises(EigenError, match="already serving"):
+        with pytest.raises(EigenError) as raised:
             project.lock_project()
+        assert raised.value.code == "root.project.another_semagentic_server_already"
     finally:
         held.close()
         project._lock_handle = None

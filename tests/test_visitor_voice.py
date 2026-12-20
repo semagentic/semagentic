@@ -48,21 +48,28 @@ def test_visitor_call_requires_builtin_voice_admission_and_capacity():
     for number, settings in enumerate([{"builtin": False}, {"admission": "invited"}]):
         driver.specs["chat_server"] = replace(spec, **settings)
         driver.on_event(caller(number).to_wire())
-        assert relay.send_call.call_args.kwargs["ended"]
+        refused = relay.send_call.call_args
+        assert refused.args[0].conversation == caller(number).conversation
+        assert refused.kwargs["ended"] and refused.kwargs["code"] == "supervisor.channel_driver.call_refused"
         assert not FakeProcess.instances and not read_chats("chat_server")
 
     driver.specs["chat_server"] = replace(spec, max_open_chats=1)
     driver.on_event(replace(caller(3), starts_call=False).to_wire())
-    assert "Press Call" in relay.send.call_args.args[0].text
-    assert not FakeProcess.instances
+    reply = relay.send.call_args.args[0]
+    assert reply.conversation == caller(3).conversation and reply.reply_to == caller(3).reply_to
+    assert reply.text and not FakeProcess.instances and not read_chats("chat_server")
 
     request = caller(3, "2")
     driver.on_event(request.to_wire())
     driver.on_event(request.to_wire())
     driver.on_event(caller(4).to_wire())
-    assert "Too many" in relay.send_call.call_args.kwargs["error"]
+    refused = relay.send_call.call_args
+    assert refused.args[0].conversation == caller(4).conversation
+    assert refused.kwargs["ended"] and refused.kwargs["code"] == "supervisor.channel_driver.call_refused"
     child, = FakeProcess.instances
     assert len(child.requests) == 1
+    assert child.requests[0]["params"]["origin"]["conversation"] == request.conversation
+    assert [chat["conversation"] for chat in read_chats("chat_server")] == [request.conversation]
     root.close()
 
 

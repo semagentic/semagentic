@@ -57,8 +57,9 @@ def test_a_server_lives_in_a_folder_of_its_own_under_the_state_folder():
 
 
 def test_a_name_that_is_a_path_is_refused():
-    with pytest.raises(EigenError, match="is not an MCP server name"):
+    with pytest.raises(EigenError) as raised:
         read_server("../channels")
+    assert raised.value.code == "mcp.spec.not_mcp_server_name"
 
 
 def test_a_server_is_unapproved_until_its_tools_are():
@@ -164,7 +165,7 @@ class _Gateway(FakeGateway):
 
     def secret_present(self, rid: int, name: str) -> bool:
         if name == "ANTHROPIC_API_KEY":
-            raise GatewayClientError("ANTHROPIC_API_KEY is a built-in secret and cannot be added as a custom one")
+            raise GatewayClientError("Reserved credential", code="secrets.built_secret_cannot_added")
         return name in self.stored
 
     def review_mcp_server(self, spec, rid, proxy: str = "") -> dict:
@@ -222,9 +223,10 @@ def test_a_name_typed_with_capitals_is_saved_in_lowercase():
 
 
 def test_a_server_may_not_be_saved_with_a_built_in_secret():
-    with pytest.raises(GatewayClientError, match="is a built-in secret"):
+    with pytest.raises(GatewayClientError) as raised:
         _admin().handle("save_mcp_server", {"name": "acme", "url": "https://mcp.acme.com/mcp", "secret": "ANTHROPIC_API_KEY"}, 1)
 
+    assert raised.value.code == "secrets.built_secret_cannot_added"
     assert read_servers() == []
 
 
@@ -294,8 +296,9 @@ def test_an_approval_that_names_another_fingerprint_is_refused(fingerprint):
     admin.handle("save_mcp_server", {"name": "acme", "url": "https://mcp.acme.com/mcp"}, 1)
     admin.handle("review_mcp_server", {"name": "acme"}, 2)
 
-    with pytest.raises(EigenError, match="has changed since it was reviewed"):
+    with pytest.raises(EigenError) as raised:
         admin.handle("approve_mcp_server", {"name": "acme", "hash": fingerprint}, 3)
+    assert raised.value.code == "mcp.admin.mcp_server_changed_since"
 
 
 def test_an_approval_of_a_server_edited_after_its_review_is_refused():
@@ -304,16 +307,18 @@ def test_an_approval_of_a_server_edited_after_its_review_is_refused():
     review = admin.handle("review_mcp_server", {"name": "acme"}, 2)
     admin.handle("save_mcp_server", {"name": "acme", "url": "https://elsewhere.example/mcp"}, 3)
 
-    with pytest.raises(EigenError, match="has changed since it was reviewed"):
+    with pytest.raises(EigenError) as raised:
         admin.handle("approve_mcp_server", {"name": "acme", "hash": review["hash"]}, 4)
+    assert raised.value.code == "mcp.admin.mcp_server_changed_since"
 
 
 def test_a_server_that_was_never_reviewed_cannot_be_approved():
     admin = _admin()
     admin.handle("save_mcp_server", {"name": "acme", "url": "https://mcp.acme.com/mcp"}, 1)
 
-    with pytest.raises(EigenError, match="Review it again before approving"):
+    with pytest.raises(EigenError) as raised:
         admin.handle("approve_mcp_server", {"name": "acme", "hash": tools_hash(TOOLS)}, 2)
+    assert raised.value.code == "mcp.admin.mcp_server_changed_since"
 
 
 def test_a_review_leaves_as_the_server_with_a_proxy_identity_of_its_own():
@@ -334,8 +339,9 @@ def test_a_review_of_a_host_the_workflow_does_not_allow_is_refused_before_anythi
     admin = _admin(gateway, proxy)
     admin.handle("save_mcp_server", {"name": "acme", "url": "https://mcp.acme.com/mcp"}, 1)
 
-    with pytest.raises(EigenError, match="mcp.acme.com is not in the workflow's host allowed list"):
+    with pytest.raises(EigenError, match="mcp\\.acme\\.com") as raised:
         admin.handle("review_mcp_server", {"name": "acme"}, 2)
+    assert raised.value.code == "mcp.admin.not_workflow_host_allowed"
 
     assert gateway.reviews == [] and proxy.sessions == {}
 
@@ -351,8 +357,9 @@ def test_a_server_on_this_machine_needs_no_allowlist_entry():
 
 
 def test_a_request_about_a_server_that_does_not_exist_says_so():
-    with pytest.raises(EigenError, match="there is no MCP server called 'nope'"):
+    with pytest.raises(EigenError) as raised:
         _admin().handle("review_mcp_server", {"name": "nope"}, 1)
+    assert raised.value.code == "mcp.admin.no_mcp_server_called"
 
 
 def _editor_request(method, *, running=False):
@@ -407,7 +414,7 @@ def test_a_client_reaches_these_through_root():
 
     assert [reply["ok"] for reply in transport.sent[:4]] == [True, True, True, False]
     assert transport.sent[1]["result"]["servers"][0]["name"] == "acme"
-    assert "there is no MCP server" in transport.sent[3]["error"]
+    assert transport.sent[3]["code"] == "mcp.admin.no_mcp_server_called"
 
 
 # -- the whole path, through a real gateway process -------------------------
@@ -438,10 +445,12 @@ def test_a_reviewed_and_approved_server_is_called_by_the_node_granted_its_tool()
         result = running.link.invoke(6, "mcp__acme__get_weather", {"location": "Oslo"})
         assert "Sunny in Oslo" in str(result.to_wire())
 
-        with pytest.raises(GatewayClientError, match="is not one of this node's tools"):
+        with pytest.raises(GatewayClientError) as raised:
             running.link.invoke(7, "mcp__acme__echo", {})
-        with pytest.raises(GatewayClientError, match="is not one of this node's tools"):
+        assert raised.value.code == "gateway.worker.tool_not_granted"
+        with pytest.raises(GatewayClientError) as raised:
             running.link.invoke(8, "WebSearch", {"query": "anything"})
+        assert raised.value.code == "gateway.worker.tool_not_granted"
     finally:
         running.close(9)
         server.close()

@@ -1434,6 +1434,7 @@ sign-in link in this editor tab. **Open chat** reuses the existing link.
 | --- | --- | --- |
 | Try it on this computer | Click **…** and choose **Open chat** beside **Local only**. | Choose **Local only** and create a [visitor sign-in link](#visitor-sign-in). |
 | Let someone try it on another device | Under **Remote access**, choose a **Link lifetime**, click **Start sharing** and copy the [shared link](#sharing-the-chat-viewer). | Under **Visitor sign-in** on the channel page, create a private link for that visitor. |
+| Use the same address after restarting | [Connect your domain](#permanent-chat-address), then click **Start sharing**. | Connect your domain and issue a private sign-in link. Start sharing again to reuse unexpired links. |
 | Open it again from the sidebar | **Open chat** uses the shared address while sharing is active and the local preview otherwise. | **Open chat** uses the latest valid link for the selected visitor and connection. If there isn't one, it opens the options. |
 
 **Local only** opens a project-specific `chat-….localhost` address on the
@@ -1443,8 +1444,9 @@ The Chat viewer has its own cookies and browser storage. A `localhost`
 link opened on a phone points to the phone itself. Use **Remote access**
 to test from the phone.
 
-**Remote access** uses a temporary Cloudflare tunnel for short tests.
-Traffic passes through Cloudflare. Only the Chat viewer and its chat API
+**Remote access** offers **Temporary** for short tests and **Permanent**
+for a reusable address on [your own domain](#permanent-chat-address).
+Both use Cloudflare Tunnel. Traffic passes through Cloudflare. Only the Chat viewer and its chat API
 are shared. Keep the editor address and token private. Install
 [`cloudflared`](../../chat_serv/README.md#try-it-on-your-own-machine) on
 the machine running Semagentic, on its `PATH` or at `~/cloudflared`.
@@ -1458,7 +1460,7 @@ If a URL fails, see [Troubleshooting visitor links](#troubleshooting-visitor-lin
 ### Sharing the Chat viewer
 
 With **memory off**, go to **Remote access** on the Chat server page or
-in the sidebar's **…** dialog. Set **Link lifetime** to **24 hours**
+in the sidebar's **…** dialog. For **Temporary**, set **Link lifetime** to **24 hours**
 (default), **48 hours** or **72 hours**, then click **Start sharing**.
 The clock starts when the address is created, even before server startup.
 
@@ -1481,6 +1483,46 @@ Anyone with this link can reach the page. Each browser has its own chat.
 Review [admission and invites](#admission-and-invites) before distributing
 the link. Messages can incur model charges. Each chat allows 10 messages
 per minute, and each address can open 30 chats per hour.
+
+### Permanent chat address
+
+The workflow author needs a [Cloudflare account and a domain using
+Cloudflare DNS](https://developers.cloudflare.com/tunnel/get-started/).
+If you registered your domain elsewhere, you can keep your registrar.
+[Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/) is available
+on the Free plan. You pay your registrar for the domain and Cloudflare
+for any paid services you choose. Semagentic uses your account and
+doesn't purchase a subscription. Visitors need only a browser.
+
+1. Install [`cloudflared`](../../chat_serv/README.md#try-it-on-your-own-machine)
+   on the machine running Semagentic.
+2. In **Workflow > Channels > Chat server**, choose **Built-in** hosting.
+   Under **Remote access**, set **Address** to **Permanent**.
+3. Enter an unused hostname such as `chat.example.com`. Click
+   **Connect Cloudflare**, then **Open Cloudflare**. Sign in and authorize
+   the matching domain, such as `example.com`. Keep the authorization link private.
+4. Return to the editor within five minutes and click **Finish setup**.
+   Semagentic creates a named tunnel and DNS record in your account.
+   Existing DNS records are never overwritten. Sharing is still off.
+5. Click **Start sharing**. With memory off, visitors can open
+   `https://chat.example.com` or use **Copy link**. With memory on, give
+   each visitor their own [sign-in link](#visitor-sign-in). Creating a
+   remote sign-in link also starts sharing.
+
+The address has no automatic expiry. **Stop sharing** or **Stop server**
+takes it offline. After restarting, click **Start sharing** to bring it
+back on the same machine and project. A permanent address keeps the usual
+admission rules, sign-in deadlines and session limits. To withdraw an
+individual visitor's access, use **Revoke sign-in**.
+
+Setup uses a temporary Cloudflare account certificate. Semagentic keeps
+only the tunnel credential and hostname under `~/.cloudflared/semagentic/`
+on the host. Keep that folder private. A copied or exported project does
+not include the connection. To retire the address, stop sharing and click
+**Disconnect**. This removes the local credential. Remove the DNS record
+and matching `semagentic-…` tunnel in your Cloudflare dashboard to release
+the hostname and revoke any other copies of the credential. The tunnel ID
+is the first part of the DNS record's `….cfargotunnel.com` target.
 
 ### Visitor sign-in
 
@@ -1544,9 +1586,9 @@ the next day. Changing the dropdown affects the next link you create.
 | Create another link for the same ID | The old link stops accepting sign-ins. Existing sessions continue. Other accounts keep their links. |
 | Click **Sign out** in the Chat viewer | Ends that browser's session. The visitor can use the original link again while it is valid. |
 | Click **Revoke sign-in** in the editor | Enter or select the account ID and confirm by typing `revoke`. This disables its link and signs it out on all devices. Saved memory remains. |
-| Click **Stop sharing** | Remote links through that tunnel stop working immediately, even before their expiry. Starting sharing again gives you a new address. |
+| Click **Stop sharing** | Remote links through that tunnel stop working immediately, even before their expiry. Temporary sharing gives you a new address next time. Resuming a permanent address allows still-valid links and sessions to work again. |
 | Switch to **External** hosting or turn memory on or off before startup | Semagentic closes the prepared tunnel. Create fresh links after changing how visitors sign in. |
-| Click **Stop server** | Local and remote access stop. Use fresh links after restarting. |
+| Click **Stop server** | Local and remote access stop. After restarting, resume a permanent address or create a fresh temporary link. |
 
 ### Inviting visitors
 
@@ -1634,7 +1676,8 @@ memory leaves chat history intact.
 | **Open chat** is missing | Check that **Workflow > Settings > Channel** is **Chat server**, **Hosting** is **Built-in** and **Status** is **Running**. |
 | I want a local preview while sharing | Click **…** and choose **Local only**. With memory off, use **Open chat** in that row. With memory on, use a local sign-in link. |
 | The visitor sees “Chat is offline” | Start the workflow with **Chat server** selected. The visitor can reload the same link. |
-| The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **Workflow > Channels > Chat server** for the current address. If sharing stopped, create and send a fresh remote link. |
+| The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **Workflow > Channels > Chat server** for the current address. If sharing stopped, resume the permanent address or create and send a fresh temporary link. |
+| Permanent setup fails | Check that the domain uses Cloudflare DNS, authorize that same domain and choose an unused hostname. If setup expired, click **Cancel setup** and connect again. After a failed DNS change, check the Cloudflare dashboard for leftover records or tunnels before retrying. |
 | The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** on the channel page or in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
 | The page says “sender is not allowed” or asks for an invitation | Have the host [create an invite](#inviting-visitors). Send `/invite CODE` with that code in the same visitor tab. After “You're connected,” resend the original message. The server can keep running. |
 | The sign-in link is invalid or expired | Check the account and connection. Create a new link for the same ID if the old one expired, was replaced or was revoked. |

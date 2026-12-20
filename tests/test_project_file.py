@@ -75,29 +75,31 @@ def test_a_section_this_build_does_not_know_is_refused(tmp_path):
     path = _project_file(tmp_path)
     path.write_text(path.read_text(encoding="utf-8") + "schedules: {}\n", encoding="utf-8")
 
-    with pytest.raises(EigenError, match="does not know schedules"):
+    with pytest.raises(EigenError) as raised:
         load_project_file(path)
+    assert raised.value.code == "root.project_file.version_does_not_know"
 
 
 @pytest.mark.parametrize(
-    "channels, problem",
+    "channels, code",
     [
-        ("channels:\n  carrier-pigeon:\n    admission: invited\n", "unknown channel"),
-        ("channels:\n  telegram:\n    admission: everyone\n", "admission must be one of"),
-        ("channels:\n  telegram:\n    admission: invited\n    secret_key: ANTHROPIC_API_KEY\n", "does not know secret_key"),
-        ("channels:\n  telegram:\n    admission: invited\n    allow_from: ['7']\n", "does not know allow_from"),
-        ("channels:\n  telegram:\n    admission: invited\n    rendering: video\n", "rendering must be one of"),
-        ("channels: [telegram]\n", "must be an object"),
+        ("channels:\n  carrier-pigeon:\n    admission: invited\n", "root.project_file.unknown_channel"),
+        ("channels:\n  telegram:\n    admission: everyone\n", "root.project_file.channel_admission_must"),
+        ("channels:\n  telegram:\n    admission: invited\n    secret_key: ANTHROPIC_API_KEY\n", "root.project_file.channel_version_does_not"),
+        ("channels:\n  telegram:\n    admission: invited\n    allow_from: ['7']\n", "root.project_file.channel_version_does_not"),
+        ("channels:\n  telegram:\n    admission: invited\n    rendering: video\n", "root.project_file.channel_rendering_must"),
+        ("channels: [telegram]\n", "root.project_file.channels_must_object_keyed"),
     ],
 )
-def test_a_channel_holds_only_what_its_operator_chooses(tmp_path, channels, problem):
+def test_a_channel_holds_only_what_its_operator_chooses(tmp_path, channels, code):
     """A file may not name the keychain entry a channel's token is read from."""
     path = _project_file(tmp_path)
     text = path.read_text(encoding="utf-8").replace("channels: {}\n", channels)
     path.write_text(text, encoding="utf-8")
 
-    with pytest.raises(EigenError, match=problem):
+    with pytest.raises(EigenError) as raised:
         load_project_file(path)
+    assert raised.value.code == code
 
 
 def test_a_channel_written_before_rendering_existed_loads_with_its_default(tmp_path):
@@ -117,8 +119,9 @@ def test_a_workflow_document_is_not_a_project_file(tmp_path):
     path = tmp_path / "workflow.yaml"
     write_workflow(_graph(), path)
 
-    with pytest.raises(EigenError, match="'format' must be 'semagentic.project'"):
+    with pytest.raises(EigenError) as raised:
         load_project_file(path)
+    assert raised.value.code == "root.project_file.format_must"
 
 
 # -- init --from ------------------------------------------------------------
@@ -225,24 +228,25 @@ def test_a_server_is_written_as_its_address_and_the_name_of_its_secret(tmp_path)
 
 
 @pytest.mark.parametrize(
-    "section, problem",
+    "section, code",
     [
-        ("mcp_servers:\n  Acme:\n    url: https://mcp.acme.com/mcp\n", "is not an MCP server name"),
-        ("mcp_servers:\n  acme:\n    url: http://mcp.acme.com/mcp\n", "must be https"),
-        ("mcp_servers:\n  acme:\n    url: https://mcp.acme.com/mcp\n    tools: []\n", "does not take tools"),
-        ("mcp_servers:\n  acme:\n    url: https://mcp.acme.com/mcp\n    approved: true\n", "does not take approved"),
-        ("mcp_servers:\n  acme:\n    name: other\n    url: https://mcp.acme.com/mcp\n", "the name is the key"),
-        ("mcp_servers: [acme]\n", "must be an object"),
+        ("mcp_servers:\n  Acme:\n    url: https://mcp.acme.com/mcp\n", "mcp.spec.not_mcp_server_name"),
+        ("mcp_servers:\n  acme:\n    url: http://mcp.acme.com/mcp\n", "mcp.spec.mcp_server_url_must_3"),
+        ("mcp_servers:\n  acme:\n    url: https://mcp.acme.com/mcp\n    tools: []\n", "mcp.spec.mcp_server_does_not"),
+        ("mcp_servers:\n  acme:\n    url: https://mcp.acme.com/mcp\n    approved: true\n", "mcp.spec.mcp_server_does_not"),
+        ("mcp_servers:\n  acme:\n    name: other\n    url: https://mcp.acme.com/mcp\n", "root.project_file.mcp_server_name_key"),
+        ("mcp_servers: [acme]\n", "root.project_file.mcp_servers_must_object"),
     ],
 )
-def test_a_server_holds_an_address_a_secret_name_and_nothing_else(tmp_path, section, problem):
+def test_a_server_holds_an_address_a_secret_name_and_nothing_else(tmp_path, section, code):
     """A file may not carry an approval, or the tools one was given for."""
     path = _project_file(tmp_path)
     text = path.read_text(encoding="utf-8").replace("mcp_servers: {}\n", section)
     path.write_text(text, encoding="utf-8")
 
-    with pytest.raises(EigenError, match=problem):
+    with pytest.raises(EigenError) as raised:
         load_project_file(path)
+    assert raised.value.code == code
 
 
 def test_init_stores_each_server_as_configured_and_unapproved(tmp_path):
@@ -505,8 +509,12 @@ def test_zip_export_and_init_round_trip_code_and_documents(tmp_path, capsys, mon
     assert str(restored / "docs/analyst/handbook") not in said
 
 
-@pytest.mark.parametrize("entry", ["docs/analyst/handbook/../wrong.md", "docs/unknown/handbook/file.md", ".semagentic/index.sqlite"])
-def test_invalid_archive_entries_leave_an_existing_project_intact(tmp_path, entry):
+@pytest.mark.parametrize("entry, code", [
+    ("docs/analyst/handbook/../wrong.md", "root.project_file.invalid_archive_entry"),
+    ("docs/unknown/handbook/file.md", "root.project_file.unexpected_archive_entry"),
+    (".semagentic/index.sqlite", "root.project_file.unexpected_archive_entry"),
+])
+def test_invalid_archive_entries_leave_an_existing_project_intact(tmp_path, entry, code):
     original = project.init_project(tmp_path / "original", _file_with_sources(tmp_path))
     saved = (original / "workflow.yaml").read_bytes()
     path = tmp_path / "invalid.zip"
@@ -515,8 +523,9 @@ def test_invalid_archive_entries_leave_an_existing_project_intact(tmp_path, entr
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("project.yaml", yaml.safe_dump(manifest))
         archive.writestr(entry, "unexpected")
-    with pytest.raises(EigenError, match="archive entry"):
+    with pytest.raises(EigenError) as raised:
         project.init_project(original, path)
+    assert raised.value.code == code
     assert (original / "workflow.yaml").read_bytes() == saved
 
 
@@ -530,8 +539,9 @@ def test_zip_import_refuses_a_symlink_entry(tmp_path):
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("project.yaml", yaml.safe_dump(manifest))
         archive.writestr(member, "elsewhere.md")
-    with pytest.raises(EigenError, match="archive entry"):
+    with pytest.raises(EigenError) as raised:
         project.init_project(tmp_path / "copy", path)
+    assert raised.value.code == "root.project_file.invalid_archive_entry"
     assert not (tmp_path / "copy").exists()
 
 
@@ -542,8 +552,9 @@ def test_zip_import_requires_every_code_file_named_in_the_manifest(tmp_path):
     manifest["workflow"]["nodes"][0]["code"] = {"folder": "math", "files": ["tools.py"]}
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("project.yaml", yaml.safe_dump(manifest))
-    with pytest.raises(EigenError, match="missing or repeated code file"):
+    with pytest.raises(EigenError) as raised:
         project.init_project(tmp_path / "copy", path)
+    assert raised.value.code == "root.project_file.missing_code_file"
     assert not (tmp_path / "copy").exists()
 
 

@@ -24,61 +24,69 @@ function fakeDocument() {
   };
 }
 
-/** The elements as compact markup, for comparing. Text is shown as it would be read, not escaped. */
-function markup(nodes) {
-  return nodes.map((node) => {
-    if ("text" in node) return node.text;
-    const attributes = Object.entries(node.attributes).map(([name, value]) => ` ${name}="${value}"`).join("");
-    const inside = node.children.length ? markup(node.children) : node.textContent;
-    return `<${node.tag}${attributes}>${inside}</${node.tag}>`;
-  }).join("");
+function elements(nodes, tag) {
+  return nodes.flatMap((node) => node.tag === tag ? [node] : elements(node.children || [], tag));
 }
 
-function tags(nodes) {
-  return nodes.flatMap((node) => ("text" in node ? [] : [node.tag, ...tags(node.children)]));
+function textOf(node) {
+  return node.text ?? (node.children.length ? node.children.map(textOf).join("") : node.textContent);
 }
 
 const render = (text) => renderMarkdown(fakeDocument(), text);
 
-test("HTML the workflow writes is shown as text and makes no element", () => {
-  const nodes = render('<img src=x onerror="alert(1)"> and <script>alert(2)</script> **ok**');
-
-  assert.deepEqual(tags(nodes), ["p", "strong"]);
-  assert.equal(markup(nodes), '<p><img src=x onerror="alert(1)"> and <script>alert(2)</script> <strong>ok</strong></p>');
+test("HTML supplied by the workflow stays literal even beside Markdown", () => {
+  const html = '<img src=x onerror="alert(1)"> and <script>alert(2)</script>';
+  const nodes = render(html + " **ok**");
+  assert.equal(nodes.map(textOf).join(""), html + " ok");
+  assert.equal(elements(nodes, "img").length, 0);
+  assert.equal(elements(nodes, "script").length, 0);
+  assert.deepEqual(elements(nodes, "strong").map(textOf), ["ok"]);
 });
 
-test("only http and https links are made clickable, and they open apart from the store's page", () => {
-  assert.equal(markup(render("[track it](https://shop.example/orders/7)")),
-    '<p><a href="https://shop.example/orders/7" target="_blank" rel="noopener noreferrer nofollow">track it</a></p>');
-  assert.equal(markup(render("[click](javascript:alert(1))")), "<p>[click](javascript:alert(1))</p>");
-  assert.equal(safeLink("data:text/html,hi"), null);
-  assert.equal(safeLink("not a url"), null);
+function assertExternalLink(nodes, label, url) {
+  const links = elements(nodes, "a");
+  assert.equal(links.length, 1);
+  const { attributes } = links[0];
+  assert.equal(textOf(links[0]), label);
+  assert.equal(attributes.href, url);
+  assert.equal(attributes.target, "_blank");
+  const rel = attributes.rel.split(/\s+/);
+  for (const policy of ["noopener", "noreferrer", "nofollow"]) assert.ok(rel.includes(policy), policy);
+}
+
+test("only HTTP and HTTPS links are clickable and they open apart from the store's page", () => {
+  for (const scheme of ["http", "https"]) {
+    const url = scheme + "://shop.example/orders/7";
+    assertExternalLink(render("[track it](" + url + ")"), "track it", url);
+  }
+  for (const url of ["javascript:alert(1)", "data:text/html,hi", "not a url"]) {
+    assert.equal(safeLink(url), null);
+    const nodes = render("[click](" + url + ")");
+    assert.equal(elements(nodes, "a").length, 0);
+    assert.ok(nodes.map(textOf).join("").includes("click"));
+  }
 });
 
 test("a bare web address is linked without the punctuation after it", () => {
-  assert.equal(markup(render("See https://shop.example/help.")),
-    '<p>See <a href="https://shop.example/help" target="_blank" rel="noopener noreferrer nofollow">' +
-    "https://shop.example/help</a>.</p>");
+  const url = "https://shop.example/help";
+  const nodes = render("See " + url + ".");
+  assertExternalLink(nodes, url, url);
+  assert.equal(nodes.map(textOf).join(""), "See " + url + ".");
 });
 
-test("paragraphs, lists, code and emphasis are built as elements", () => {
+test("list items retain their order and code blocks keep HTML literal", () => {
   const nodes = render("Your order:\n- **2** mugs\n- 1 `tea`\n\n1. Pay\n2. Wait\n\n```\n<b>raw</b>\n```\n_soon_");
-
-  assert.equal(markup(nodes),
-    "<p>Your order:</p>" +
-    "<ul><li><strong>2</strong> mugs</li><li>1 <code>tea</code></li></ul>" +
-    "<ol><li>Pay</li><li>Wait</li></ol>" +
-    "<pre><code><b>raw</b></code></pre>" +
-    "<p><em>soon</em></p>");
+  assert.deepEqual(elements(elements(nodes, "ul"), "li").map(textOf), ["2 mugs", "1 tea"]);
+  assert.deepEqual(elements(elements(nodes, "ol"), "li").map(textOf), ["Pay", "Wait"]);
+  assert.deepEqual(elements(nodes, "code").map(textOf), ["tea", "<b>raw</b>"]);
+  assert.equal(elements(nodes, "b").length, 0);
+  assert.deepEqual(elements(nodes, "em").map(textOf), ["soon"]);
 });
 
-test("lines of one paragraph keep their breaks, and a heading is shown in bold", () => {
-  assert.equal(markup(render("## Hours\nMon to Fri\nNine to five")),
-    "<p><strong>Hours</strong></p><p>Mon to Fri<br></br>Nine to five</p>");
-});
-
-test("underscores inside a word are not emphasis", () => {
-  assert.equal(markup(render("set order_status_code")), "<p>set order_status_code</p>");
+test("underscores inside an identifier survive Markdown rendering", () => {
+  const nodes = render("set order_status_code");
+  assert.equal(nodes.map(textOf).join(""), "set order_status_code");
+  assert.equal(elements(nodes, "em").length, 0);
 });
 
 test("message ids are compared as digits, past what a number holds exactly", () => {

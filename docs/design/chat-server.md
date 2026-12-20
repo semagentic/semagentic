@@ -92,19 +92,24 @@ zero on first use because this queue belongs to the project from creation.
 remote visitor sign-in link on the Chat server channel page or in
 **Open chat …**. Both show the same URL for copying. The sidebar's
 **Open chat** reuses a valid generated link.
-The supervisor can start a temporary Cloudflare tunnel before the workflow
-runs. It reserves a loopback port and uses the same project-specific path
-as the visitor server. Until the public socket is ready, the listener sends
+Before the workflow runs, the supervisor can ask its [sharing
+provider](designs.md) to start a temporary or named Cloudflare tunnel.
+The supervisor reserves a loopback port and uses the same project-specific
+path as the visitor server. Until the public socket is ready, the listener sends
 a fixed, uncached HTTP 503 response. It does no HTTP parsing. Once the chat
 container accepts the tunnel origin, the listener forwards bytes to
 `public.sock`. The URL and port stay the same across startup and visitors.
-`publish_chat` requires an explicit `temporary` mode so a request for a
-different hosting method cannot start a tunnel.
+`publish_chat` accepts `temporary` or `permanent`. Permanent mode requires
+the configured hostname. Setup and server startup alone never publish it.
+On this hostname the visitor service redirects `GET /` to the project
+path after checking the host and origin. A restarted tunnel uses a new
+local port with the same public hostname and path.
 
-With memory off, the supervisor sets one deadline for the shared URL when
+For temporary anonymous sharing, the supervisor sets one deadline when
 the tunnel opens. The listener enforces it even before workflow startup
 and with the editor closed. With memory on, each sign-in link expires
-independently and the tunnel has no shared deadline. Stopping sharing
+independently. No shared deadline applies to a permanent address or to
+a tunnel requiring sign-in. Stopping sharing
 leaves local chat and the relay running. Changing the memory mode, switching
 to external hosting or resetting the project cancels a prepared tunnel.
 Stopping the workflow disables preview and closes the sharing port and

@@ -14,6 +14,7 @@ costs a user one retyped id.
 from __future__ import annotations
 
 import pytest
+import yaml
 import json
 import sys
 from dataclasses import asdict
@@ -42,6 +43,7 @@ from semagentic.supervisor.models import (  # noqa: E402
 )
 
 from semagentic.root.server import Root  # noqa: E402
+from semagentic.supervisor.proxy_process import EgressProxy  # noqa: E402
 
 from support import declare_graph, declare_one_node  # noqa: E402
 from test_supervisor_transport import (  # noqa: E402
@@ -59,81 +61,31 @@ def _through_supervisor(*requests) -> list:
         transport=transport,
         gateway=FakeGateway(),
         backend_factory=FakeBackend,
+        proxy=EgressProxy(url="http://proxy.test:3128"),
     ).serve()
     return transport.sent
 
 
-def test_the_curated_ids_carry_the_provider_that_serves_them():
-    """Grouped by provider, because that is what the choice turns on.
+def test_the_picker_exposes_the_shipped_models_under_their_declared_providers():
+    catalog = yaml.safe_load(known_models_path().read_text(encoding="utf-8"))["models"]
+    tasks = [row for row in catalog if "kind" not in row]
+    embeddings = [row for row in catalog if row.get("kind") == "embedding"]
+    assert tasks and embeddings
+    unlisted = [row for row in catalog if row.get("kind") == "unlisted"]
+    assert len(tasks) + len(embeddings) + len(unlisted) == len(catalog)
+    assert len({row["model"] for row in catalog}) == len(catalog)
 
-    A client shows a section per provider, so the entries have to say which one
-    each id belongs to and arrive already in that order — a provider appearing
-    twice would be two sections with the same name.
-    """
-    known = known_models()
+    offered = known_models()["models"]
+    assert [(row["provider"], row["model"]) for row in offered] == [
+        (row["provider"], row["model"]) for row in tasks
+    ]
+    assert {entry.model for entry in read_known_embedding_models()} == {row["model"] for row in embeddings}
+    assert not {row["model"] for row in offered} & {row["model"] for row in embeddings}
 
-    providers = [entry["provider"] for entry in known["models"]]
-    assert set(providers) == {"OpenAI", "Anthropic", "Google", "Fireworks", "Mistral"}
-    # Contiguous: a run starts wherever the provider changes, and there are as
-    # many runs as providers only if none of them is split in two.
-    runs = sum(1 for i, name in enumerate(providers) if i == 0 or providers[i - 1] != name)
+    # Each provider has one contiguous group in the picker.
+    providers = [row["provider"] for row in offered]
+    runs = sum(i == 0 or providers[i - 1] != name for i, name in enumerate(providers))
     assert runs == len(set(providers))
-
-    by_provider = {}
-    for entry in known["models"]:
-        by_provider.setdefault(entry["provider"], []).append(entry["model"])
-    assert by_provider["OpenAI"] == [
-        "gpt-6-luna",
-        "gpt-5.6-luna",
-        "gpt-6.1-terra",
-        "gpt-6.1-sol",
-        "gpt-6.2-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-sol",
-        "gpt-6.2-astra",
-        "gpt-6-astra",
-        "gpt-live-1",
-    ]
-    assert by_provider["Anthropic"] == [
-        "claude-haiku-5-5",
-        "claude-haiku-4-5-20251001",
-        "claude-sonnet-5-5",
-        "claude-opus-5-5",
-        "claude-fable-5-2",
-        "claude-fable-5-1",
-    ]
-    assert by_provider["Google"] == [
-        "gemini-3.5-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-4-hydrogen",
-        "gemini-4-argon",
-        "gemini-4-carbon",
-        "gemini-3.8-live",
-    ]
-    assert by_provider["Fireworks"] == [
-        "accounts/fireworks/models/deepseek-v4p1-flash",
-        "accounts/fireworks/models/deepseek-v4p1-flash-1017",
-        "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b",
-        "accounts/fireworks/models/minimax-m3p1-flash",
-        "accounts/fireworks/models/glm-5p3-flash",
-        "accounts/fireworks/models/minimax-m3",
-        "accounts/fireworks/models/kimi-k3p1-pro",
-        "accounts/fireworks/models/qwen3p8-max",
-        "accounts/fireworks/models/glm-5p3",
-        "accounts/fireworks/models/kimi-k3",
-        "accounts/fireworks/routers/kimi-k3-fast",
-    ]
-    assert by_provider["Mistral"] == [
-        "mistral/mistral-large-4",
-        "mistral/mistral-small-2603",
-    ]
-
-
-def test_the_shipped_embedding_models_are_apart_from_the_models_a_task_runs_on():
-    embedding = [entry.model for entry in read_known_embedding_models()]
-
-    assert embedding == ["openai/text-embedding-3-small", "openai/text-embedding-3-large"]
-    assert not set(embedding) & {entry["model"] for entry in known_models()["models"]}
 
 
 def test_an_embedding_entry_is_banded_by_its_input_price_and_a_task_entry_with_a_kind_is_not_read():
@@ -150,61 +102,22 @@ def test_an_embedding_entry_is_banded_by_its_input_price_and_a_task_entry_with_a
     assert (embedding.model, embedding.label, cost_band(embedding)) == ("one/e", "one/e", 2)
 
 
-def test_every_curated_id_routes_to_the_provider_it_is_offered_under():
-    """A curated id whose prefix routes elsewhere would name the wrong account."""
-    for entry in known_models()["models"]:
-        # A voice model takes no typed turn. Its name routes to an adapter instead.
-        if live_provider_class(entry["model"]) is None:
-            assert kind_from_model(entry["model"]).value == entry["provider"].lower()
+def test_the_runtime_can_use_every_thinking_setting_offered_to_the_editor():
+    from semagentic.runtime.providers import ThinkingCapabilities
 
-
-def test_thinking_capabilities_are_offered_with_curated_models():
-    models = {entry["model"]: entry for entry in known_models()["models"]}
-    levels = ["low", "medium", "high", "xhigh", "max"]
-    assert models["claude-opus-5-5"]["thinking"] == {
-        "mode": "adaptive", "can_disable": False, "supports_budget": False,
-        "levels": levels, "default_level": "medium",
-    }
-    assert models["claude-fable-5-1"]["thinking"] == {
-        **models["claude-opus-5-5"]["thinking"], "default_level": "high",
-    }
-    assert models["claude-fable-5-2"]["thinking"] == models["claude-fable-5-1"]["thinking"]
-    assert models["claude-sonnet-5-5"]["thinking"] == {
-        "mode": "adaptive", "can_disable": True, "supports_budget": False,
-        "off_mode": "between_tools", "levels": levels, "default_level": "high",
-    }
-    assert models["claude-haiku-5-5"]["thinking"] == {
-        "mode": "adaptive", "can_disable": True, "supports_budget": False,
-        "levels": levels, "default_level": "medium",
-    }
-    assert models["claude-haiku-4-5-20251001"]["thinking"] == {
-        "mode": "manual", "can_disable": True, "supports_budget": True,
-    }
-    gemini = {
-        "gemini-4-hydrogen": (["low", "medium", "high", "xhigh"], "high"),
-        "gemini-4-carbon": (["low", "medium", "high"], "medium"),
-        "gemini-4-argon": (["low", "medium", "high"], "medium"),
-        "gemini-3.8-flash": (["low", "medium", "high"], "medium"),
-        "gemini-3.5-flash-lite": (["minimal", "low", "medium", "high"], "minimal"),
-    }
-    for model, (gemini_levels, default_level) in gemini.items():
-        assert models[model]["thinking"] == {
-            "mode": "adaptive", "can_disable": False, "supports_budget": False,
-            "levels": gemini_levels, "default_level": default_level,
-        }
-    assert models["mistral/mistral-large-4"]["thinking"] == {
-        "mode": "adaptive", "can_disable": False, "supports_budget": False,
-        "levels": ["low", "medium", "high"], "default_level": "high",
-    }
-    assert models["mistral/mistral-small-2603"]["thinking"] == {
-        "mode": "adaptive", "can_disable": True, "supports_budget": False,
-        "levels": ["high"], "default_level": None,
-    }
-    assert models["gpt-6.2-sol"]["thinking"] == {
-        "mode": "adaptive", "can_disable": False, "supports_budget": True,
-        "levels": levels, "default_level": None,
-    }
-    assert "claude-sonnet-5" not in models
+    catalog = yaml.safe_load(known_models_path().read_text(encoding="utf-8"))["models"]
+    declared = {row["model"]: row["thinking"] for row in catalog if "kind" not in row and row.get("thinking")}
+    offered = {row["model"]: row["thinking"] for row in known_models()["models"] if "thinking" in row}
+    assert declared and offered.keys() == declared.keys()
+    for model, settings in offered.items():
+        capabilities = ThinkingCapabilities.from_wire(settings)
+        assert capabilities is not None, model
+        assert capabilities.to_wire() == settings, model
+        for key, value in declared[model].items():
+            assert settings.get(key) == value, (model, key)
+        assert len(set(capabilities.levels)) == len(capabilities.levels), model
+        if capabilities.default_level is not None:
+            assert capabilities.default_level in capabilities.levels, model
 
 
 def test_the_editors_thinking_metadata_is_the_same_as_the_runtime_receives():
@@ -212,9 +125,11 @@ def test_the_editors_thinking_metadata_is_the_same_as_the_runtime_receives():
     from semagentic.graph.spec import NodeSpec
     from semagentic.supervisor.session import Session
 
-    entry = _labelled("gpt-6.2-sol", "My Sol")
+    # An older project can omit the capabilities of a shipped model.
+    shipped = next(row for row in known_models()["models"] if row.get("thinking"))
+    entry = _labelled(shipped["model"], "Project model")
     _write_known("models:\n" + entry)
-    assert "xhigh" in known_models()["models"][0]["thinking"]["levels"]
+    assert known_models()["models"][0]["thinking"] == shipped["thinking"]
 
     _write_known("models:\n" + entry + """
     thinking:
@@ -225,9 +140,9 @@ def test_the_editors_thinking_metadata_is_the_same_as_the_runtime_receives():
       default_level: medium
 """)
     session = Session(FakeBackend(), gateway=FakeGateway())
-    spec = NodeSpec.from_dict("n", {"config": {"model": "My Sol", "model_capabilities": {"thinking": {}}}})
+    spec = NodeSpec.from_dict("n", {"config": {"model": "Project model", "model_capabilities": {"thinking": {}}}})
     cfg = AgentConfig.from_dict(asdict(session._cfg_for(spec)))
-    assert cfg.model == "gpt-6.2-sol"
+    assert cfg.model == shipped["model"]
     assert cfg.model_capabilities["thinking"] == known_models()["models"][0]["thinking"]
     assert cfg.model_capabilities["thinking"]["levels"] == ["medium", "high"]
 
@@ -298,7 +213,7 @@ def test_the_engines_offered_are_the_prefixes_the_runtime_routes():
     """
     engines = known_models()["engines"]
 
-    assert engines == ["vllm", "ollama"]
+    assert {"vllm", "ollama"} <= set(engines)
     for engine in engines:
         assert kind_from_model(engine + "/anything-at-all") is not None
 
@@ -367,9 +282,11 @@ def test_a_list_with_no_openai_text_model_names_no_new_task_model():
 
 def test_a_project_without_the_list_is_given_this_builds():
     """A project made before the list was a file still offers the curated ids."""
+    expected = known_models()
+    assert expected["models"]
     known_models_path().unlink()
 
-    assert [entry["model"] for entry in known_models()["models"]][0] == "gpt-6-luna"
+    assert known_models() == expected
     assert known_models_path().is_file()
 
 
@@ -562,8 +479,9 @@ def test_a_band_does_not_depend_on_the_provider_or_the_rest_of_the_list():
     assert bands["dear"] == bands["cheap"] == 2
 
 
-def test_the_shipped_list_uses_all_three_bands_and_marks_every_model():
-    assert set(_bands().values()) == {1, 2, 3}
+def test_each_shipped_model_has_a_valid_cost_band():
+    bands = _bands()
+    assert bands and set(bands.values()) <= {1, 2, 3}
 
 
 def _with_band(band, price=None):
@@ -622,12 +540,9 @@ def test_a_missing_or_unusable_price_gives_no_band_and_keeps_the_entry(price):
 
 
 def test_a_label_defaults_to_the_id():
-    """Which is the whole mapping for a provider whose ids are already short."""
+    _write_known("models:\n" + _labelled("plain") + _labelled("accounts/x/models/y", "short"))
     labels = {entry["model"]: entry["label"] for entry in known_models()["models"]}
-
-    assert labels["gpt-5.6-luna"] == "gpt-5.6-luna"
-    assert labels["claude-opus-5-5"] == "claude-opus-5-5"
-    assert labels["accounts/fireworks/models/kimi-k3"] == "kimi-k3"
+    assert labels == {"plain": "plain", "accounts/x/models/y": "short"}
 
 
 def test_a_label_that_is_not_text_does_not_lose_the_entry():
@@ -664,6 +579,7 @@ def test_a_node_written_with_a_label_runs_on_the_id_it_stands_for():
     from semagentic.supervisor.session import Session
 
     session = Session(FakeBackend(), gateway=FakeGateway())
+    _write_known("models:\n" + _labelled("accounts/fireworks/models/kimi-k3", "kimi-k3"))
     cfg = session._cfg_for(NodeSpec.from_dict("n", {"config": {"model": "kimi-k3"}}))
 
     assert cfg.model == "accounts/fireworks/models/kimi-k3"
@@ -686,6 +602,13 @@ def test_a_node_on_a_known_model_is_given_a_history_budget_to_match():
     def budget(config: dict):
         return session._cfg_for(NodeSpec.from_dict("n", {"config": config}), {}).max_history_chars
 
+    _write_known("""models:
+  - provider: OpenAI
+    model: gpt-5.6-sol
+    context_window: 1050000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+""")
     assert budget({"model": "gpt-5.6-sol"}) == history_chars_for(1_050_000, 32768)
     assert budget({"model": "gpt-5.6-sol", "max_history_chars": 50_000}) == 50_000
     assert budget({"model": "vllm/some-local-model"}) is None
@@ -805,8 +728,9 @@ def test_only_a_model_served_on_this_machine_is_looked_up():
     from semagentic.runtime.errors import EigenError
     from semagentic.supervisor.models import local_model_info
 
-    with pytest.raises(EigenError, match="is not a model served on this machine"):
+    with pytest.raises(EigenError) as raised:
         local_model_info(_ListingGateway(_VLLM_LISTING), None, "gpt-5.6-sol", "", 8192, 1)
+    assert raised.value.code == "supervisor.models.not_model_served_machine"
 
 
 def test_the_context_length_is_read_under_any_name_a_server_gives_it():

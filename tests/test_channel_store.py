@@ -143,7 +143,7 @@ def test_telegram_editor_commands_create_private_one_use_invite():
     assert read_channel_config("telegram").allow_from == ("123456789",)
     assert ensure_channel("telegram").allow_from == ("123456789",)
     root._handle_channel({"rid": 5, "method": "create_channel_invite", "params": ["label"]})
-    assert "object" in responses[-1]["error"]
+    assert responses[-1]["code"] == "root.server.channel_settings_must_object"
 
 
 def test_a_built_in_channel_is_stored_with_its_own_defaults():
@@ -156,8 +156,9 @@ def test_a_built_in_channel_is_stored_with_its_own_defaults():
 
 
 def test_a_channel_that_is_not_built_in_is_not_stored():
-    with pytest.raises(EigenError, match="unknown channel"):
+    with pytest.raises(EigenError) as raised:
         ensure_channel("carrier-pigeon")
+    assert raised.value.code == "relay.spec.unknown_channel"
     assert read_channel_config("carrier-pigeon") is None
 
 
@@ -187,7 +188,7 @@ def test_editor_commands_name_their_channel():
 
     for params in ({}, {"channel": "carrier-pigeon"}, {"channel": ["discord"]}):
         root._handle_channel({"rid": 4, "method": "get_channel", "params": params})
-        assert "unknown channel" in responses[-1]["error"]
+        assert responses[-1]["code"] == "root.server.unknown_channel"
 
 
 def test_who_is_admitted_is_stored_and_survives_an_invite():
@@ -198,8 +199,9 @@ def test_who_is_admitted_is_stored_and_survives_an_invite():
     assert read_channel_config("telegram").admission == "anyone"
     assert read_channel_config("telegram").allow_from == ("123",)
 
-    with pytest.raises(EigenError, match="admission must be one of"):
+    with pytest.raises(EigenError) as raised:
         set_channel_admission("telegram", "everyone")
+    assert raised.value.code == "supervisor.channel_store.admission_must"
     assert read_channel_config("telegram").admission == "anyone"
 
 
@@ -239,8 +241,9 @@ def test_a_stored_rendering_that_is_not_a_known_one_is_refused():
 
 
 def test_a_stored_admission_that_is_not_a_known_one_is_refused():
-    with pytest.raises(EigenError, match="admission must be one of"):
+    with pytest.raises(EigenError) as raised:
         ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN", "admission": "everyone"})
+    assert raised.value.code == "relay.spec.channel_admission_must"
 
 
 def test_the_editor_reads_and_sets_who_is_admitted():
@@ -264,10 +267,14 @@ def test_the_editor_reads_and_sets_who_is_admitted():
     assert responses[-1]["admission"] == "invited"
     assert read_channel_config("discord").admission == "invited"
 
-    for admission in ("everyone", None, ["anyone"]):
+    for admission, code in [
+        ("everyone", "supervisor.channel_store.admission_must"),
+        (None, "root.server.admission_must_string"),
+        (["anyone"], "root.server.admission_must_string"),
+    ]:
         root._handle_channel({"rid": 4, "method": "set_channel_admission",
                               "params": {"channel": "discord", "admission": admission}})
-        assert "admission must be" in responses[-1]["error"]
+        assert responses[-1]["code"] == code
     assert read_channel_config("discord").admission == "invited"
 
 

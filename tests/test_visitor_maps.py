@@ -234,8 +234,9 @@ def test_approval_withdrawn_during_viewer_read():
             remove_server(spec.name)
             return {"html": "private"}
 
-    with pytest.raises(EigenError, match="unavailable"):
+    with pytest.raises(EigenError) as raised:
         McpAdmin(Gateway()).read_app(app, 1, visitor=True)
+    assert raised.value.code == "mcp.admin.interactive_map_server_unavailable"
 
 
 def test_hosted_mcp_refusal_cannot_echo_the_bearer_credential(monkeypatch):

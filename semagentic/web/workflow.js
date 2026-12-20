@@ -4117,11 +4117,53 @@ function chatLinkHtml(prefix, publicUrl = "") {
     `<button type="button" class="btn" id="${prefix}CopyLink" aria-label="Copy link">Copy link</button></span></span>`;
 }
 
+function remoteMode(settings, draft) {
+  return draft?.mode ?? (settings.sharing?.hostname ? "permanent" : "temporary");
+}
+
 function visitorTunnelHtml(settings, prefix) {
-  if (settings.sharing?.public_url) {
-    return '<span>Temporary Cloudflare tunnel active</span>' + stopSharingHtml(prefix) + chatAvailabilityHtml(settings);
+  const sharing = settings.sharing;
+  const url = sharedChatUrl(settings);
+  const personal = settings.memory?.enabled;
+  const provider = esc(sharing?.provider || "public");
+  const client = sharing?.client ? ` Requires ${esc(sharing.client)}.` : "";
+  if (url) {
+    const active = sharing.temporary === false ? esc(sharing.hostname) : `Temporary ${provider} tunnel active`;
+    return (personal ? `<span class="chat-host">${active}</span>` : chatLinkHtml(prefix, url)) +
+      stopSharingHtml(prefix) + chatAvailabilityHtml(settings);
   }
-  return '<span class="panel-note">Creating a remote link starts a temporary Cloudflare tunnel. Requires cloudflared.</span>';
+  const draft = channelInfo(MEMORY_CHANNEL).chatOptions;
+  const disabled = sharing ? "" : " disabled";
+  const button = (id, label) => `<button type="button" class="btn" id="${prefix}${id}"${disabled}>${label}</button>`;
+  const note = text => `<span class="panel-note">${text}</span>`;
+  const permanent = remoteMode(settings, draft) === "permanent";
+  if (draft?.setup && !sharing?.hostname) {
+    const setup = draft.setup;
+    return note(`Authorize the domain for <b>${esc(setup.hostname)}</b> in ${provider}, then return here within five minutes.`) +
+      `<a class="btn" id="${prefix}Authorize" href="${esc(setup.url)}" target="_blank" rel="noopener noreferrer">Open ${provider}</a>` +
+      button("FinishSetup", "Finish setup") + button("CancelSetup", "Cancel setup");
+  }
+  const mode = sharing?.provider
+    ? `<label class="chat-address">Address<select class="settings-input" id="${prefix}AddressMode">` +
+      '<option value="temporary">Temporary</option>' +
+      `<option value="permanent"${permanent ? " selected" : ""}>Permanent</option></select></label>` : "";
+  if (!permanent) {
+    return mode + (personal
+      ? note(`Creating a remote link starts a temporary ${provider} tunnel.${client}`)
+      : linkLifetimeHtml(prefix, disabled) + button("Publish", "Start sharing") +
+        note(`Temporary ${provider} tunnel for public testing.${client}`));
+  }
+  if (!sharing?.hostname) {
+    return mode + `<label class="chat-host" for="${prefix}Hostname">Hostname</label>` +
+      `<input class="settings-input mono" id="${prefix}Hostname" autocomplete="off" spellcheck="false" ` +
+      `placeholder="chat.example.com" value="${esc(draft?.hostname || "")}">` + button("Configure", `Connect ${provider}`) +
+      note(`Choose an unused hostname in your ${provider} account. You cover domain fees and any paid services.${client} ` +
+        "Setup creates a tunnel and DNS record. Sharing stays off until you start it.");
+  }
+  return mode + `<span class="chat-host">${esc(sharing.hostname)}</span>` +
+    button("Publish", "Start sharing") + button("Disconnect", "Disconnect") +
+    note(personal ? "The address stays the same. Private sign-in links still expire."
+      : "Anyone with the address can open chat while sharing is on. No automatic expiry.");
 }
 
 function chatAvailabilityHtml(settings) {
@@ -4147,14 +4189,7 @@ function linkLifetimeHtml(prefix, disabled) {
 
 function remoteAccessHtml(settings, prefix) {
   const url = sharedChatUrl(settings);
-  const disabled = settings.sharing ? "" : " disabled";
-  const control = settings.memory?.enabled
-    ? visitorTunnelHtml(settings, prefix)
-    : url
-      ? chatLinkHtml(prefix, url) + stopSharingHtml(prefix) + chatAvailabilityHtml(settings)
-      : linkLifetimeHtml(prefix, disabled) +
-        `<button type="button" class="btn" id="${prefix}Publish"${disabled}>Start sharing</button>` +
-        '<span class="panel-note">Temporary Cloudflare tunnel for public testing. Requires cloudflared.</span>';
+  const control = visitorTunnelHtml(settings, prefix);
   return `<div class="settings-row${url ? "" : " chat-choice"}" role="group" aria-labelledby="${prefix}RemoteLabel">` +
     `<span class="settings-key" id="${prefix}RemoteLabel">Remote access</span>` +
     `<span class="settings-val chat-sharing" id="${prefix}Tunnel">${control}</span></div>`;
@@ -4691,12 +4726,23 @@ function wireChatOptions(root, info, prefix = "launch") {
     const conn = session.conn;
     const params = { channel: MEMORY_CHANNEL };
     if (method === "publish_chat") {
-      params.mode = "temporary";
-      if (!personal) params.link_hours = draft.linkHours;
+      params.mode = remoteMode(info.settings, draft);
+      if (params.mode === "permanent") {
+        params.hostname = info.settings.sharing.hostname;
+        if (!params.hostname) throw new Error("Finish connecting the permanent address before sharing.");
+      } else if (!personal) params.link_hours = draft.linkHours;
     }
-    const settings = await conn.request(method, params);
+    if (method === "configure_chat") params.hostname = draft.hostname;
+    if (method === "disconnect_chat") params.hostname = info.settings.sharing.hostname;
+    if (method === "finish_chat_setup" || method === "cancel_chat_setup") params.setup_id = draft.setup.setup_id;
+    const result = await conn.request(method, params, Boolean(params.setup_id) || method === "configure_chat");
     if (conn !== session.conn || draft !== info.chatOptions) return;
-    info.settings = settings;
+    if (method === "configure_chat") {
+      draft.setup = result;
+      return;
+    }
+    delete draft.setup;
+    info.settings = result;
     currentSignin(info);
     info.error = "";
     if (channelInvite?.channel === MEMORY_CHANNEL) {
@@ -4728,14 +4774,53 @@ function wireChatOptions(root, info, prefix = "launch") {
     }
     if (draft !== info.chatOptions) return;
     refreshChatSharing(info);
-    if (root.isConnected) (personal ? node("Account") : node("OpenLink") || node("CopyLink") || node("Publish"))?.focus();
+    if (root.isConnected) (node("Authorize") || node("Hostname") || node("Publish") ||
+      (personal ? node("Account") : node("OpenLink") || node("CopyLink")))?.focus();
   }
+  const mode = node("AddressMode");
+  if (mode) mode.onchange = () => {
+    draft.mode = mode.value;
+    draft.connection = "remote";
+    refreshChatSharing(info);
+    (node("Hostname") || node("AddressMode")).focus();
+  };
+  const hostname = node("Hostname");
+  if (hostname) {
+    hostname.oninput = () => { draft.hostname = hostname.value; };
+    node("Configure").onclick = () => {
+      if (!hostname.value.trim()) return hostname.focus();
+      draft.hostname = hostname.value.trim();
+      draft.connection = "remote";
+      change("configure_chat");
+    };
+  }
+  if (node("FinishSetup")) {
+    node("FinishSetup").onclick = () => change("finish_chat_setup");
+    node("CancelSetup").onclick = () => change("cancel_chat_setup");
+  }
+  if (node("Disconnect")) node("Disconnect").onclick = async () => {
+    const sharing = info.settings.sharing;
+    root.inert = true;
+    const confirmed = await confirmByTyping({
+      title: "Disconnect permanent address",
+      body: `Remove this machine’s tunnel credential for <b>${esc(sharing.hostname)}</b>. ` +
+        `Delete the DNS record and tunnel separately in ${esc(sharing.provider)} before reconnecting.`,
+      word: "disconnect", action: "Disconnect",
+    });
+    root.inert = false;
+    if (!root.isConnected || sharing !== info.settings.sharing) return;
+    if (!confirmed) return node("Disconnect").focus();
+    change("disconnect_chat");
+  };
+  if (node("Publish")) node("Publish").onclick = () => {
+    if (personal) draft.connection = "remote";
+    change("publish_chat");
+  };
   if (node("StopSharing")) wireStop();
   if (personal) {
     wireVisitorSignin(root, info, { node, prefix, setBusy, startSharing });
   } else {
     if (!onPage) node("Local").onclick = () => openChatPage();
-    if (!field) node("Publish").onclick = () => change("publish_chat");
   }
   if (draft.busy) setBusy(true);
 }

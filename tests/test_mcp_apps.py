@@ -144,8 +144,9 @@ def test_conversation_app_lookup_is_scoped_to_job_call_and_node():
     }]}}
     assert root.app("one", "call", "planner") == app
     for args in [("two", "call", "planner"), ("one", "other", "planner"), ("one", "call", "other")]:
-        with pytest.raises(EigenError, match="no such"):
+        with pytest.raises(EigenError) as raised:
             root.app(*args)
+        assert raised.value.code == "root.conversations.conversation_no_such_interactive"
 
 
 def test_gateway_app_html_is_not_logged(map_server, monkeypatch):
@@ -304,8 +305,9 @@ def test_reconfiguring_a_server_invalidates_its_saved_app_even_with_the_same_too
     write_server(changed)
     tools, _ = normalize_tools("maps", map_server.tools)
     approve_server(changed, tools)
-    with pytest.raises(EigenError, match="approval changed"):
+    with pytest.raises(EigenError) as raised:
         McpAdmin(None).read_app(app, 1)
+    assert raised.value.code == "mcp.admin.interactive_map_approval_changed"
 
 
 def test_snapshot_and_html_exact_byte_limits(monkeypatch):
