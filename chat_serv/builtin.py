@@ -21,7 +21,6 @@ from .content import ContentRequests
 from .store import Store, _hash
 from .voice import Calls
 
-LINK_SECONDS = 86400
 SESSION_SECONDS = 86400
 
 
@@ -48,12 +47,12 @@ class BuiltinStore(Store):
         with self._write() as db:
             db.execute("DELETE FROM logins WHERE expires<=?", (time.time(),))
 
-    def issue(self, account, code, *, remote=False):
+    def issue(self, account, code, *, remote=False, link_hours=24):
         with self._write() as db:
             db.execute("DELETE FROM logins WHERE expires <= ? OR (kind != 'session' AND account=?)",
                        (time.time(), account))
             db.execute("INSERT INTO logins VALUES (?, ?, ?, ?)",
-                       (_hash(code), account, "remote" if remote else "local", time.time() + LINK_SECONDS))
+                       (_hash(code), account, "remote" if remote else "local", time.time() + link_hours * 3600))
 
     def redeem(self, code, *, remote=False):
         with self._write() as db:
@@ -303,7 +302,7 @@ def _login(store, command):
     if "revoke" in command:
         store.revoke_account(command["revoke"])
     else:
-        store.issue(command["account"], command["code"], remote=command["remote"])
+        store.issue(command["account"], command["code"], remote=command["remote"], link_hours=command["link_hours"])
 
 
 def main():

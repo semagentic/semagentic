@@ -1331,6 +1331,7 @@ select.settings-input { width: auto; }
 .channel-settings .settings-row:not(.channel-participants) .chat-sharing .panel-note { margin: 0; }
 .channel-settings .chat-sharing input.settings-input { width: auto; flex: 1 1 240px; }
 .channel-settings .chat-sharing .panel-note { flex-basis: 100%; }
+.chat-lifetime, .chat-signin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .channel-settings .chat-sharing > .chat-account, .account-picker { max-width: min(100%, 420px); }
 .account-picker { position: relative; display: flex; flex: 1 1 240px; min-width: 0; }
 .account-picker .chat-account { min-width: 0; padding-right: 30px; }

@@ -426,9 +426,10 @@ Nonempty exclusions and other tools' parameters are preserved.
 The sidebar's **Open chat …** dialog and the Chat server channel page
 share the controls for remote access and visitor sign-in. The editor receives invite codes
 and built-in chat launch and sign-in links
-without transcript or transport logging. A built-in sign-in code is reusable
-for 24 hours. The container stores its hash and issues separate 24-hour
-sessions. A new code replaces the previous one for that account.
+without transcript or transport logging. For `chat_signin`, the supervisor
+accepts only 24, 48 or 72 as integer `link_hours` values and defaults to 24.
+The container stores the code's hash and expiry at issuance. Each redemption
+starts a separate 24-hour session. A new code replaces the previous one for that account.
 `revoke_chat_signin` removes the code and all sessions for that account over
 the container's control pipe, independently of saved memory.
 
@@ -447,11 +448,19 @@ account and connection or opens the options dialog. The dialog passes
 `remote` links. Creating a remote link starts a tunnel with `publish_chat`
 only when the server has no shared address. The editor waits for that
 address before requesting the sign-in link. **Copy link** on either surface
-uses the same URL. The channel page never offers a bare tunnel address
+uses the same URL. The two forms share the lifetime selection for the next
+link. Each cached link keeps its original expiry. The channel page never offers a bare tunnel address
 when sign-in is required.
 
-With memory off, **Start sharing** in either place starts the tunnel.
-The sidebar shortcut uses the shared address if available, otherwise the
+With memory off, **Start sharing** in either place sends the selected
+`link_hours` (24 by default, 48 or 72) to `publish_chat`. The supervisor
+sets `expires_at` once when the public URL becomes available. Reusing the
+tunnel preserves that deadline. The listener rejects new connections at
+expiry and triggers tunnel shutdown even before startup or with the editor
+closed. With memory on, only sign-in codes carry this lifetime so one
+visitor's expiry leaves other visitors connected.
+
+For anonymous chat, the sidebar shortcut uses the shared address if available, otherwise the
 local preview. **Open chat** beside **Local only** always opens that preview.
 Before opening an existing link the editor checks `get_channel` for the
 current server and tunnel. Opening a link never issues a new sign-in code

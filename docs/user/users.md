@@ -1405,7 +1405,7 @@ They don't need access to the editor. Built-in hosting also supports
    your current page open. You can test locally without a website,
    `CHAT_SERVER_TOKEN` or Cloudflare.
 
-![Running built-in Chat server with Start sharing under Remote access and Open chat above Stop server in the sidebar](images/chat_server_builtin.jpg)
+![Running built-in Chat server with Link lifetime and Start sharing under Remote access and Open chat above Stop server in the sidebar](images/chat_server_builtin.jpg)
 
 The green button above **Stop server** has two parts. **Open chat** is
 the shortcut. The **…** on its right opens the options from any page in
@@ -1424,7 +1424,7 @@ memory on, **Create sign-in link**. Use **Copy link** to send the address
 to your visitor. Anyone who opens the link early sees an offline message.
 They can reload the same page once you press **Start server**.
 
-![Chat server before startup with a Cloudflare URL, Copy link and Stop sharing under Remote access](images/chat_server_shared.jpg)
+![Chat server before startup with a Cloudflare URL, its expiry time, Copy link and Stop sharing under Remote access](images/chat_server_shared.jpg)
 
 While the server runs, **…** beside **Open chat** offers the same remote
 controls. The channel page and dialog share the tunnel and the latest
@@ -1433,7 +1433,7 @@ sign-in link in this editor tab. **Open chat** reuses the existing link.
 | What you want to do | Memory off | Memory on |
 | --- | --- | --- |
 | Try it on this computer | Click **…** and choose **Open chat** beside **Local only**. | Choose **Local only** and create a [visitor sign-in link](#visitor-sign-in). |
-| Let someone try it on another device | Under **Remote access**, click **Start sharing** and copy the [shared link](#sharing-a-visitor-page). | Under **Visitor sign-in** on the channel page, create a private link for that visitor. |
+| Let someone try it on another device | Under **Remote access**, choose a **Link lifetime**, click **Start sharing** and copy the [shared link](#sharing-a-visitor-page). | Under **Visitor sign-in** on the channel page, create a private link for that visitor. |
 | Open it again from the sidebar | **Open chat** uses the shared address while sharing is active and the local preview otherwise. | **Open chat** uses the latest valid link for the selected visitor and connection. If there isn't one, it opens the options. |
 
 **Local only** opens a project-specific `chat-….localhost` address on the
@@ -1457,18 +1457,25 @@ If a URL fails, see [Troubleshooting visitor links](#troubleshooting-visitor-lin
 
 ### Sharing a visitor page
 
-With **memory off**, click **Start sharing** under **Remote access** on
-the Chat server page or in the sidebar's **…** dialog. In the dialog,
-**Open chat** beside **Local only** still opens a local preview during sharing.
+With **memory off**, go to **Remote access** on the Chat server page or
+in the sidebar's **…** dialog. Set **Link lifetime** to **24 hours**
+(default), **48 hours** or **72 hours**, then click **Start sharing**.
+The clock starts when the address is created, even before server startup.
 
-![Open chat dialog over the dimmed Agent tab with Open chat beside Local only and Start sharing beside Remote access](images/chat_open.jpg)
+![Open chat dialog with Open chat beside Local only and Link lifetime and Start sharing beside Remote access](images/chat_open.jpg)
 
 When the shared address appears, click **Copy link** to send the full
 address to a visitor. Click **Open chat** in the sidebar or beside the
 address in the dialog to test it yourself. The drawings shorten addresses
 and codes with `…`.
 
-![Open chat dialog with one Open chat button beside Local only and another beside the shared address, followed by Copy link and Stop sharing below](images/chat_shared.jpg)
+![Open chat dialog with the shared address, Open chat, Copy link, Stop sharing and the expiry time](images/chat_shared.jpg)
+
+Both screens show the expiry in your local time. Opening or copying the
+link keeps the same deadline. At expiry, remote access ends for everyone.
+Local chat stays available while the server runs. To change the lifetime,
+click **Stop sharing** and create a new link. A temporary tunnel can also
+close early if the connection drops.
 
 Anyone with this link can reach the page. Each browser has its own chat.
 Review [admission and invites](#admission-and-invites) before distributing
@@ -1488,9 +1495,10 @@ new visitors also need an [invite](#inviting-visitors).
 2. Under **Visitor sign-in**, enter a stable account ID, such as `alex`.
    Use a different ID for each person. For a returning visitor, enter
    the same ID or select it from the list of saved built-in accounts.
-3. Click the green **Create sign-in link** button.
+3. Choose a **Link lifetime** of **24 hours** (the default), **48 hours**
+   or **72 hours**, then click **Create sign-in link**.
 
-![Open chat dialog over the Agent tab with Local only selected, alex in the visitor field and Create sign-in link highlighted in green](images/chat_signin.jpg)
+![Open chat dialog with Local only selected, alex in the visitor field and Link lifetime set to 24 hours](images/chat_signin.jpg)
 
 Click **Open chat** beside the generated link. The visitor page opens in
 a new tab and shows `alex` in the header. **Copy link** gives you the
@@ -1503,13 +1511,13 @@ shortcut goes straight to this visitor's chat.
 
 On **Workflow > Channels > Chat server**, enter or select the account ID
 under **Visitor sign-in**. If the visitor's link is already there, use
-**Copy link** to share it again. Otherwise, click **Create sign-in link**.
-Semagentic starts a tunnel if needed and
-shows one private link for this visitor. The same account ID accesses the
+**Copy link** to share it again. Otherwise, choose the **Link lifetime**
+and click **Create sign-in link**. Semagentic starts a tunnel if needed
+and shows one private link for this visitor. The same account ID accesses the
 same memory through either connection. **Creating a new link for `alex`
 replaces the previous link for `alex`, even a local one.**
 
-![Chat server before startup with the active Cloudflare tunnel and a private sign-in link for alex beside Copy link](images/chat_server_signin.jpg)
+![Chat server before startup with Link lifetime set to 72 hours and a private sign-in link for alex beside Copy link](images/chat_server_signin.jpg)
 
 Once the server is running, click **…** beside **Open chat** and select
 **Remote access** to open or copy the same link.
@@ -1524,15 +1532,20 @@ that address later loses the code.
 
 **How long access lasts**
 
+**Link lifetime** controls how long the visitor can use the link to sign in.
+Each sign-in starts a separate **24-hour browser session**. For example,
+with a 72-hour link, a visitor can use the same link to sign in again
+the next day. Changing the dropdown affects the next link you create.
+
 | Action | Effect |
 | --- | --- |
 | Close and reopen **…** | The editor tab remembers the latest link for the matching account and connection, including a link created before startup. Reloading the editor clears its copy. Links you've already sent still work. |
-| Reuse a sign-in link | The link works for 24 hours from creation while its address is available, unless replaced or revoked. Each sign-in starts its own 24-hour session. |
+| Reuse a sign-in link | The 24, 48 or 72 hours start when you create the link, even if the server is stopped. Signing in again leaves the link's expiry unchanged. |
 | Create another link for the same ID | The old link stops accepting sign-ins. Existing sessions continue. Other accounts keep their links. |
 | Click **Sign out** on the visitor page | Ends that browser's session. The visitor can use the original link again while it is valid. |
 | Click **Revoke sign-in** in the editor | Enter or select the account ID and confirm by typing `revoke`. This disables its link and signs it out on all devices. Saved memory remains. |
-| Click **Stop sharing** | Remote links through that tunnel stop working immediately, even within 24 hours. Starting sharing again gives you a new address. |
-| Switch to **External** hosting or turn off memory before startup | Semagentic closes the prepared tunnel. Turning off memory keeps a private link from becoming an anonymous chat address. |
+| Click **Stop sharing** | Remote links through that tunnel stop working immediately, even before their expiry. Starting sharing again gives you a new address. |
+| Switch to **External** hosting or turn memory on or off before startup | Semagentic closes the prepared tunnel. Create fresh links after changing how visitors sign in. |
 | Click **Stop server** | Local and remote access stop. Use fresh links after restarting. |
 
 ### Inviting visitors

@@ -86,7 +86,7 @@ and status rows.
   The ellipsis always opens the chat options. With
   memory off, the main action opens the shared URL when available
   and the local preview otherwise. Pair **Local only** with **Open chat** and **Remote access**
-  with **Start sharing** in the dialog. With memory on, use the same two
+  with **Link lifetime** and **Start sharing** in the dialog. With memory on, use the same two
   rows as radio choices above a single visitor sign-in form. Default to
   **Local only**. Show the delay notice only for **Remote access**. Keep
   **Stop sharing** visible while a tunnel is active. Highlight **Create
@@ -102,6 +102,13 @@ and status rows.
   same **Visitor sign-in** form for remote links. Pair the read-only URL
   with **Copy link** alone. Keep **Open chat** and the local preview in
   the sidebar and dialog. Both surfaces share the current remote link.
+- **Link lifetime** offers **24 hours** (default), **48 hours** and **72 hours**.
+  Share the selection between the dialog and channel page. With memory off,
+  place the dropdown beside **Start sharing** under **Remote access**. Show
+  the expiry in local time while sharing is active. With memory on, pair
+  the dropdown with the account field under **Visitor sign-in**. If the
+  selection differs from the current link's lifetime, explain that it applies
+  to a new link. Keep the create and revoke buttons together when space allows.
 - **Workflow settings, Channels, MCP servers, Allowed hosts and System
   settings** use labeled rows. The same input styles apply throughout.
   Stack the label above the value when the panel is narrower than 560px.

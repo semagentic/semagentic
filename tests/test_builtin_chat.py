@@ -9,6 +9,7 @@ import sys
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import time
 from unittest.mock import Mock
@@ -124,6 +125,38 @@ def test_managed_links_allow_return_visits_and_independent_sessions(tmp_path, mo
     assert reopened.account(last) == "ana"
     with pytest.raises(HttpError):
         reopened.redeem("personal")
+
+
+@pytest.mark.parametrize("hours", [24, 48, 72])
+def test_link_lifetime_is_independent_of_browser_sessions(tmp_path, monkeypatch, hours):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    store.issue("alex", "personal", remote=True, link_hours=hours)
+    session = store.redeem("personal", remote=True)
+    expires = now + hours * 3600
+    if hours > 24:
+        now += 24 * 3600
+        assert not store.account(session)
+    now = expires - 1
+    last = store.redeem("personal", remote=True)
+    now = expires
+    assert not store.account(session)
+    with pytest.raises(HttpError, match="expired"):
+        store.redeem("personal", remote=True)
+    assert store.account(last) == "alex"
+
+
+@pytest.mark.parametrize("hours", [None, True, "24", 24.0, -1, 0, 25, 96])
+def test_invalid_link_lifetime_cannot_issue_or_replace_a_link(monkeypatch, hours):
+    chat = BuiltinChat()
+    monkeypatch.setattr(chat, "_login", Mock())
+    with pytest.raises(EigenError, match="24, 48 or 72 hours"):
+        chat.signin_link("alex", link_hours=hours)
+    chat._login.assert_not_called()
+    with pytest.raises(EigenError, match="24, 48 or 72 hours"):
+        chat.publish("temporary", link_hours=hours)
+    assert chat.remote is None
 
 
 def test_replacement_and_revocation_are_scoped_to_one_account(tmp_path):
@@ -339,10 +372,11 @@ def test_local_chat_is_anonymous_without_signing_out_another_tab(docker_chat):
     ("unpublish_chat", {}),
     ("set_chat_hosting", {"builtin": False}),
     ("set_channel_memory", {"memory": {"enabled": False}}),
+    ("set_channel_memory", {"memory": {"enabled": True}}),
     ("reset_project", {}),
 ])
 def test_cancel_prepared_sharing_while_stopped(monkeypatch, method, params):
-    declare()
+    declare(memory=not params.get("memory", {}).get("enabled"))
     monkeypatch.setattr(builtin_chat, "instance_id", lambda: "pytest-chat")
     tunnel = Mock(url="https://test.trycloudflare.com")
     tunnel.process.poll.return_value = None
@@ -396,19 +430,27 @@ def test_prepare_remote_links_before_workflow_start(docker_chat, monkeypatch, me
 
         settings = request("get_channel")
         assert settings["builtin"] and not settings["running"] and not settings["sharing"]["public_url"]
-        sharing = request("publish_chat", mode="temporary")["sharing"]
+        sharing = request("publish_chat", mode="temporary", link_hours=48)["sharing"]
         url, port = sharing["public_url"], sharing["port"]
         assert url.startswith(tunnel.url + "/chat/")
+        if memory:
+            assert not sharing.get("expires_at")
+        else:
+            assert sharing["expires_at"] == pytest.approx(time.time() + 48 * 3600, abs=5)
         assert request("publish_chat", mode="temporary")["sharing"] == sharing
         if memory:
             def link(account):
-                return request("chat_signin", account=account, connection="remote")["url"]
+                return request("chat_signin", account=account, connection="remote", link_hours=72)["url"]
 
             revoked = link("pat")
             request("revoke_chat_signin", account="pat")
             replaced = link("alex")
             current = link("alex")
             assert current.startswith(url + "#signin=")
+            store = BuiltinStore(str(semagentic_home() / "channels/chat_server/builtin/data/chats.sqlite3"))
+            code = urlsplit(current).fragment.removeprefix("signin=")
+            expires, = store._db().execute("SELECT expires FROM logins WHERE digest=?", (_hash(code),)).fetchone()
+            assert expires == pytest.approx(time.time() + 72 * 3600, abs=15)
 
         def visit(signin=""):
             client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -458,7 +500,8 @@ def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
             chat.signin_link("alex", connection="remote")
         with pytest.raises(EigenError, match="Choose Local only"):
             chat.signin_link("alex", connection="other")
-        chat.publish("temporary")
+        chat.publish("temporary", require_signin=True)
+        assert chat.status()["expires_at"] is None
 
         def public_signin(link):
             code = urlsplit(link).fragment.removeprefix("signin=")
@@ -474,7 +517,7 @@ def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
         local = chat.signin_link("alex", connection="local")
         assert local.startswith(chat.preview.url + "#signin=")
         assert public_signin(local) == 403
-        remote = chat.signin_link("alex", connection="remote")
+        remote = chat.signin_link("alex", connection="remote", link_hours=48)
         assert remote.startswith(chat.public_url + "#signin=")
         assert public_signin(remote) == 200
         chat.signin_link("alex", connection="local")
@@ -482,6 +525,59 @@ def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
         tunnel.close.assert_not_called()
     finally:
         chat.close()
+
+
+@pytest.mark.parametrize("hours", [24, 48, 72])
+def test_anonymous_sharing_expires_even_without_a_server_or_editor(monkeypatch, hours):
+    chat = BuiltinChat()
+    clock = Mock()
+    clock.time.return_value = 1000
+    monkeypatch.setattr(builtin_chat, "time", clock)
+    monkeypatch.setattr(builtin_chat, "instance_id", lambda: "pytest-chat")
+    tunnel = Mock(url="https://test.trycloudflare.com")
+    tunnel.process.poll.return_value = None
+    launch = Mock(return_value=tunnel)
+    monkeypatch.setattr(builtin_chat, "open_tunnel", launch)
+    try:
+        chat.publish("temporary", **({} if hours == 24 else {"link_hours": hours}))
+        sharing = chat.status()
+        assert sharing["expires_at"] == 1000 + hours * 3600
+        clock.time.return_value = sharing["expires_at"] - 1
+        chat.publish("temporary")
+        assert chat.status() == sharing
+        launch.assert_called_once()
+        clock.time.return_value += 1
+        # Nothing polls the editor API while the address expires.
+        for _ in range(100):
+            if tunnel.close.called:
+                break
+            time.sleep(0.02)
+        tunnel.close.assert_called_once()
+        assert not chat.status()["public_url"]
+        assert chat.remote is None
+    finally:
+        chat.close()
+
+
+def test_open_stream_stops_forwarding_at_the_sharing_deadline(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    listener = builtin_chat._Listener(Mock())
+    try:
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind("public.sock")
+            server.listen()
+            server.settimeout(3)
+            listener.path = "public.sock"
+            with socket.create_connection(listener.server_address, timeout=3) as visitor:
+                with server.accept()[0] as peer:
+                    peer.settimeout(3)
+                    visitor.sendall(b"a")
+                    assert peer.recv(1) == b"a"
+                    listener.expires_at = time.time()
+                    visitor.sendall(b"b")
+                    assert peer.recv(1) == b""
+    finally:
+        listener.close()
 
 
 def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch):
@@ -499,6 +595,7 @@ def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch
         assert chat.remote is None
         open_tunnel.assert_not_called()
         chat.publish("temporary")
+        assert chat.status()["expires_at"] == pytest.approx(time.time() + 24 * 3600, abs=5)
         port = chat.remote.port
         for _ in range(2):
             assert chat.status()["public_url"] == tunnel.url + chat.prefix + "/"
@@ -527,6 +624,14 @@ def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch
         tunnel.close.assert_called_once()
         with pytest.raises(OSError):
             status("/")
+        tunnel.process.poll.return_value = None
+        chat.publish("temporary", link_hours=72)
+        clock = Mock()
+        clock.time.return_value = chat.status()["expires_at"]
+        monkeypatch.setattr(builtin_chat, "time", clock)
+        assert not chat.status()["public_url"]
+        assert chat.running and chat.url
+        assert chat.signin_link("alex", connection="local").startswith(chat.preview.url)
         open_tunnel.side_effect = builtin_chat.TunnelError("Tunnel unavailable")
         with pytest.raises(EigenError, match="Tunnel unavailable"):
             chat.publish("temporary")

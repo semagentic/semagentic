@@ -103,8 +103,9 @@ the latest remote sign-in link for that account within the editor tab.
 When the operator creates a link, a fresh random code goes over the managed
 container's control pipe. While the workflow is stopped, a short-lived
 container handles the issue or revocation without opening any chat sockets.
-SQLite keeps only the code's hash. A reusable link expires 24 hours
-after issue. Issuing another for that account invalidates the previous link.
+SQLite keeps only the code's hash. A reusable link expires 24, 48 or 72
+hours after issue, as chosen by the operator. Issuing another for that
+account invalidates the previous link.
 The page reads the URL fragment, removes it from history and exchanges the
 code by POST for a random, secure, HTTP-only session cookie. Each redemption
 creates an independent 24-hour session. Signing out removes the current

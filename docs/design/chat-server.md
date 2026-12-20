@@ -99,15 +99,23 @@ a fixed, uncached HTTP 503 response. It does no HTTP parsing. Once the chat
 container accepts the tunnel origin, the listener forwards bytes to
 `public.sock`. The URL and port stay the same across startup and visitors.
 `publish_chat` requires an explicit `temporary` mode so a request for a
-different hosting method cannot start a tunnel. Stopping sharing leaves
-local chat and the relay running. Switching to external hosting, disabling
-memory or resetting the project cancels a prepared tunnel. Stopping the
-workflow disables preview and closes the sharing port and tunnel. The editor stays available. Exports
+different hosting method cannot start a tunnel.
+
+With memory off, the supervisor sets one deadline for the shared URL when
+the tunnel opens. The listener enforces it even before workflow startup
+and with the editor closed. With memory on, each sign-in link expires
+independently and the tunnel has no shared deadline. Stopping sharing
+leaves local chat and the relay running. Changing the memory mode, switching
+to external hosting or resetting the project cancels a prepared tunnel.
+Stopping the workflow disables preview and closes the sharing port and
+tunnel. The editor stays available. Exports
 carry the hosting choice and exclude live sharing grants, sessions, login
 links, the chat database and relay credentials.
 
 **Identity.** The operator verifies a visitor and issues a link for a stable
-account ID. The code is reusable for 24 hours unless revoked or replaced.
+account ID. The operator chooses a 24, 48 or 72-hour lifetime for each code.
+The code is reusable from creation until expiry, revocation or replacement.
+Each redemption starts a separate 24-hour browser session.
 Each new link records its connection in the login table. The visitor socket
 accepts local codes and the public socket accepts remote codes. Issuing a
 new link replaces the previous code for the account across both connections.
