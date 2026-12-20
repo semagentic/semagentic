@@ -156,7 +156,7 @@ def test_public_assets_are_installed_and_the_viewer_has_its_own_policy(tmp_path)
         assert answer[0].startswith(str(status))
         return b"".join(body), answer[1]
 
-    for route in ("", "visitor.js", "maps.js", "settings.js", "semagentic-chat.js"):
+    for route in ("", "visitor.js", "viewer.js", "maps.js", "settings.js", "semagentic-chat.js"):
         body, headers = get(route)
         assert body and "unsafe-inline" not in headers["Content-Security-Policy"]
     body, headers = get("map-host.html")

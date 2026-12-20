@@ -29,7 +29,7 @@ Anything a user configures belongs in [the user guide](../user/users.md) instead
 | Gateway | Host, `semagentic.gateway` | Reads model and tool-provider keys from the keychain and runs credentialed tools. |
 | Relay | Host, `semagentic.relay` | Holds channel credentials, decodes incoming messages and delivers replies. |
 | Managed egress proxy | Proxy image, Squid | Enforces outbound access rules for the project. |
-| Built-in chat server | Runtime image, `chat_serv.builtin` | Serves the visitor page and stores chat sessions in the project's SQLite database. |
+| Built-in chat server | Runtime image, `chat_serv.builtin` | Serves the Chat viewer and stores chat sessions in the project's SQLite database. |
 | Agent runtime | Runtime image, `semagentic.runtime` | Runs the agent loop, provider adapters and workspace tools for one task in one conversation. |
 
 The three container roles use two images. Root starts the managed proxy
@@ -126,7 +126,7 @@ characters a URL carries unescaped.
 **Local chat uses the editor port.** The browser resolves the built-in
 chat launch path against its current origin so a single SSH forward works
 even if the client port changes. A redirect to a project-specific
-`*.localhost` hostname gives the visitor page its own origin. The
+`*.localhost` hostname gives the Chat viewer its own origin. The
 listener rejects editor assets and upgrades there and serves `/chat/` requests on
 bounded worker threads so a visitor's long poll cannot hold up the editor.
 [Chat preview](chat-server.md#built-in-hosting) serves the packaged page
@@ -374,7 +374,7 @@ a Mapbox public browser token. No app HTML is stored in workspaces or on disk.
 The editor caches up to eight app documents for five minutes, keyed by
 tool and server/approval context, and clears them when redrawing the conversation.
 
-The [built-in visitor page](chat-server.md#built-in-hosting) loads each
+The [built-in Chat viewer](chat-server.md#built-in-hosting) loads each
 published map afresh by opaque ID through the private relay. Only the
 hosted `https://mcp.mapbox.com/mcp` server's `render_map_tool` can supply
 that viewer. Root and the gateway both check this restriction. A visitor
@@ -385,7 +385,15 @@ resources and map responses for credentials. At open it verifies the live
 tool fingerprint and resolves the saved `mapboxRender` payload, including
 deferred GeoJSON and route or search inputs. Only root can supply the
 snapshot. The gateway builds each Directions or Search request itself.
-The installed visitor viewer draws the returned data using Leaflet 1.9.4.
+The installed map renderer draws the returned data using Leaflet 1.9.4.
+
+The Chat viewer keeps the conversation mounted while `viewer.js` shows
+one selected reply in a separate pane. `maps.js` leaves the launch button
+in the transcript and puts controls, attribution and the sandboxed map
+frame in the pane. Switching replies aborts the outstanding requests,
+closes the private message port and removes the previous frame. The host
+accepts a map ID and draws it using installed code. Replies cannot supply
+HTML or a frame URL.
 
 The temporary viewer proxy session permits the approved MCP host and
 `api.mapbox.com`. Tile sessions permit only `api.mapbox.com`. These
@@ -426,9 +434,10 @@ Nonempty exclusions and other tools' parameters are preserved.
 The sidebar's **Open chat …** dialog and the Chat server channel page
 share the controls for remote access and visitor sign-in. The editor receives invite codes
 and built-in chat launch and sign-in links
-without transcript or transport logging. A built-in sign-in code is reusable
-for 24 hours. The container stores its hash and issues separate 24-hour
-sessions. A new code replaces the previous one for that account.
+without transcript or transport logging. For `chat_signin`, the supervisor
+accepts only 24, 48 or 72 as integer `link_hours` values and defaults to 24.
+The container stores the code's hash and expiry at issuance. Each redemption
+starts a separate 24-hour session. A new code replaces the previous one for that account.
 `revoke_chat_signin` removes the code and all sessions for that account over
 the container's control pipe, independently of saved memory.
 
@@ -447,11 +456,19 @@ account and connection or opens the options dialog. The dialog passes
 `remote` links. Creating a remote link starts a tunnel with `publish_chat`
 only when the server has no shared address. The editor waits for that
 address before requesting the sign-in link. **Copy link** on either surface
-uses the same URL. The channel page never offers a bare tunnel address
+uses the same URL. The two forms share the lifetime selection for the next
+link. Each cached link keeps its original expiry. The channel page never offers a bare tunnel address
 when sign-in is required.
 
-With memory off, **Start sharing** in either place starts the tunnel.
-The sidebar shortcut uses the shared address if available, otherwise the
+With memory off, **Start sharing** in either place sends the selected
+`link_hours` (24 by default, 48 or 72) to `publish_chat`. The supervisor
+sets `expires_at` once when the public URL becomes available. Reusing the
+tunnel preserves that deadline. The listener rejects new connections at
+expiry and triggers tunnel shutdown even before startup or with the editor
+closed. With memory on, only sign-in codes carry this lifetime so one
+visitor's expiry leaves other visitors connected.
+
+For anonymous chat, the sidebar shortcut uses the shared address if available, otherwise the
 local preview. **Open chat** beside **Local only** always opens that preview.
 Before opening an existing link the editor checks `get_channel` for the
 current server and tunnel. Opening a link never issues a new sign-in code
@@ -932,7 +949,7 @@ nothing the model wrote can notify anyone. The pattern is that narrow so
 
 **The chat server can run with the project or on the owner's site.**
 [Built-in hosting](chat-server.md#built-in-hosting) starts a restricted
-container with the workflow. **Open chat** launches the visitor page.
+container with the workflow. **Open chat** launches the Chat viewer.
 The relay polls either host through `ChannelContext.http`.
 A built-in server receives HTTP over a project-private Unix socket with no
 egress grant. The external server receives HTTPS through the channel proxy.
@@ -1019,8 +1036,8 @@ hosting to `static`. Built-in hosting can also deliver typed Mapbox
 references when the operator selects interactive rendering.
 
 For built-in hosting, root uses the same single open input as
-`ChannelDriver` to identify the interactive task at startup. The visitor
-page gets the task name from its session and labels replies as it renders
+`ChannelDriver` to identify the interactive task at startup. The Chat viewer
+gets the task name from its session and labels replies as it renders
 them. The message store and relay keep the `agent` role.
 
 **Max concurrent chats** sets `ChannelSpec.max_open_chats` to a whole number
@@ -3418,7 +3435,7 @@ counts, and it is why a pass's result and what a caller is told are the same
 thing rather than two categories to keep apart.
 
 **Communication ports are channel-neutral.** The relay and root handle
-the differences between a visitor page and a messaging app. In either
+the differences between the Chat viewer and a messaging app. In either
 case the node receives the message on `input` and replies on `output`.
 
 **Cycles are allowed.** Feedback is ordinary — a reviewer sending work back is an
@@ -3749,7 +3766,7 @@ cannot forge one, and no token ever reaches a browser. The channel model of §1.
 unchanged: a voice task is an interactive task.
 
 ```
-visitor page ⇄ built-in chat server ⇄ relay ⇄ root ⇄ child supervisor ⇄ runtime ⇄ (egress proxy) ⇄ gateway ⇄ (egress proxy) ⇄ voice model
+Chat viewer ⇄ built-in chat server ⇄ relay ⇄ root ⇄ child supervisor ⇄ runtime ⇄ (egress proxy) ⇄ gateway ⇄ (egress proxy) ⇄ voice model
 ```
 
 **A task chooses its voice model, and no shared code knows which it chose.** A task is a
@@ -4466,7 +4483,7 @@ asserted in prose:
 | `tests/test_secret_process_boundary.py` | Only `gateway/search.py` and `gateway/worker.py` may reach the secret store — checked statically, by import graph in live client/supervisor/runtime processes, and behaviourally by driving a real credentialed tool call and proving the keychain was untouched in the runtime. A positive control asserts the gateway *does* load it, so the suite cannot pass by the capability having disappeared. |
 | `tests/test_process_boundaries.py` | The runtime package imports nothing from outside itself, never names the gateway implementation, and cannot construct a gateway of its own; the gateway outlives the session and is closed even on a fatal one; every session gets its own identity, registered before the runtime starts; and a terminal's interrupt is the supervisor's to act on — three real processes and one real group signal, asserting the shutdown handshake completed and nothing died of the signal itself. |
 | `tests/test_secrets.py` | The per-platform store selection, the env escape hatch, lazy resolution, and the passphrase flow — including that nothing reads `keyring_key`. That the encrypted file's entries are read at the same time, a locked file is not read, and one unreadable entry leaves the others read. |
-| `tests/test_builtin_chat.py` | Built-in and external chat isolation, visitor sign-in, sharing, the round trip through the container and relay, and scheduled announcements on two separate visitor pages. |
+| `tests/test_builtin_chat.py` | Built-in and external chat isolation, visitor sign-in, sharing, the round trip through the container and relay, and scheduled announcements on two separate Chat viewers. |
 | `tests/test_container_launcher.py` | The `docker run` argv, and the errors for a missing image or a missing container runtime. Also that a node run gets its own network rather than a name for this machine, and that the proxy credential never reaches the command line, which is the same property the session token has and for the same reason. |
 | `tests/test_agent_workspace.py` | That a node works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, that a node is told what it is inside its own workspace and finds no other node's prompt there, and that the spec it can rewrite is a copy. |
 | `tests/test_supervisor_settings.py` | That a setting in `settings.yaml` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
@@ -4523,7 +4540,7 @@ semagentic/
     call.py         a voice call, and the runner of a workflow that can hold one
     settings.py     settings.yaml: the settings this install runs with
     builtin_chat.py   the built-in chat container, sharing port and private relay socket
-    chat_preview.py   visitor page and API on the editor's forwarded port
+    chat_preview.py   Chat viewer and API on the editor's forwarded port
     proxy_process.py  the egress proxy container: its lifetime, the session
                     file it is read from, and one network per node run
     models.py       the curated model ids, and last_models.json: what this install ran

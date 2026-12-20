@@ -71,10 +71,10 @@ including the token.
 4. Leave **Workflow > Settings > Channel** on **Chat server** with
    [built-in hosting](docs/user/users.md#built-in-hosting).
 5. Press **Start server**, then **Open chat** in the sidebar.
-6. On the visitor page, try *“I’m hosting six people
+6. In the Chat viewer, try *“I’m hosting six people
    with a $50 budget. What should I serve?”* and press **Enter**.
 
-The visitor page starts with local access only. Open **System > History**
+The Chat viewer starts with local access only. Open **System > History**
 in the editor to inspect the conversation and the work each task did.
 
 For more on building workflows, using other channels, scheduling tasks,
@@ -140,7 +140,7 @@ are unavailable. No model API keys are needed; the tests use scripted providers.
 | | |
 | --- | --- |
 | [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
-| [Chat server](docs/user/users.md#chat-server) | Open a built-in visitor page, share a link, or [host the chat bubble on your website](chat_serv/README.md). |
+| [Chat server](docs/user/users.md#chat-server) | Open the built-in Chat viewer, share a link, or [host the chat bubble on your website](chat_serv/README.md). |
 | [Build guide](docs/build/build.md) | Build a test bundle from a commit and install it on a test machine. |
 | [Release guide](docs/build/release.md) | Set up releases, publish a version to PyPI and GHCR, and check the public install. |
 | [Design guide](docs/design/designs.md) | The processes and the boundaries between them: how the secret store is chosen, how tools split across the gateway, what the container backend guarantees. |

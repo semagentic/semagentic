@@ -17,9 +17,9 @@ Once the server is connected, add this to your page template before `</body>`.
 - **Using your site's login?** [Identify signed-in visitors](#signed-in-shoppers). Guests can chat without a login.
 - **Already running the service?** See [settings](#settings), [token rotation](#what-you-are-responsible-for) and [troubleshooting](#troubleshooting).
 
-For a standalone visitor page hosted by Semagentic, see
+For the Chat viewer hosted by Semagentic, see
 [Built-in hosting](../docs/user/users.md#built-in-hosting). The external bubble
-supports formatted text and static images. Interactive maps and visitor page
+supports formatted text and static images. Interactive maps and Chat viewer
 settings are available with built-in hosting.
 
 ## How it fits together

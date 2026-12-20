@@ -677,10 +677,12 @@ class Root:
                     raise EigenError("Choose hosting for a stopped chat server.", code="root.server.invalid_hosting")
                 spec = set_chat_hosting(builtin)
             if method in {"publish_chat", "unpublish_chat", "chat_signin", "revoke_chat_signin", "open_chat"}:
-                if not chat or not (spec or default_channel_spec(channel)).builtin:
+                channel_spec = spec or default_channel_spec(channel)
+                if not chat or not channel_spec.builtin:
                     raise EigenError("Choose built-in chat hosting first.", code="root.server.chat_not_builtin")
                 if method == "publish_chat":
-                    chat.publish(params.get("mode"))
+                    chat.publish(params.get("mode"), link_hours=params.get("link_hours", 24),
+                                 require_signin=channel_spec.memory.enabled)
                 elif method == "unpublish_chat":
                     chat.unpublish()
                 elif method == "revoke_chat_signin":
@@ -689,7 +691,8 @@ class Root:
                     return
                 else:
                     if method == "chat_signin":
-                        url = chat.signin_link(params.get("account"), connection=params.get("connection"))
+                        url = chat.signin_link(params.get("account"), connection=params.get("connection"),
+                                               link_hours=params.get("link_hours", 24))
                     else:
                         if not chat.running:
                             raise EigenError("Start the built-in chat server first.", code="root.server.chat_not_running")
@@ -1392,8 +1395,8 @@ def serve_clients(
                     raise EigenError("stop the server before turning memory on or off",
                                      code="root.server.memory_switch_running")
                 updated = set_channel_memory(CHAT_SERVER, data)
-                if was.enabled and not updated.memory.enabled:
-                    # A tunnel prepared for signed-in visitors must not become anonymous.
+                if was.enabled != updated.memory.enabled:
+                    # Anonymous sharing expires as a whole. Signed-in visitors have individual deadlines.
                     builtin_chat.unpublish()
                 gateway.set_memory_embedding(updated.memory.embedding, rid)
                 if server_active:

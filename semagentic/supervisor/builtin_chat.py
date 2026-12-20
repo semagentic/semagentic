@@ -15,6 +15,7 @@ import socketserver
 import subprocess
 import tempfile
 import threading
+import time
 
 import chat_serv
 from chat_serv.app import check_public_url
@@ -54,7 +55,7 @@ class _Forward(socketserver.BaseRequestHandler):
                     ready, _, _ = select.select([peer, self.request], [], [], 1)
                     for source in ready:
                         data = source.recv(65536)
-                        if not data:
+                        if not data or self.server.closed.is_set() or self.server.expired:
                             return
                         (peer if source is self.request else self.request).sendall(data)
         except OSError:
@@ -66,16 +67,29 @@ class _Listener(socketserver.ThreadingTCPServer):
     request_queue_size = 64
     allow_reuse_address = True
 
-    def __init__(self):
+    def __init__(self, on_expire):
         super().__init__(("127.0.0.1", 0), _Forward)
         self.path = None
+        self.expires_at = None
+        self.on_expire = on_expire
         self.port = self.server_address[1]
         self.closed = threading.Event()
         self.slots = threading.BoundedSemaphore(128)
         threading.Thread(target=self.serve_forever, args=(0.1,), daemon=True).start()
 
+    @property
+    def expired(self):
+        return self.expires_at is not None and time.time() >= self.expires_at
+
+    def service_actions(self):
+        # serve_forever checks the deadline even with no visitors or editor.
+        # shutdown() has to run outside the listener's own thread.
+        if self.expired and not self.closed.is_set():
+            self.closed.set()
+            threading.Thread(target=self.on_expire, args=(self,), daemon=True).start()
+
     def verify_request(self, request, client_address):
-        return self.slots.acquire(blocking=False)
+        return not self.closed.is_set() and not self.expired and self.slots.acquire(blocking=False)
 
     def process_request_thread(self, request, client_address):
         try:
@@ -144,6 +158,7 @@ class BuiltinChat:
     """Owned by root. The relay receives only the private socket path."""
 
     def __init__(self):
+        self._sharing_lock = threading.RLock()
         self.process = self.links = self.remote = self.tunnel = None
         self.preview = self.local_preview = None
         self.bridges = []
@@ -189,6 +204,10 @@ class BuiltinChat:
                          code="supervisor.builtin_chat.no_response")
 
     def start(self, *, require_signin=False, interactive_maps=False, task_name="", voice=None):
+        with self._sharing_lock:
+            self._start(require_signin, interactive_maps, task_name, voice)
+
+    def _start(self, require_signin, interactive_maps, task_name, voice):
         if self.running:
             return
         self._stop_container()
@@ -222,11 +241,13 @@ class BuiltinChat:
                              code="supervisor.builtin_chat.start_failed") from error
 
     def status(self):
-        if self.tunnel and self.tunnel.process.poll() is not None:
-            self.unpublish()
-        return {"public_url": self.public_url,
-                "port": self.remote.port if self.remote else None,
-                "temporary": self.tunnel is not None}
+        with self._sharing_lock:
+            if self.tunnel and (self.tunnel.process.poll() is not None or self.remote.expired):
+                self.unpublish()
+            return {"public_url": self.public_url,
+                    "port": self.remote.port if self.remote else None,
+                    "temporary": self.tunnel is not None,
+                    "expires_at": self.remote.expires_at if self.remote else None}
 
     @property
     def public_url(self):
@@ -236,19 +257,32 @@ class BuiltinChat:
         self._command(origin=self.origin)
         self.remote.path = Path(self.links.name) / "public.sock"
 
-    def publish(self, mode):
+    @staticmethod
+    def _check_link_hours(link_hours):
+        if type(link_hours) is not int or link_hours not in (24, 48, 72):
+            raise EigenError("Choose a link lifetime of 24, 48 or 72 hours.",
+                             code="supervisor.builtin_chat.invalid_link_hours")
+
+    def publish(self, mode, *, link_hours=24, require_signin=False):
         if mode != "temporary":
             raise EigenError("Built-in chat sharing requires a temporary Cloudflare tunnel.",
                              code="supervisor.builtin_chat.invalid_publish")
+        self._check_link_hours(link_hours)
+        with self._sharing_lock:
+            self._publish(None if require_signin else link_hours)
+
+    def _publish(self, link_hours):
         if self.status()["public_url"]:
             return
         try:
             self.prefix = _project_prefix()
-            self.remote = _Listener()
+            self.remote = _Listener(self._expire_sharing)
             installed = Path.home() / "cloudflared"
             program = shutil.which("cloudflared") or (str(installed) if installed.is_file() else "")
             self.tunnel = open_tunnel(self.remote.port, program)
             self.origin = check_public_url(self.tunnel.url)
+            if link_hours is not None:
+                self.remote.expires_at = time.time() + link_hours * 3600
             if self.running:
                 self._connect_public()
         except (ValueError, OSError, RuntimeError, TunnelError, EigenError) as error:
@@ -263,7 +297,8 @@ class BuiltinChat:
                              code="supervisor.builtin_chat.invalid_account")
         return account.strip()
 
-    def signin_link(self, account, *, connection=None):
+    def signin_link(self, account, *, connection=None, link_hours=24):
+        self._check_link_hours(link_hours)
         if connection not in (None, "local", "remote"):
             raise EigenError("Choose Local only or Remote access for visitor sign-in.",
                              code="supervisor.builtin_chat.invalid_connection")
@@ -277,7 +312,7 @@ class BuiltinChat:
             raise EigenError("Start the built-in chat server for a local sign-in link.",
                              code="supervisor.builtin_chat.local_stopped")
         code = secrets.token_urlsafe(32)
-        self._login(account=self._account(account), code=code, remote=bool(public))
+        self._login(account=self._account(account), code=code, remote=bool(public), link_hours=link_hours)
         return (public or self.preview.url) + "#signin=" + code
 
     def revoke_signin(self, account):
@@ -285,7 +320,8 @@ class BuiltinChat:
 
     def _login(self, **command):
         if self.running:
-            return self._command(**command)
+            with self._sharing_lock:
+                return self._command(**command)
         # Issue or revoke immediately, with no visitor sockets or relay.
         try:
             subprocess.run(_container_command(), input=json.dumps({"login": command}).encode(),
@@ -294,8 +330,19 @@ class BuiltinChat:
             raise EigenError("Cannot update visitor sign-in. Check Docker and the chat data directory.",
                              code="supervisor.builtin_chat.login_failed") from error
 
+    def _expire_sharing(self, listener):
+        with self._sharing_lock:
+            if self.remote is listener:
+                self.unpublish()
+
     def unpublish(self):
+        with self._sharing_lock:
+            self._unpublish()
+
+    def _unpublish(self):
         was_shared = bool(self.origin)
+        if self.remote:
+            self.remote.closed.set()
         if self.tunnel:
             self.tunnel.close()
             self.tunnel = None
@@ -307,9 +354,10 @@ class BuiltinChat:
             self._command(origin="")
 
     def close(self):
-        self.origin = ""
-        self.unpublish()
-        self._stop_container()
+        with self._sharing_lock:
+            self.origin = ""
+            self._unpublish()
+            self._stop_container()
 
     def _stop_container(self):
         if self.remote:

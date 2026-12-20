@@ -3,7 +3,7 @@
 from .app import STATIC_DIR
 
 FILES = {"/": "chat.html", "/semagentic-chat.js": "semagentic-chat.js",
-         "/visitor.js": "visitor.js", "/maps.js": "maps.js", "/settings.js": "settings.js",
+         "/visitor.js": "visitor.js", "/viewer.js": "viewer.js", "/maps.js": "maps.js", "/settings.js": "settings.js",
          "/map-host.html": "map-host.html", "/voice-audio.js": "voice-audio.js",
          "/voice-worklet.js": "voice-worklet.js", "/call.js": "call.js"}
 

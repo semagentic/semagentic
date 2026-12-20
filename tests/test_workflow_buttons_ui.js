@@ -303,10 +303,11 @@ test("built-in chat options offer visitor sign-in only with memory enabled", () 
   run('const settings = {builtin: true, running: true, sharing: {}, admission: "anyone", memory: {enabled: false}};');
   const html = () => run("chatOptionsHtml(settings)");
   assert.match(html(), /Local only[\s\S]*Open chat[\s\S]*Remote access[\s\S]*Start sharing/);
+  assert.match(html(), /Remote access[\s\S]*Link lifetime[\s\S]*24 hours[\s\S]*48 hours[\s\S]*72 hours[\s\S]*Start sharing/);
   assert.doesNotMatch(html(), /Visitor sign-in|Create sign-in link/);
   run('settings.memory.enabled = true;');
   assert.match(html(), /Local only[\s\S]*Remote access[\s\S]*Visitor sign-in[\s\S]*Create sign-in link/);
-  assert.match(html(), /reusable for 24 hours/);
+  assert.match(html(), /Link lifetime[\s\S]*24 hours[\s\S]*48 hours[\s\S]*72 hours/);
   assert.doesNotMatch(html(), /id="launchLocal"|Start sharing|Custom HTTPS domain/);
   assert.doesNotMatch(html(), /\/invite CODE/);
   run('settings.admission = "invited";');

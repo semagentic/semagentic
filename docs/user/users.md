@@ -8,7 +8,7 @@ task, you choose a model, write instructions, and decide which tools it can use.
 - **New here?** [Install Semagentic](#install), [connect a model](#api-keys),
   then [start your first chat](#start-your-first-chat).
 - **Returning to a project?** [Reopen it](#running) with `semagentic serve`.
-- **Sharing a workflow?** Set up a [visitor page](#chat-server) or connect
+- **Sharing a workflow?** Set up the [Chat viewer](#chat-server) or connect
   a [messaging app](#channels).
 - **Automating work?** [Run a task on a schedule](#running-on-a-schedule)
   and [publish its files](#publishing-files).
@@ -42,10 +42,10 @@ The [architecture](../design/semagentic-architecture.md) also covers planned fea
 - [Chat server](#chat-server)
   - [Built-in hosting](#built-in-hosting)
   - [Local and remote access](#local-and-remote-access)
-  - [Sharing a visitor page](#sharing-a-visitor-page)
+  - [Sharing the Chat viewer](#sharing-the-chat-viewer)
   - [Visitor sign-in](#visitor-sign-in)
   - [Inviting visitors](#inviting-visitors)
-  - [Using the visitor page](#using-the-visitor-page)
+  - [Using the Chat viewer](#using-the-chat-viewer)
   - [Troubleshooting visitor links](#troubleshooting-visitor-links)
   - [External hosting](#external-hosting)
   - [Putting the chat on your website](#putting-the-chat-on-your-website)
@@ -646,7 +646,7 @@ with nobody at the browser, see
 
 ### Start your first chat
 
-Use the built-in visitor page to try a workflow on your computer. You
+Use the built-in Chat viewer to try a workflow on your computer. You
 need a [model API key](#api-keys) or a running [local model](#local-models-on-vllm-and-ollama).
 
 1. In an empty project, click **Add task**. Select **Task 1** and open **Agent**.
@@ -659,7 +659,7 @@ need a [model API key](#api-keys) or a running [local model](#local-models-on-vl
 4. Leave **Workflow > Settings > Channel** on **Chat server** with
    **Built-in** hosting. Press **Start server** in the sidebar, then
    **Open chat**. Access starts as **Local only**.
-5. On the visitor page, type “What is a leap year?” and press **Enter**.
+5. In the Chat viewer, type “What is a leap year?” and press **Enter**.
    If you don't see a reply, check [Troubleshooting](#troubleshooting).
 
 Click **End this chat** to finish just that conversation. **Stop server**
@@ -724,7 +724,7 @@ its starting height. Use the scrollbar to read or edit longer prompts.
 
 A **channel** is how people send messages to the workflow and receive its
 replies. Choose one under **Workflow > Settings > Channel**. The default,
-**Chat server**, opens a separate [visitor page](#chat-server).
+**Chat server**, opens the [Chat viewer](#chat-server) in a separate tab.
 For Telegram, Discord, or Slack
 setup, see [Channels](#channels).
 
@@ -737,8 +737,8 @@ when they're due.
 
 | Selected channel | How to start a conversation |
 | --- | --- |
-| **Chat server** with **Built-in** hosting | Click **Open chat** above **Stop server**. For a [voice task](#voice-calls), press **Call** on the visitor page. Click **…** to choose [local or remote access](#local-and-remote-access) or create a [visitor sign-in link](#visitor-sign-in). |
-| **Chat server** with **External** hosting | Open the visitor page on [your own server](#external-hosting). |
+| **Chat server** with **Built-in** hosting | Click **Open chat** above **Stop server**. For a [voice task](#voice-calls), press **Call** in the Chat viewer. Click **…** to choose [local or remote access](#local-and-remote-access) or create a [visitor sign-in link](#visitor-sign-in). |
+| **Chat server** with **External** hosting | Open the page with the chat bubble on [your own server](#external-hosting). |
 | **Telegram**, **Discord**, or **Slack** | Send a message to the [configured bot or app](#channels). |
 
 ### The graph
@@ -926,7 +926,7 @@ stopped, to read saved transcripts.
 ![History with a waiting visitor chat and saved chats showing their status, date and time. The Open chat split button sits above Stop server in the sidebar.](images/chat_history.jpg)
 
 For the built-in **Chat server**, click **Open chat** in the sidebar to start
-or continue a [visitor conversation](#using-the-visitor-page) in a separate
+or continue a [visitor conversation](#using-the-chat-viewer) in a separate
 tab. Use **History** to inspect what the workflow did during that chat.
 On an external channel, start or continue the chat in that service and open its
 read-only transcript in the editor.
@@ -1370,13 +1370,13 @@ the connection. Ollama loads the model on demand.
 
 ## Chat server
 
-Choose **Chat server** to give visitors a separate page for text, images
-and optional [interactive Mapbox maps](#interactive-maps-from-mcp-servers).
-They don't need access to the editor. Built-in hosting also supports
-[voice calls](#voice-calls). You choose [which tools the task can use](#tool-permissions) in the editor.
+Choose **Chat server** to let visitors chat with your workflow without
+access to the editor. The built-in **Chat viewer** supports text, images,
+[voice calls](#voice-calls) and [interactive maps](#interactive-maps-from-mcp-servers)
+alongside the conversation. You choose [which tools the task can use](#tool-permissions) in the editor.
 
 - **[Built-in hosting](#built-in-hosting)** runs with Semagentic. Try the
-  visitor page on your computer or share it temporarily with someone else.
+  Chat viewer on your computer or share it temporarily with someone else.
 - **[External hosting](#external-hosting)** runs on your website. Use it
   for a chat bubble on your own domain with your site's login.
 
@@ -1405,7 +1405,7 @@ They don't need access to the editor. Built-in hosting also supports
    your current page open. You can test locally without a website,
    `CHAT_SERVER_TOKEN` or Cloudflare.
 
-![Running built-in Chat server with Start sharing under Remote access and Open chat above Stop server in the sidebar](images/chat_server_builtin.jpg)
+![Running built-in Chat server with Link lifetime and Start sharing under Remote access and Open chat above Stop server in the sidebar](images/chat_server_builtin.jpg)
 
 The green button above **Stop server** has two parts. **Open chat** is
 the shortcut. The **…** on its right opens the options from any page in
@@ -1424,7 +1424,7 @@ memory on, **Create sign-in link**. Use **Copy link** to send the address
 to your visitor. Anyone who opens the link early sees an offline message.
 They can reload the same page once you press **Start server**.
 
-![Chat server before startup with a Cloudflare URL, Copy link and Stop sharing under Remote access](images/chat_server_shared.jpg)
+![Chat server before startup with a Cloudflare URL, its expiry time, Copy link and Stop sharing under Remote access](images/chat_server_shared.jpg)
 
 While the server runs, **…** beside **Open chat** offers the same remote
 controls. The channel page and dialog share the tunnel and the latest
@@ -1433,18 +1433,18 @@ sign-in link in this editor tab. **Open chat** reuses the existing link.
 | What you want to do | Memory off | Memory on |
 | --- | --- | --- |
 | Try it on this computer | Click **…** and choose **Open chat** beside **Local only**. | Choose **Local only** and create a [visitor sign-in link](#visitor-sign-in). |
-| Let someone try it on another device | Under **Remote access**, click **Start sharing** and copy the [shared link](#sharing-a-visitor-page). | Under **Visitor sign-in** on the channel page, create a private link for that visitor. |
+| Let someone try it on another device | Under **Remote access**, choose a **Link lifetime**, click **Start sharing** and copy the [shared link](#sharing-the-chat-viewer). | Under **Visitor sign-in** on the channel page, create a private link for that visitor. |
 | Open it again from the sidebar | **Open chat** uses the shared address while sharing is active and the local preview otherwise. | **Open chat** uses the latest valid link for the selected visitor and connection. If there isn't one, it opens the options. |
 
 **Local only** opens a project-specific `chat-….localhost` address on the
 editor port, including a port forwarded through SSH or VS Code Remote.
 Open the editor through `127.0.0.1`, `localhost` or `[::1]` for local chat.
-The visitor page has its own cookies and browser storage. A `localhost`
+The Chat viewer has its own cookies and browser storage. A `localhost`
 link opened on a phone points to the phone itself. Use **Remote access**
 to test from the phone.
 
 **Remote access** uses a temporary Cloudflare tunnel for short tests.
-Traffic passes through Cloudflare. Only the visitor page and its chat API
+Traffic passes through Cloudflare. Only the Chat viewer and its chat API
 are shared. Keep the editor address and token private. Install
 [`cloudflared`](../../chat_serv/README.md#try-it-on-your-own-machine) on
 the machine running Semagentic, on its `PATH` or at `~/cloudflared`.
@@ -1455,20 +1455,27 @@ choosing **Local only** leaves it running. Click **Stop sharing** to cancel
 a prepared link or end sharing for everyone while keeping local chat running.
 If a URL fails, see [Troubleshooting visitor links](#troubleshooting-visitor-links).
 
-### Sharing a visitor page
+### Sharing the Chat viewer
 
-With **memory off**, click **Start sharing** under **Remote access** on
-the Chat server page or in the sidebar's **…** dialog. In the dialog,
-**Open chat** beside **Local only** still opens a local preview during sharing.
+With **memory off**, go to **Remote access** on the Chat server page or
+in the sidebar's **…** dialog. Set **Link lifetime** to **24 hours**
+(default), **48 hours** or **72 hours**, then click **Start sharing**.
+The clock starts when the address is created, even before server startup.
 
-![Open chat dialog over the dimmed Agent tab with Open chat beside Local only and Start sharing beside Remote access](images/chat_open.jpg)
+![Open chat dialog with Open chat beside Local only and Link lifetime and Start sharing beside Remote access](images/chat_open.jpg)
 
 When the shared address appears, click **Copy link** to send the full
 address to a visitor. Click **Open chat** in the sidebar or beside the
 address in the dialog to test it yourself. The drawings shorten addresses
 and codes with `…`.
 
-![Open chat dialog with one Open chat button beside Local only and another beside the shared address, followed by Copy link and Stop sharing below](images/chat_shared.jpg)
+![Open chat dialog with the shared address, Open chat, Copy link, Stop sharing and the expiry time](images/chat_shared.jpg)
+
+Both screens show the expiry in your local time. Opening or copying the
+link keeps the same deadline. At expiry, remote access ends for everyone.
+Local chat stays available while the server runs. To change the lifetime,
+click **Stop sharing** and create a new link. A temporary tunnel can also
+close early if the connection drops.
 
 Anyone with this link can reach the page. Each browser has its own chat.
 Review [admission and invites](#admission-and-invites) before distributing
@@ -1488,11 +1495,12 @@ new visitors also need an [invite](#inviting-visitors).
 2. Under **Visitor sign-in**, enter a stable account ID, such as `alex`.
    Use a different ID for each person. For a returning visitor, enter
    the same ID or select it from the list of saved built-in accounts.
-3. Click the green **Create sign-in link** button.
+3. Choose a **Link lifetime** of **24 hours** (the default), **48 hours**
+   or **72 hours**, then click **Create sign-in link**.
 
-![Open chat dialog over the Agent tab with Local only selected, alex in the visitor field and Create sign-in link highlighted in green](images/chat_signin.jpg)
+![Open chat dialog with Local only selected, alex in the visitor field and Link lifetime set to 24 hours](images/chat_signin.jpg)
 
-Click **Open chat** beside the generated link. The visitor page opens in
+Click **Open chat** beside the generated link. The Chat viewer opens in
 a new tab and shows `alex` in the header. **Copy link** gives you the
 original link for use on this computer. The next click on the sidebar
 shortcut goes straight to this visitor's chat.
@@ -1503,13 +1511,13 @@ shortcut goes straight to this visitor's chat.
 
 On **Workflow > Channels > Chat server**, enter or select the account ID
 under **Visitor sign-in**. If the visitor's link is already there, use
-**Copy link** to share it again. Otherwise, click **Create sign-in link**.
-Semagentic starts a tunnel if needed and
-shows one private link for this visitor. The same account ID accesses the
+**Copy link** to share it again. Otherwise, choose the **Link lifetime**
+and click **Create sign-in link**. Semagentic starts a tunnel if needed
+and shows one private link for this visitor. The same account ID accesses the
 same memory through either connection. **Creating a new link for `alex`
 replaces the previous link for `alex`, even a local one.**
 
-![Chat server before startup with the active Cloudflare tunnel and a private sign-in link for alex beside Copy link](images/chat_server_signin.jpg)
+![Chat server before startup with Link lifetime set to 72 hours and a private sign-in link for alex beside Copy link](images/chat_server_signin.jpg)
 
 Once the server is running, click **…** beside **Open chat** and select
 **Remote access** to open or copy the same link.
@@ -1518,21 +1526,26 @@ Once the server is running, click **…** beside **Open chat** and select
 
 **Verify the recipient before sending the link.** Anyone with it can sign
 in as that visitor and access their memory through the workflow. Use
-**Copy link** and send it privately. The visitor page removes the
+**Copy link** and send it privately. The Chat viewer removes the
 `#signin=…` code from the address bar after opening the link. Copying
 that address later loses the code.
 
 **How long access lasts**
 
+**Link lifetime** controls how long the visitor can use the link to sign in.
+Each sign-in starts a separate **24-hour browser session**. For example,
+with a 72-hour link, a visitor can use the same link to sign in again
+the next day. Changing the dropdown affects the next link you create.
+
 | Action | Effect |
 | --- | --- |
 | Close and reopen **…** | The editor tab remembers the latest link for the matching account and connection, including a link created before startup. Reloading the editor clears its copy. Links you've already sent still work. |
-| Reuse a sign-in link | The link works for 24 hours from creation while its address is available, unless replaced or revoked. Each sign-in starts its own 24-hour session. |
+| Reuse a sign-in link | The 24, 48 or 72 hours start when you create the link, even if the server is stopped. Signing in again leaves the link's expiry unchanged. |
 | Create another link for the same ID | The old link stops accepting sign-ins. Existing sessions continue. Other accounts keep their links. |
-| Click **Sign out** on the visitor page | Ends that browser's session. The visitor can use the original link again while it is valid. |
+| Click **Sign out** in the Chat viewer | Ends that browser's session. The visitor can use the original link again while it is valid. |
 | Click **Revoke sign-in** in the editor | Enter or select the account ID and confirm by typing `revoke`. This disables its link and signs it out on all devices. Saved memory remains. |
-| Click **Stop sharing** | Remote links through that tunnel stop working immediately, even within 24 hours. Starting sharing again gives you a new address. |
-| Switch to **External** hosting or turn off memory before startup | Semagentic closes the prepared tunnel. Turning off memory keeps a private link from becoming an anonymous chat address. |
+| Click **Stop sharing** | Remote links through that tunnel stop working immediately, even before their expiry. Starting sharing again gives you a new address. |
+| Switch to **External** hosting or turn memory on or off before startup | Semagentic closes the prepared tunnel. Create fresh links after changing how visitors sign in. |
 | Click **Stop server** | Local and remote access stop. Use fresh links after restarting. |
 
 ### Inviting visitors
@@ -1561,22 +1574,28 @@ chat address with the invite attached. It carries no visitor sign-in
 code. With memory on, use **Copy link** under **Visitor sign-in** for
 the personal link and send the invite command separately.
 
-### Using the visitor page
+### Using the Chat viewer
 
-The conversation stays centered up to 1,200 pixels wide. The upper left
-shows **Chat** for anonymous visitors or the signed-in visitor's account
+The conversation starts centered up to 1,200 pixels wide. The upper left
+shows **Chat viewer** for anonymous visitors or the signed-in visitor's account
 ID. Replies, progress messages, images and maps show the interactive
 task's name, such as `navigator`. The clipboard icon in the upper right
 copies the conversation with those labels.
 Signed-in visitors can also click **Sign out** to end their session in
 this browser.
 
+Click **Open interactive map** in a reply to see the map on the left.
+On a phone in portrait orientation, the map opens above the conversation.
+You can [explore the map](#interactive-maps-from-mcp-servers) while you type
+or talk. Opening a different map replaces the one on display. Each map
+remains available from its original message.
+
 For a [voice task](#voice-calls), press **Call** and allow microphone
 access. You can send an invitation code before calling. Other typed messages
 stay in the box until you send them during a call. **Hang up** stops the
 microphone and leaves the conversation open.
 
-![Full visitor page with green circles around the account ID alex at the upper left, Sign out and the clipboard icon at the upper right, and End this chat below the message box.](images/chat_visitor.jpg)
+![Chat viewer with green circles around the account ID alex at the upper left, Sign out and the clipboard icon at the upper right, and End this chat below the message box.](images/chat_visitor.jpg)
 
 By default, **Enter** sends a message and **Shift+Enter** starts a new line.
 Use the sliders icon for **Chat settings**. Choose appearance, text size,
@@ -2151,8 +2170,8 @@ Weekly sync with Dana, every Monday at 09:00.
 
 ## Voice calls
 
-A task on a [voice model](#voice-models) takes calls on the built-in
-visitor page. It keeps its prompt, conversation history and connections to
+A task on a [voice model](#voice-models) takes calls in the built-in
+Chat viewer. It keeps its prompt, conversation history and connections to
 other tasks. You can also [test a voice task](#testing-a-voice-task) in the editor.
 
 ![Agent tab with a microphone beside gpt-live-1 and Interaction set to Yes](images/voice_models.jpg)
@@ -2166,8 +2185,8 @@ To set one up:
    a **System prompt**. Voice models have a microphone beside their name.
    **Interaction** changes to **Yes**. For visitors, make this the only
    interactive task and choose whether it [remembers users](#turning-memory-on).
-3. Press **Start server**, choose **Open chat** and press **Call** on the
-   visitor page. Allow microphone access when the browser asks.
+3. Press **Start server**, choose **Open chat** and press **Call** in the
+   Chat viewer. Allow microphone access when the browser asks.
 
 Both local and shared links support calls. Use the
 visitor sign-in link when memory is on. If the chat requires an invitation,
@@ -2927,39 +2946,45 @@ opens in the conversation.
    you can [require invitations](#inviting-visitors) to limit who can use
    your model and Mapbox account.
 
-**Try a route on the visitor page**
+**Try a route in the Chat viewer**
 
-Send this message in the visitor chat.
+Send this message in the Chat viewer.
 
 > Show me the driving route from the Ferry Building to the Palace of Fine Arts in San Francisco.
 
 The [approved Mapbox tools](#tool-permissions) run without another prompt.
 Look for **Interactive Mapbox map** below the route summary from **navigator**.
 
-![Built-in visitor chat with Open interactive map circled below the route summary from navigator](images/map_navigator_prompt.jpg)
+![Chat viewer with Open interactive map circled below the route summary from navigator](images/map_navigator_prompt.jpg)
 
-Click **Open interactive map**. Drag to pan, zoom in to inspect a street,
+Click **Open interactive map**. The map opens beside the chat. Drag to pan, zoom in to inspect a street,
 or click a marker to identify a stop. Click the route line to see its
 distance and driving time. **Fit map** brings the whole route back into view.
 
-![Visitor page showing the route from the Ferry Building (A) to the Palace of Fine Arts (B) with a popup showing 3.7 miles and 18 minutes](images/map_navigator_chat.jpg)
+![Chat viewer with a map of the route from the Ferry Building to the Palace of Fine Arts on the left and a follow-up question in the chat on the right](images/map_navigator_chat.jpg)
 
 *Illustrative route. Your directions and driving time may vary.*
 Map data © [Mapbox](https://www.mapbox.com/about/maps) and © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). [Improve this map](https://apps.mapbox.com/feedback/).
 
-Use the **Streets** menu to switch to **Satellite** or **Dark**. Choose
-**Expand** or **Fullscreen** for more room. **Close interactive map** leaves
-the route summary in the chat.
+Use the **Streets** menu to switch to **Satellite** or **Dark**. Drag the
+divider to resize the map, or focus the divider with **Tab** and use the
+arrow keys. **Expand** gives the map more room when space allows.
+**Fullscreen** fills the screen on supported browsers.
+
+Click **×** in the map toolbar or **Close interactive map** in the message
+to return to chat alone. Your draft and any voice call stay active.
+
+![Chat viewer on a phone with the map above the conversation and a horizontal divider for resizing](images/map_navigator_mobile.jpg)
 
 To open new maps automatically, click the sliders icon for
-[Chat settings](#using-the-visitor-page) and set **Interactive maps** to
+[Chat settings](#using-the-chat-viewer) and set **Interactive maps** to
 **Open automatically**. Choose **Standard** or **Large** under **Map size**.
 These preferences stay in your browser. Saved maps start closed
 when you return to a chat.
 
 **Map access and costs**
 
-The visitor page uses an isolated viewer installed with Semagentic. It
+The Chat viewer uses an isolated map renderer installed with Semagentic. It
 displays routes, GeoJSON layers, locations and search results from the
 [hosted Mapbox MCP server](https://docs.mapbox.com/location-ai/mcp-servers/mcp-server/).
 The gateway keeps `MAPBOX_API_KEY` private. Both local and remote visitors
@@ -3401,8 +3426,8 @@ See [Gateway and egress](#gateway-and-egress).
 | `no task in this workflow takes voice calls` | Choose a voice model under **Model** on a task, save, and restart the server. |
 | `this task works only on a call` | The task is on a voice model. Press **Call** to talk to it. |
 | `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
-| Call button does not appear | Choose a voice model on the interactive task, save and restart the server. Use **Chat server** with **Built-in** hosting. Reopen the visitor page after changing models. |
-| The visitor call disconnected or failed | Check microphone access and the connection to the visitor page. The host can check **History** for provider errors. Only one tab can call from the same chat at a time. |
+| Call button does not appear | Choose a voice model on the interactive task, save and restart the server. Use **Chat server** with **Built-in** hosting. Reopen the Chat viewer after changing models. |
+| The visitor call disconnected or failed | Check microphone access and the connection to the Chat viewer. The host can check **History** for provider errors. Only one tab can call from the same chat at a time. |
 | `the microphone was not allowed` | The call did not start. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
 | A call ends by itself | The page stopped sending audio for 30 seconds, the connection ended, or the visitor's sign-in expired or was revoked. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |

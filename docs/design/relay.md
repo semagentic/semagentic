@@ -672,7 +672,7 @@ plugin handles the request depends on the workflow's selected channel.
 | Receiving a message | The visitor sends a message to the chat server. Its cookie identifies the chat. | The person sends a message to the bot. Telegram identifies the sender and chat. |
 | Relay input | The Chat server plugin polls over a project-private Unix socket. | The Telegram plugin calls `getUpdates` over HTTPS through the proxy. |
 | Conversation key | `("chat_server", visitor_chat_id)` | `("telegram", chat_id)` |
-| Reply | The plugin posts the reply to the chat server. The visitor page retrieves messages for that chat. | The plugin calls `sendMessage` for that chat. |
+| Reply | The plugin posts the reply to the chat server. The Chat viewer retrieves messages for that chat. | The plugin calls `sendMessage` for that chat. |
 
 ### How both channels run a pass
 
@@ -699,7 +699,7 @@ Root keeps admitted chats separately from their transcripts. A scheduled
 publisher runs once. Its event gives the listening task a separate turn
 in each admitted chat on the selected channel. The task sends its reply
 through the same plugin as a reply to a person's message. A visitor
-who chooses **End this chat** on the visitor page leaves the delivery
+who chooses **End this chat** in the Chat viewer leaves the delivery
 list until they start another chat.
 
 ### One round trip, as a timeline

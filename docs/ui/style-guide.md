@@ -86,7 +86,7 @@ and status rows.
   The ellipsis always opens the chat options. With
   memory off, the main action opens the shared URL when available
   and the local preview otherwise. Pair **Local only** with **Open chat** and **Remote access**
-  with **Start sharing** in the dialog. With memory on, use the same two
+  with **Link lifetime** and **Start sharing** in the dialog. With memory on, use the same two
   rows as radio choices above a single visitor sign-in form. Default to
   **Local only**. Show the delay notice only for **Remote access**. Keep
   **Stop sharing** visible while a tunnel is active. Highlight **Create
@@ -102,6 +102,13 @@ and status rows.
   same **Visitor sign-in** form for remote links. Pair the read-only URL
   with **Copy link** alone. Keep **Open chat** and the local preview in
   the sidebar and dialog. Both surfaces share the current remote link.
+- **Link lifetime** offers **24 hours** (default), **48 hours** and **72 hours**.
+  Share the selection between the dialog and channel page. With memory off,
+  place the dropdown beside **Start sharing** under **Remote access**. Show
+  the expiry in local time while sharing is active. With memory on, pair
+  the dropdown with the account field under **Visitor sign-in**. If the
+  selection differs from the current link's lifetime, explain that it applies
+  to a new link. Keep the create and revoke buttons together when space allows.
 - **Workflow settings, Channels, MCP servers, Allowed hosts and System
   settings** use labeled rows. The same input styles apply throughout.
   Stack the label above the value when the panel is narrower than 560px.
@@ -113,11 +120,11 @@ and status rows.
   for the entire visitor beside the fact count.
   Use keyboard-accessible list items for conversations and show error text
   that wraps. History shows transcripts with filtering, copy and controls
-  to end a chat or stop a run. Keep message entry and calls on the visitor
-  page and in each task's **Test** tab.
+  to end a chat or stop a run. Keep message entry and calls in the Chat viewer
+ and in each task's **Test** tab.
   For **sign-in and dialogs**, keep primary and destructive
   actions distinct and allow buttons to wrap.
-- **Visitor chat and the demo page** ship independently of the editor.
+- **Chat viewer and the demo page** ship independently of the editor.
   Match the editor's surfaces, message colors, spacing and font stacks
   within the chat script's shadow root. Default to the device theme and use
   system fonts when Inter or JetBrains Mono is unavailable. Preserve
@@ -129,12 +136,15 @@ and status rows.
   **Reset settings** and **Done**. For a voice task, put **Call** next to
   **End this chat** and change it to **Hang up** while the microphone is
   open. Keep the call status visible and allow the footer to wrap.
-  Keep map controls in the message, outside
-  the frame. Group **Fit map**, the map style selector and **Fullscreen**
-  with **Expand**. Keep attribution visible under the map, including in
-  fullscreen mode. Show the Mapbox connection notice before opening a map. Leave
-  route text readable when the viewer closes or fails. Wrap actions at narrow
-  widths and keep the input and **End this chat** reachable.
+  Start with the conversation centered. Keep **Open interactive map** and
+  the Mapbox connection notice in the reply. Open one viewer pane to the
+  left of chat, or above it on narrow screens. Highlight the active reply.
+  Let visitors drag the divider or focus it and use the arrow keys. Preserve
+  the draft and call controls while opening, closing or switching maps.
+  Group **Fit map**, the style selector, **Expand**, **Fullscreen** and
+  **Close viewer** in the pane toolbar outside the frame. Keep attribution
+  visible below the map, including in fullscreen mode. Leave route text
+  readable if the map fails to load.
 
 ## User guide illustrations
 

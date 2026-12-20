@@ -438,12 +438,15 @@ def _open_sharing_settings(page, memory, *, running=True):
         if (method === "publish_chat") {
           if (params.mode !== "temporary" || "origin" in params || "port" in params) throw new Error("Unexpected sharing mode");
           window.tunnelsStarted++;
+          window.sharedHours = params.link_hours;
           settings.sharing = {public_url: publicUrl, temporary: true};
+          if (!enabled) settings.sharing.expires_at = Date.now() / 1000 + params.link_hours * 3600;
         }
         if (method === "unpublish_chat") settings.sharing = {};
         if (["get_channel", "publish_chat", "unpublish_chat"].includes(method)) return structuredClone(settings);
         if (method === "chat_signin") {
           window.linksCreated++;
+          window.issuedHours = params.link_hours;
           const base = params.connection === "local" ? "/chat/project/open/key" : settings.sharing.public_url;
           return {url: base + "#signin=" + params.account};
         }
@@ -466,6 +469,10 @@ def test_channel_links_are_reused_by_both_open_chat_actions(editor, memory, them
     public, _ = _open_sharing_settings(page, memory, running=running)
     section = page.locator("#channelSharing")
     assert section.get_by_role("button", name="Open chat").count() == 0
+    lifetime = section.get_by_role("combobox", name="Link lifetime")
+    assert lifetime.locator("option").all_text_contents() == ["24 hours", "48 hours", "72 hours"]
+    assert lifetime.input_value() == "24"
+    lifetime.select_option("72")
     if memory:
         section.get_by_role("button", name="Choose visitor account").click()
         section.get_by_role("option", name="Alex").click()
@@ -476,6 +483,8 @@ def test_channel_links_are_reused_by_both_open_chat_actions(editor, memory, them
     label = "Private sign-in link" if memory else "Shared chat URL"
     field = section.get_by_label(label)
     field.wait_for()
+    assert page.evaluate("sharedHours") == (None if memory else 72)
+    assert section.get_by_text("Expires ", exact=False).count() == int(not memory)
     assert field.input_value() == expected
     assert field.evaluate("el => el.readOnly")
     assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -502,6 +511,11 @@ def test_channel_links_are_reused_by_both_open_chat_actions(editor, memory, them
     if memory:
         assert dialog.get_by_role("radio", name="Remote access").is_checked()
         assert dialog.get_by_label("Stable account ID").input_value() == "Alex"
+        assert page.evaluate("issuedHours") == 72
+        assert dialog.get_by_label("Link lifetime").input_value() == "72"
+        dialog.get_by_label("Link lifetime").select_option("24")
+        assert dialog.get_by_text("The current link expires 72 hours after creation.", exact=False).is_visible()
+        page.evaluate("Date.now = () => new Date().getTime() + 48 * 3600 * 1000")
     with page.context.expect_page() as opened:
         dialog.locator("#launchLink").get_by_role("button", name="Open chat").click()
     opened.value.wait_for_url(expected)
@@ -532,7 +546,11 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
     (shortcut if memory else menu).click()
     dialog = page.get_by_role("dialog", name="Open chat")
     dialog.get_by_text("Temporary Cloudflare tunnel", exact=False).first.wait_for()
-    assert dialog.locator("select, #launchOrigin, #launchPort").count() == 0
+    assert dialog.locator("#launchOrigin, #launchPort").count() == 0
+    lifetime = dialog.get_by_role("combobox", name="Link lifetime")
+    assert lifetime.locator("option").all_text_contents() == ["24 hours", "48 hours", "72 hours"]
+    assert lifetime.input_value() == "24"
+    lifetime.select_option("48")
     assert page.locator("#chatShareMode, #chatOrigin, #chatPort").count() == 0
     copy = dialog.get_by_role("button", name="Copy link")
     assert copy.is_hidden()
@@ -572,6 +590,8 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
         open_link(local_button, local)
         assert page.evaluate("tunnelsStarted") == 0
         dialog.get_by_role("button", name="Start sharing").click()
+        assert page.evaluate("sharedHours") == 48
+        assert dialog.get_by_text("Expires ", exact=False).is_visible()
         for width in (1280, 360):
             page.set_viewport_size({"width": width, "height": 740})
             link = dialog.locator("#launchPublicUrl")
@@ -591,6 +611,7 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
             open_link(shortcut, public)
             menu.click()
         dialog.get_by_role("button", name="Stop sharing").click()
+        assert lifetime.input_value() == "48"
         assert local_button.is_visible()
         assert note.is_hidden()
         assert page.evaluate("[linksCreated, tunnelsStarted]") == [0, 1]
@@ -612,6 +633,7 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
     create.click()
     dialog.locator("#launchOpenSignin").wait_for()
     check_copyable(dialog.locator("#launchSigninLink"), local + "#signin=Alex")
+    assert page.evaluate("issuedHours") == 48
     assert page.evaluate("[linksCreated, tunnelsStarted]") == [1, 0]
     open_link(dialog.get_by_role("button", name="Open chat"), local + "#signin=Alex")
     page.keyboard.press("Escape")
@@ -684,7 +706,30 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
     assert dialog.get_by_role("button", name="Stop sharing").count() == 0
     assert dialog.locator("#launchSigninLink").input_value() == local + "#signin=Alex"
     page.keyboard.press("Escape")
+    assert inline.get_by_label("Link lifetime").input_value() == "48"
     open_link(shortcut, local + "#signin=Alex")
+
+
+def test_expiring_anonymous_link_disappears_from_both_sharing_forms(editor):
+    page = editor
+    page.clock.install()
+    _open_sharing_settings(page, False)
+    section = page.locator("#channelSharing")
+    section.get_by_label("Link lifetime").select_option("48")
+    page.get_by_role("button", name="Chat options").click()
+    dialog = page.get_by_role("dialog", name="Open chat")
+    assert dialog.get_by_label("Link lifetime").input_value() == "48"
+    dialog.get_by_role("button", name="Start sharing").click()
+    dialog.get_by_role("button", name="Copy link").wait_for()
+    page.clock.fast_forward("25:00:00")
+    assert dialog.get_by_role("button", name="Copy link").is_visible()
+    page.clock.fast_forward("23:00:00")
+    assert dialog.get_by_role("button", name="Start sharing").is_visible()
+    assert not dialog.get_by_role("button", name="Copy link").count()
+    page.keyboard.press("Escape")
+    assert section.get_by_role("button", name="Start sharing").is_visible()
+    assert not section.get_by_role("button", name="Copy link").count()
+    assert page.evaluate("tunnelsStarted") == 1
 
 
 def test_sign_in_waits_for_remote_access_and_reuses_it_for_new_links(editor):

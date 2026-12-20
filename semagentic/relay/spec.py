@@ -405,7 +405,7 @@ def service_hosts(url: str) -> Tuple[str, ...]:
 
 
 def check_channel_rendering(channel: str, rendering: str, *, builtin: bool) -> None:
-    """Only the installed visitor client can display interactive maps."""
+    """Only the built-in Chat viewer can display interactive maps."""
     if channel == CHAT_SERVER and not builtin and rendering != RENDER_STATIC:
         raise EigenError("external chat server hosting requires static rendering",
                          code="relay.spec.chat_server_rendering")

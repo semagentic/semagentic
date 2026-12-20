@@ -9,6 +9,7 @@ import sys
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import time
 from unittest.mock import Mock
@@ -124,6 +125,38 @@ def test_managed_links_allow_return_visits_and_independent_sessions(tmp_path, mo
     assert reopened.account(last) == "ana"
     with pytest.raises(HttpError):
         reopened.redeem("personal")
+
+
+@pytest.mark.parametrize("hours", [24, 48, 72])
+def test_link_lifetime_is_independent_of_browser_sessions(tmp_path, monkeypatch, hours):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    store.issue("alex", "personal", remote=True, link_hours=hours)
+    session = store.redeem("personal", remote=True)
+    expires = now + hours * 3600
+    if hours > 24:
+        now += 24 * 3600
+        assert not store.account(session)
+    now = expires - 1
+    last = store.redeem("personal", remote=True)
+    now = expires
+    assert not store.account(session)
+    with pytest.raises(HttpError, match="expired"):
+        store.redeem("personal", remote=True)
+    assert store.account(last) == "alex"
+
+
+@pytest.mark.parametrize("hours", [None, True, "24", 24.0, -1, 0, 25, 96])
+def test_invalid_link_lifetime_cannot_issue_or_replace_a_link(monkeypatch, hours):
+    chat = BuiltinChat()
+    monkeypatch.setattr(chat, "_login", Mock())
+    with pytest.raises(EigenError, match="24, 48 or 72 hours"):
+        chat.signin_link("alex", link_hours=hours)
+    chat._login.assert_not_called()
+    with pytest.raises(EigenError, match="24, 48 or 72 hours"):
+        chat.publish("temporary", link_hours=hours)
+    assert chat.remote is None
 
 
 def test_replacement_and_revocation_are_scoped_to_one_account(tmp_path):
@@ -339,10 +372,11 @@ def test_local_chat_is_anonymous_without_signing_out_another_tab(docker_chat):
     ("unpublish_chat", {}),
     ("set_chat_hosting", {"builtin": False}),
     ("set_channel_memory", {"memory": {"enabled": False}}),
+    ("set_channel_memory", {"memory": {"enabled": True}}),
     ("reset_project", {}),
 ])
 def test_cancel_prepared_sharing_while_stopped(monkeypatch, method, params):
-    declare()
+    declare(memory=not params.get("memory", {}).get("enabled"))
     monkeypatch.setattr(builtin_chat, "instance_id", lambda: "pytest-chat")
     tunnel = Mock(url="https://test.trycloudflare.com")
     tunnel.process.poll.return_value = None
@@ -396,19 +430,27 @@ def test_prepare_remote_links_before_workflow_start(docker_chat, monkeypatch, me
 
         settings = request("get_channel")
         assert settings["builtin"] and not settings["running"] and not settings["sharing"]["public_url"]
-        sharing = request("publish_chat", mode="temporary")["sharing"]
+        sharing = request("publish_chat", mode="temporary", link_hours=48)["sharing"]
         url, port = sharing["public_url"], sharing["port"]
         assert url.startswith(tunnel.url + "/chat/")
+        if memory:
+            assert not sharing.get("expires_at")
+        else:
+            assert sharing["expires_at"] == pytest.approx(time.time() + 48 * 3600, abs=5)
         assert request("publish_chat", mode="temporary")["sharing"] == sharing
         if memory:
             def link(account):
-                return request("chat_signin", account=account, connection="remote")["url"]
+                return request("chat_signin", account=account, connection="remote", link_hours=72)["url"]
 
             revoked = link("pat")
             request("revoke_chat_signin", account="pat")
             replaced = link("alex")
             current = link("alex")
             assert current.startswith(url + "#signin=")
+            store = BuiltinStore(str(semagentic_home() / "channels/chat_server/builtin/data/chats.sqlite3"))
+            code = urlsplit(current).fragment.removeprefix("signin=")
+            expires, = store._db().execute("SELECT expires FROM logins WHERE digest=?", (_hash(code),)).fetchone()
+            assert expires == pytest.approx(time.time() + 72 * 3600, abs=15)
 
         def visit(signin=""):
             client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -458,7 +500,8 @@ def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
             chat.signin_link("alex", connection="remote")
         with pytest.raises(EigenError, match="Choose Local only"):
             chat.signin_link("alex", connection="other")
-        chat.publish("temporary")
+        chat.publish("temporary", require_signin=True)
+        assert chat.status()["expires_at"] is None
 
         def public_signin(link):
             code = urlsplit(link).fragment.removeprefix("signin=")
@@ -474,7 +517,7 @@ def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
         local = chat.signin_link("alex", connection="local")
         assert local.startswith(chat.preview.url + "#signin=")
         assert public_signin(local) == 403
-        remote = chat.signin_link("alex", connection="remote")
+        remote = chat.signin_link("alex", connection="remote", link_hours=48)
         assert remote.startswith(chat.public_url + "#signin=")
         assert public_signin(remote) == 200
         chat.signin_link("alex", connection="local")
@@ -482,6 +525,59 @@ def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
         tunnel.close.assert_not_called()
     finally:
         chat.close()
+
+
+@pytest.mark.parametrize("hours", [24, 48, 72])
+def test_anonymous_sharing_expires_even_without_a_server_or_editor(monkeypatch, hours):
+    chat = BuiltinChat()
+    clock = Mock()
+    clock.time.return_value = 1000
+    monkeypatch.setattr(builtin_chat, "time", clock)
+    monkeypatch.setattr(builtin_chat, "instance_id", lambda: "pytest-chat")
+    tunnel = Mock(url="https://test.trycloudflare.com")
+    tunnel.process.poll.return_value = None
+    launch = Mock(return_value=tunnel)
+    monkeypatch.setattr(builtin_chat, "open_tunnel", launch)
+    try:
+        chat.publish("temporary", **({} if hours == 24 else {"link_hours": hours}))
+        sharing = chat.status()
+        assert sharing["expires_at"] == 1000 + hours * 3600
+        clock.time.return_value = sharing["expires_at"] - 1
+        chat.publish("temporary")
+        assert chat.status() == sharing
+        launch.assert_called_once()
+        clock.time.return_value += 1
+        # Nothing polls the editor API while the address expires.
+        for _ in range(100):
+            if tunnel.close.called:
+                break
+            time.sleep(0.02)
+        tunnel.close.assert_called_once()
+        assert not chat.status()["public_url"]
+        assert chat.remote is None
+    finally:
+        chat.close()
+
+
+def test_open_stream_stops_forwarding_at_the_sharing_deadline(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    listener = builtin_chat._Listener(Mock())
+    try:
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind("public.sock")
+            server.listen()
+            server.settimeout(3)
+            listener.path = "public.sock"
+            with socket.create_connection(listener.server_address, timeout=3) as visitor:
+                with server.accept()[0] as peer:
+                    peer.settimeout(3)
+                    visitor.sendall(b"a")
+                    assert peer.recv(1) == b"a"
+                    listener.expires_at = time.time()
+                    visitor.sendall(b"b")
+                    assert peer.recv(1) == b""
+    finally:
+        listener.close()
 
 
 def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch):
@@ -499,6 +595,7 @@ def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch
         assert chat.remote is None
         open_tunnel.assert_not_called()
         chat.publish("temporary")
+        assert chat.status()["expires_at"] == pytest.approx(time.time() + 24 * 3600, abs=5)
         port = chat.remote.port
         for _ in range(2):
             assert chat.status()["public_url"] == tunnel.url + chat.prefix + "/"
@@ -527,6 +624,14 @@ def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch
         tunnel.close.assert_called_once()
         with pytest.raises(OSError):
             status("/")
+        tunnel.process.poll.return_value = None
+        chat.publish("temporary", link_hours=72)
+        clock = Mock()
+        clock.time.return_value = chat.status()["expires_at"]
+        monkeypatch.setattr(builtin_chat, "time", clock)
+        assert not chat.status()["public_url"]
+        assert chat.running and chat.url
+        assert chat.signin_link("alex", connection="local").startswith(chat.preview.url)
         open_tunnel.side_effect = builtin_chat.TunnelError("Tunnel unavailable")
         with pytest.raises(EigenError, match="Tunnel unavailable"):
             chat.publish("temporary")
@@ -693,7 +798,7 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
             tab = srv.tab()
             tab.send_json({"id": 1, "method": "start_server", "params": {}})
             # Status reaches the editor even with an empty queue, before
-            # anyone opens the visitor page or asks for a manual refresh.
+            # anyone opens the Chat viewer or asks for a manual refresh.
             startup = [tab.read_json() for _ in range(4)]
             [schedules] = [f["schedules"] for f in startup if f["type"] == "schedules"]
             assert [(row["name"], row["armed"]) for row in schedules] == [(COMPACTION_SCHEDULE, True)]
@@ -717,7 +822,7 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 page.get_by_text("visitor sign-in link", exact=False).wait_for()
                 assert page.locator("textarea").is_disabled()
                 page.set_viewport_size({"width": 1800, "height": 900})
-                panel = page.get_by_role("dialog", name="Chat")
+                panel = page.get_by_role("dialog", name="Chat viewer", exact=True)
                 bounds = panel.bounding_box()
                 assert bounds["width"] == 1200 and bounds["x"] == 300
                 assert "/open/" not in page.url
@@ -871,7 +976,7 @@ def test_scheduled_event_reaches_each_builtin_visitor_without_another_prompt(doc
 
 
 @pytest.mark.parametrize("invite_only", [False, True], ids=["default", "invite-only"])
-def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay, invite_only):
+def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, invite_only):
     from semagentic.graph.workflow_config import write_workflow
     from semagentic.mcp import mapbox
     from semagentic.mcp.apps import MAPBOX_APP_URI, app_context
@@ -991,12 +1096,15 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay,
                         "type": "event", "event": {"node": "navigator", **event}}})
 
                 publish({"type": "tool_result", "name": tool, "id": "call", "app": app})
+                publish({"type": "tool_result", "name": tool, "id": "alternate", "app": app})
                 publish({"type": "output", "output": {"node": "navigator", "port": "output", "text": "12 miles"}})
-                button = page.get_by_role("button", name="Open interactive map")
-                button.wait_for()
+                cards = page.locator(".msg.map")
+                button = cards.first.get_by_role("button", name="Open interactive map")
+                alternate = cards.nth(1).get_by_role("button", name="Open interactive map")
+                alternate.wait_for()
                 labels = page.locator(".msg.agent .msg-label")
                 assert set(labels.all_text_contents()) == {"navigator"}
-                assert page.locator(".msg.map .msg-label").text_content() == "navigator"
+                assert cards.locator(".msg-label").all_text_contents() == ["navigator", "navigator"]
                 page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")
                 page.get_by_role("button", name="Copy text to clipboard").click()
                 copied = page.evaluate("window.copied")
@@ -1013,13 +1121,31 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay,
                 assert other.evaluate(lookup, key) == 404
                 assert other.evaluate(lookup, key + "/tiles/streets/1/0/0") == 404
                 other.close()
+                assert page.title() == "Chat viewer · Semagentic"
+                pane = page.get_by_role("region", name="Interactive map")
+                divider = page.get_by_role("separator", name="Resize viewer")
+                assert not pane.count()
+                message.fill("Can we stop along the way?")
                 button.click()
                 page.get_by_text("MAPBOX_API_KEY", exact=False).wait_for()
                 assert not page.get_by_text("private diagnostic", exact=False).count()
-                assert not page.locator("iframe").count()
+                assert not pane.count() and not divider.count() and not page.locator("iframe").count()
                 button.click()
-                view = page.frame_locator("iframe")
+                view = pane.frame_locator("iframe")
                 view.locator(".leaflet-tile-loaded").first.wait_for()
+                assert not page.locator(".log iframe").count()
+                assert divider.get_attribute("aria-orientation") == "vertical"
+                width = pane.bounding_box()["width"]
+                assert width > 600 and width < message.bounding_box()["x"]
+                divider.press("ArrowLeft")
+                assert pane.bounding_box()["width"] == width - 24
+                bar = divider.bounding_box()
+                page.mouse.move(bar["x"] + bar["width"] / 2, 200)
+                page.mouse.down()
+                page.mouse.move(bar["x"] - 80, 200, steps=4)
+                page.mouse.up()
+                assert pane.bounding_box()["width"] < width - 90
+                assert message.input_value() == "Can we stop along the way?"
                 assert tiles and tiles[0].startswith("streets/")
                 view.locator("path.leaflet-interactive").last.wait_for()
                 assert page.locator("iframe").get_attribute("sandbox") == "allow-scripts"
@@ -1037,9 +1163,19 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay,
                 assert not network_leaks
                 assert reads == [(spec, tool, fingerprint, True)] * 2
                 page.get_by_role("button", name="Expand").click()
+                assert pane.bounding_box()["width"] > width
                 page.get_by_role("button", name="Collapse").click()
-                page.get_by_role("button", name="Close interactive map").click()
-                assert not page.locator("iframe").count()
+                assert pane.bounding_box()["width"] == width
+                first_frame = pane.locator("iframe").element_handle()
+                alternate.click()
+                view.locator(".map-pin.start").wait_for()
+                assert button.is_visible() and page.locator("iframe").count() == 1
+                assert not first_frame.evaluate("frame => frame.isConnected")
+                assert message.input_value() == "Can we stop along the way?"
+                page.get_by_role("button", name="Close viewer").click()
+                assert not page.locator("iframe").count() and not divider.count()
+                assert alternate.evaluate("el => el.matches(':focus')")
+                assert message.input_value() == "Can we stop along the way?"
                 page.reload()
                 button.click()
                 view.locator(".map-pin.end").wait_for()
@@ -1048,7 +1184,13 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay,
                 page.get_by_label("Appearance").select_option("light")
                 page.get_by_role("button", name="Done").click()
                 page.set_viewport_size({"width": 360, "height": 640})
-                assert page.locator("iframe").bounding_box()["width"] <= 344
+                page.locator('.viewer-divider[aria-orientation="horizontal"]').wait_for()
+                mobile = pane.bounding_box()
+                assert 0 < mobile["width"] <= 360 and mobile["height"] < message.bounding_box()["y"]
+                divider.press("ArrowDown")
+                assert pane.bounding_box()["height"] == mobile["height"] + 24
+                assert message.bounding_box()["y"] < 640
+                assert page.get_by_role("button", name="End this chat").bounding_box()["y"] < 640
                 assert page.get_by_role("button", name="Fit map").bounding_box()["x"] >= 0
                 page.get_by_role("button", name="Chat settings").click()
                 page.get_by_role("button", name="Reset settings").click()
@@ -1058,7 +1200,7 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay,
                 page.locator("iframe").wait_for(state="detached")
                 assert page.evaluate(lookup, key) == 404
                 assert page.evaluate(lookup, key + "/tiles/streets/1/0/0") == 404
-                assert len(reads) == 3
+                assert len(reads) == 4
             command("stop_server", {})
             _close(tab)
         finally:

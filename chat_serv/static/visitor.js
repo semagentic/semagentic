@@ -1,13 +1,14 @@
-/* The built-in visitor page owns sessions, preferences and rich reply presentation. */
+/* The Chat viewer owns sessions, preferences and rich reply presentation. */
 import { preferences, settingsStyle } from "./settings.js";
 import { mapPanel, mapStyle } from "./maps.js";
 import { callControls } from "./call.js";
+import { createViewer, viewerStyle } from "./viewer.js";
 
 const { mount, element, errorText } = window.chatClient;
 
 const PAGE_STYLE = `
-  :host { position: fixed; inset: 0; background: var(--surface-0); }
-  .panel { --inset: 18px; inset: 0; margin-inline: auto; width: min(1200px, 100% - 48px);
+  :host { position: fixed; inset: 0; height: 100dvh; display: flex; background: var(--surface-0); }
+  .panel { --inset: 18px; position: static; margin-inline: auto; width: min(1200px, 100% - 48px);
     height: 100dvh; background: var(--surface-2); border-block: none; border-radius: 0;
     box-shadow: none; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   header { flex: none; padding: 12px var(--inset); gap: 10px; border-bottom-width: .5px; }
@@ -72,15 +73,13 @@ const PAGE_STYLE = `
 `;
 
 let settings;
-let maps = false;
 let fetchContent;
-const panels = new Set();
+let viewer;
 const sessions = typeof BroadcastChannel === "function" ? new BroadcastChannel(location.pathname) : null;
 
 function clear() {
   page.call?.close();
-  for (const close of panels) close();
-  panels.clear();
+  viewer?.close();
 }
 
 function reload() {
@@ -115,7 +114,8 @@ async function start(client) {
     };
     actions.prepend(logout);
   }
-  maps = session.capabilities?.interactive_maps === true;
+  const maps = session.capabilities?.interactive_maps === true;
+  if (maps) viewer = createViewer(client);
   settings = await preferences(host, root, actions, session.account, maps, resizeInput);
   if (session.capabilities?.voice) page.call = callControls(client, session.capabilities.voice);
   fetchContent = (id, signal) => request("GET", "/visitor/content/" + id, null, signal);
@@ -124,10 +124,10 @@ async function start(client) {
 
 function render(message, content, fresh) {
   if (content?.type !== "mapbox" || !/^m_[a-f0-9]{32}$/.test(content.id)) return;
-  if (maps) panels.add(mapPanel(message, content.id, settings, fetchContent, fresh));
+  if (viewer) mapPanel(message, content.id, settings, fetchContent, fresh, viewer);
   else message.append(element("p", {}, "Interactive maps are off. Ask for a static map."));
 }
 
 const page = { start, render, clear, sendOnEnter: () => settings.enter === "send",
-  style: (base) => base + PAGE_STYLE + settingsStyle + mapStyle };
-mount({ api: new URL("api", document.baseURI).pathname, title: "Chat", page });
+  style: (base) => base + PAGE_STYLE + settingsStyle + viewerStyle + mapStyle };
+mount({ api: new URL("api", document.baseURI).pathname, title: "Chat viewer", page });
