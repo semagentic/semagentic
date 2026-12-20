@@ -55,7 +55,7 @@ export async function preferences(host, root, actions, account, maps, resizeInpu
     row.append(select);
     dialog.append(row);
   }
-  if (maps) dialog.append(element("p", {}, "Opening maps connects your browser to Mapbox. Map changes apply on the next open."));
+  if (maps) dialog.append(element("p", {}, "The chat server requests map data from Mapbox. Map settings apply the next time you open a map."));
   const reset = element("button", { class: "end" }, "Reset settings");
   const done = element("button", { class: "end" }, "Done");
   reset.onclick = () => save(null);

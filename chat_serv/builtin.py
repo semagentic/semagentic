@@ -244,7 +244,7 @@ def preview_app(app: BuiltinServer):
 
 
 def public_app(app: BuiltinServer):
-    """The temporary tunnel exposes only the visitor page and API."""
+    """The temporary tunnel exposes only the Chat viewer and visitor API."""
     prefix = app.prefix
 
     def visitor(env, respond):

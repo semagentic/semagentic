@@ -4044,7 +4044,7 @@ function renderChannelsPanel(panel) {
   panel.innerHTML = panelHeader("message-chatbot", "Channels") +
     '<div class="dt-body">' +
     '<p class="panel-note">The server of a running workflow receives messages and sends replies through its channel. ' +
-    "Choose Chat server for a built-in chat page, or configure a service below.</p>" +
+    "Choose Chat server for the built-in Chat viewer, or configure a service below.</p>" +
     Object.keys(CHANNELS).map((channel) =>
       '<button class="channel-row" data-open-channel="' + channel + '" type="button">' +
       icon(CHANNELS[channel].icon) + "<span>" + CHANNELS[channel].label + "</span>" +
@@ -4260,7 +4260,7 @@ async function openChatPage(target) {
   const tab = window.open("about:blank", "_blank");
   if (tab) tab.opener = null;
   try {
-    if (!tab) throw new Error("Allow pop-ups to open the chat page.");
+    if (!tab) throw new Error("Allow pop-ups to open the Chat viewer.");
     if (target) {
       // Check the tunnel before sending a visitor code to a shared address.
       const settings = await conn.request("get_channel", { channel: MEMORY_CHANNEL });

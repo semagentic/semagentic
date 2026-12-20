@@ -28,7 +28,7 @@ written §n.n are [semagentic-architecture.md](semagentic-architecture.md)'s.
 
 New workflows default to **Chat server** with **Built-in** hosting and
 **Anyone who can message it**. Access starts as **Local only**. Saved
-website configurations keep **External**. The built-in visitor page
+website configurations keep **External**. The built-in Chat viewer
 supports voice calls and interactive maps. Designers grant tools and
 test individual tasks in the editor.
 
@@ -76,7 +76,7 @@ The listener checks the host and requires a matching origin on writes.
 It serves the installed page and script directly. Only visitor API requests
 go to `visitor.sock`, with the visitor cookies and protocol version. The
 preview accepts bounded JSON and image responses and scopes returned
-cookies to this project. The editor token stays out of the visitor page
+cookies to this project. The editor token stays out of the Chat viewer
 and the container.
 
 **Private relay.** Only the private Unix socket accepts relay requests.
@@ -126,7 +126,7 @@ A signed-in account can have multiple chat IDs. A refused visitor can
 redeem an invite in that same chat and resend their message without a
 restart. Only the new message reaches the workflow.
 
-**Visitor client.** Both visitor listeners use the exact asset list and
+**Chat viewer.** Both visitor listeners use the exact asset list and
 policies in `chat_serv/assets.py`. The standalone page loads the shared
 Markdown, message, keyboard and polling code in `semagentic-chat.js` with
 `data-core`. Its entry point is `visitor.js`. It exchanges sign-in codes,
@@ -138,6 +138,13 @@ replayed and copied replies. The browser stores only validated
 display preferences in a versioned local storage entry scoped by origin,
 project path and a digest of the account ID or the guest profile. Storage
 failure leaves in-memory preferences usable.
+
+The Chat viewer mounts one content pane and divider beside the chat.
+`viewer.js` owns positioning, resizing, fullscreen and the lifetime of the
+selected reply. The chat stays mounted throughout. Each renderer gets an
+abort signal for its requests and listeners. Opening a different reply,
+closing the pane or clearing the conversation aborts the previous renderer
+and removes its frame. Only the installed map renderer can open a pane.
 
 **Voice calls.** When the sole interactive task uses a voice model, root
 passes the adapter's input and output sample rates to the container at
@@ -199,8 +206,8 @@ a resource URI, tool name, node or job ID to the server.
    resource snapshot or Mapbox token. The installed `map-host.html`
    combines the local Leaflet distribution, attribution logo and renderer
    in an opaque sandbox with network connections disabled. A private
-   message port connects it to the visitor page. The page requests tiles
-   under the current map ID and provides fullscreen and style controls.
+   message port connects it to the Chat viewer. The host requests tiles
+   under the current map ID and puts map controls outside the frame.
    Closing a map, leaving the session or ending the chat cancels requests
    and removes the frame.
 
@@ -251,7 +258,7 @@ The design has three parts:
 Semagentic writes all three. The install runs the channel. The store runs the
 chat server and the chat page on its own site, and looks after them.
 
-With external hosting the install serves no visitor page and accepts no
+With external hosting the install serves no Chat viewer and accepts no
 inbound channel connections (§1.7). The relay asks the store's site for new messages, the
 same way it asks Telegram. So the workflow can run anywhere: a hosted machine,
 an office server, or a laptop behind a home router.
@@ -914,8 +921,8 @@ deletes rows after 30 days.
 
 ## The chat page
 
-The [UI style guide](../ui/style-guide.md) covers the standalone visitor
-page and the embedded widget. The chat script carries its styles in a
+The [UI style guide](../ui/style-guide.md) covers the standalone Chat viewer
+and the embedded widget. The chat script carries its styles in a
 shadow root and follows the device's light or dark theme. A site can set
 `data-color` for its own accent. Neither mode depends on editor assets.
 
@@ -1202,7 +1209,7 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
 ## What this does not do
 
 - **Interactive maps on store websites.** The external widget accepts static
-  images. Only the installed built-in visitor page hosts the Mapbox viewer.
+  images. Only the installed built-in Chat viewer hosts the Mapbox viewer.
 - **Stores on site builders.** Their owners cannot run server code. Someone
   would have to run a chat server for them, speaking this same protocol.
   Nothing in the install would change.

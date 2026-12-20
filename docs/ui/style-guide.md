@@ -120,11 +120,11 @@ and status rows.
   for the entire visitor beside the fact count.
   Use keyboard-accessible list items for conversations and show error text
   that wraps. History shows transcripts with filtering, copy and controls
-  to end a chat or stop a run. Keep message entry and calls on the visitor
-  page and in each task's **Test** tab.
+  to end a chat or stop a run. Keep message entry and calls in the Chat viewer
+ and in each task's **Test** tab.
   For **sign-in and dialogs**, keep primary and destructive
   actions distinct and allow buttons to wrap.
-- **Visitor chat and the demo page** ship independently of the editor.
+- **Chat viewer and the demo page** ship independently of the editor.
   Match the editor's surfaces, message colors, spacing and font stacks
   within the chat script's shadow root. Default to the device theme and use
   system fonts when Inter or JetBrains Mono is unavailable. Preserve
@@ -136,12 +136,15 @@ and status rows.
   **Reset settings** and **Done**. For a voice task, put **Call** next to
   **End this chat** and change it to **Hang up** while the microphone is
   open. Keep the call status visible and allow the footer to wrap.
-  Keep map controls in the message, outside
-  the frame. Group **Fit map**, the map style selector and **Fullscreen**
-  with **Expand**. Keep attribution visible under the map, including in
-  fullscreen mode. Show the Mapbox connection notice before opening a map. Leave
-  route text readable when the viewer closes or fails. Wrap actions at narrow
-  widths and keep the input and **End this chat** reachable.
+  Start with the conversation centered. Keep **Open interactive map** and
+  the Mapbox connection notice in the reply. Open one viewer pane to the
+  left of chat, or above it on narrow screens. Highlight the active reply.
+  Let visitors drag the divider or focus it and use the arrow keys. Preserve
+  the draft and call controls while opening, closing or switching maps.
+  Group **Fit map**, the style selector, **Expand**, **Fullscreen** and
+  **Close viewer** in the pane toolbar outside the frame. Keep attribution
+  visible below the map, including in fullscreen mode. Leave route text
+  readable if the map fails to load.
 
 ## User guide illustrations
 

@@ -58,7 +58,7 @@
 <text x="472" y="234">one per project by default · enforces allowlists · proxy image</text>
 <text x="799" y="146">optional · one per project</text>
 <text x="799" y="164">private relay socket</text>
-<text x="799" y="182">visitor page · SQLite</text>
+<text x="799" y="182">Chat viewer · SQLite</text>
 <text x="799" y="200">no Docker network</text>
 <text x="799" y="218">no agent workspace</text>
 <text x="799" y="236">runtime image</text>

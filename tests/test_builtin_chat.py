@@ -798,7 +798,7 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
             tab = srv.tab()
             tab.send_json({"id": 1, "method": "start_server", "params": {}})
             # Status reaches the editor even with an empty queue, before
-            # anyone opens the visitor page or asks for a manual refresh.
+            # anyone opens the Chat viewer or asks for a manual refresh.
             startup = [tab.read_json() for _ in range(4)]
             [schedules] = [f["schedules"] for f in startup if f["type"] == "schedules"]
             assert [(row["name"], row["armed"]) for row in schedules] == [(COMPACTION_SCHEDULE, True)]
@@ -822,7 +822,7 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 page.get_by_text("visitor sign-in link", exact=False).wait_for()
                 assert page.locator("textarea").is_disabled()
                 page.set_viewport_size({"width": 1800, "height": 900})
-                panel = page.get_by_role("dialog", name="Chat")
+                panel = page.get_by_role("dialog", name="Chat viewer", exact=True)
                 bounds = panel.bounding_box()
                 assert bounds["width"] == 1200 and bounds["x"] == 300
                 assert "/open/" not in page.url
@@ -976,7 +976,7 @@ def test_scheduled_event_reaches_each_builtin_visitor_without_another_prompt(doc
 
 
 @pytest.mark.parametrize("invite_only", [False, True], ids=["default", "invite-only"])
-def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay, invite_only):
+def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, invite_only):
     from semagentic.graph.workflow_config import write_workflow
     from semagentic.mcp import mapbox
     from semagentic.mcp.apps import MAPBOX_APP_URI, app_context
@@ -1096,12 +1096,15 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay,
                         "type": "event", "event": {"node": "navigator", **event}}})
 
                 publish({"type": "tool_result", "name": tool, "id": "call", "app": app})
+                publish({"type": "tool_result", "name": tool, "id": "alternate", "app": app})
                 publish({"type": "output", "output": {"node": "navigator", "port": "output", "text": "12 miles"}})
-                button = page.get_by_role("button", name="Open interactive map")
-                button.wait_for()
+                cards = page.locator(".msg.map")
+                button = cards.first.get_by_role("button", name="Open interactive map")
+                alternate = cards.nth(1).get_by_role("button", name="Open interactive map")
+                alternate.wait_for()
                 labels = page.locator(".msg.agent .msg-label")
                 assert set(labels.all_text_contents()) == {"navigator"}
-                assert page.locator(".msg.map .msg-label").text_content() == "navigator"
+                assert cards.locator(".msg-label").all_text_contents() == ["navigator", "navigator"]
                 page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")
                 page.get_by_role("button", name="Copy text to clipboard").click()
                 copied = page.evaluate("window.copied")
@@ -1118,13 +1121,31 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay,
                 assert other.evaluate(lookup, key) == 404
                 assert other.evaluate(lookup, key + "/tiles/streets/1/0/0") == 404
                 other.close()
+                assert page.title() == "Chat viewer · Semagentic"
+                pane = page.get_by_role("region", name="Interactive map")
+                divider = page.get_by_role("separator", name="Resize viewer")
+                assert not pane.count()
+                message.fill("Can we stop along the way?")
                 button.click()
                 page.get_by_text("MAPBOX_API_KEY", exact=False).wait_for()
                 assert not page.get_by_text("private diagnostic", exact=False).count()
-                assert not page.locator("iframe").count()
+                assert not pane.count() and not divider.count() and not page.locator("iframe").count()
                 button.click()
-                view = page.frame_locator("iframe")
+                view = pane.frame_locator("iframe")
                 view.locator(".leaflet-tile-loaded").first.wait_for()
+                assert not page.locator(".log iframe").count()
+                assert divider.get_attribute("aria-orientation") == "vertical"
+                width = pane.bounding_box()["width"]
+                assert width > 600 and width < message.bounding_box()["x"]
+                divider.press("ArrowLeft")
+                assert pane.bounding_box()["width"] == width - 24
+                bar = divider.bounding_box()
+                page.mouse.move(bar["x"] + bar["width"] / 2, 200)
+                page.mouse.down()
+                page.mouse.move(bar["x"] - 80, 200, steps=4)
+                page.mouse.up()
+                assert pane.bounding_box()["width"] < width - 90
+                assert message.input_value() == "Can we stop along the way?"
                 assert tiles and tiles[0].startswith("streets/")
                 view.locator("path.leaflet-interactive").last.wait_for()
                 assert page.locator("iframe").get_attribute("sandbox") == "allow-scripts"
@@ -1142,9 +1163,19 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay,
                 assert not network_leaks
                 assert reads == [(spec, tool, fingerprint, True)] * 2
                 page.get_by_role("button", name="Expand").click()
+                assert pane.bounding_box()["width"] > width
                 page.get_by_role("button", name="Collapse").click()
-                page.get_by_role("button", name="Close interactive map").click()
-                assert not page.locator("iframe").count()
+                assert pane.bounding_box()["width"] == width
+                first_frame = pane.locator("iframe").element_handle()
+                alternate.click()
+                view.locator(".map-pin.start").wait_for()
+                assert button.is_visible() and page.locator("iframe").count() == 1
+                assert not first_frame.evaluate("frame => frame.isConnected")
+                assert message.input_value() == "Can we stop along the way?"
+                page.get_by_role("button", name="Close viewer").click()
+                assert not page.locator("iframe").count() and not divider.count()
+                assert alternate.evaluate("el => el.matches(':focus')")
+                assert message.input_value() == "Can we stop along the way?"
                 page.reload()
                 button.click()
                 view.locator(".map-pin.end").wait_for()
@@ -1153,7 +1184,13 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay,
                 page.get_by_label("Appearance").select_option("light")
                 page.get_by_role("button", name="Done").click()
                 page.set_viewport_size({"width": 360, "height": 640})
-                assert page.locator("iframe").bounding_box()["width"] <= 344
+                page.locator('.viewer-divider[aria-orientation="horizontal"]').wait_for()
+                mobile = pane.bounding_box()
+                assert 0 < mobile["width"] <= 360 and mobile["height"] < message.bounding_box()["y"]
+                divider.press("ArrowDown")
+                assert pane.bounding_box()["height"] == mobile["height"] + 24
+                assert message.bounding_box()["y"] < 640
+                assert page.get_by_role("button", name="End this chat").bounding_box()["y"] < 640
                 assert page.get_by_role("button", name="Fit map").bounding_box()["x"] >= 0
                 page.get_by_role("button", name="Chat settings").click()
                 page.get_by_role("button", name="Reset settings").click()
@@ -1163,7 +1200,7 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay,
                 page.locator("iframe").wait_for(state="detached")
                 assert page.evaluate(lookup, key) == 404
                 assert page.evaluate(lookup, key + "/tiles/streets/1/0/0") == 404
-                assert len(reads) == 3
+                assert len(reads) == 4
             command("stop_server", {})
             _close(tab)
         finally:
