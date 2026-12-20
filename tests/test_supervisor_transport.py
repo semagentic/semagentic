@@ -188,7 +188,7 @@ class FakeBackend(SandboxBackend):
         self.workspace = None
         self.hold: threading.Event | None = None
 
-    def start_session(self, cfg: AgentConfig, approver, gateway, rid: int, network=None):
+    def start_session(self, cfg: AgentConfig, gateway, rid: int, network=None):
         self.started = True
         self.gateway = gateway
         self.workspace = Path(cfg.working_dir) if cfg.working_dir else None
@@ -213,7 +213,6 @@ class FakeBackend(SandboxBackend):
     def status(self, rid: int) -> SessionStatus:
         return SessionStatus(
             model="fake",
-            permissions="ask",
             provider_kind="openai",
             history_messages=0,
             tool_names=["ReadFiles"],
@@ -317,7 +316,7 @@ def test_supervisor_serve_uses_transport_contract():
     # The status reply carries the runtime's answer plus the one fact only the
     # supervisor holds: where on this machine the node works.
     status = {
-        "model": "fake", "permissions": "ask", "provider_kind": "openai",
+        "model": "fake", "provider_kind": "openai",
         "history_messages": 0, "tool_names": ["ReadFiles"], "node": "", "kind": "",
         "workspace": str(workspace_root() / "solo"),
     }

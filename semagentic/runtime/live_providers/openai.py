@@ -41,11 +41,28 @@ _RESPONSES_MODEL = "gpt-6-luna"
 _WORK_ERRORS = {"responses_validation_failed", "tool_outputs_required", "function_call_outputs_required"}
 
 # What each model is told about the other, after what the task's own prompt and tools say.
-_TO_LIVE_MODEL = "Another model uses your tools for you. To use one, delegate. Its result reaches you when it is ready."
 _TO_RESPONSES_MODEL = (
     "Another model is talking with the user, and delegates work to you. Use your tools to do it. "
     "What you write goes back to that model, which tells the user, so keep it short."
 )
+
+
+def _delegation_policy(model: str, memory: bool) -> str:
+    # GPT-Live 1 uses an explicit handoff token. Later versions use plain language.
+    first_version = model == "gpt-live-1" or model.startswith("gpt-live-1-")
+    handoff = "Generate <|SpawnThinking|>" if first_version else "Delegate to the backend"
+    policy = [
+        "Delegation policy",
+        f"{handoff} when you need a tool. The backend executes your tools and returns the results.",
+    ]
+    if memory:
+        policy.append(
+            f"{handoff} immediately when the caller introduces themselves, gives a preferred name, "
+            "shares a detail covered by the memory instructions, corrects it or asks you to forget it. "
+            "Do this even when you can answer without help. Also hand off a memory lookup before "
+            "saying you don't remember something missing from the profile."
+        )
+    return "\n".join(policy)
 
 
 def _function(tool: ToolDef) -> dict:
@@ -120,13 +137,24 @@ class OpenAILive(LiveProvider):
         self._started = False
 
     def opening(self, system: str, tools: List[ToolDef], history: List[Message]) -> List[dict]:
+        # The graph uses this adapter registry to identify voice tasks.
+        from ...graph.spec import MEMORY_UPDATE_PROFILE_TOOL
+
+        instructions = system
         responses: dict = {"model": _RESPONSES_MODEL, "instructions": f"{system}\n\n---\n\n{_TO_RESPONSES_MODEL}"}
         if tools:
+            memory = any(tool.name == MEMORY_UPDATE_PROFILE_TOOL for tool in tools)
+            instructions += "\n\n---\n\n" + _delegation_policy(self.model, memory)
+            if memory:
+                responses["instructions"] += (
+                    f" For a new preferred name allowed by the memory instructions, call {MEMORY_UPDATE_PROFILE_TOOL} "
+                    "and preserve the other profile details. Report whether the update succeeded."
+                )
             # One call at a time, which is how a call runs them.
             responses.update(tools=[_function(tool) for tool in tools], tool_choice="auto", parallel_tool_calls=False)
         session: dict = {
             "model": self.model,
-            "instructions": f"{system}\n\n---\n\n{_TO_LIVE_MODEL}" if tools else system,
+            "instructions": instructions,
             "delegation": {"type": "responses", "responses": responses},
         }
         if self.voice.voice_name:

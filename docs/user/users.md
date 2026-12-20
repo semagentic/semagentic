@@ -446,9 +446,10 @@ and memory processing can also start agent containers.
 
 **Stop server** stops the built-in chat server and suspends the workflow's
 conversations. The managed proxy stays up while `semagentic serve` is running.
-Closing a browser tab leaves the server running. Sharing the visitor page adds
-no container. The editor's **Chat** channel and **External** chat hosting
-both skip the built-in chat server.
+Closing a browser tab leaves the server running. The Cloudflare tunnel runs
+on the host. If you issue or revoke a visitor sign-in link while the workflow
+is stopped, a short-lived chat container updates the login database and exits.
+**External** hosting and other channels skip the built-in chat server.
 
 To list running Semagentic containers across projects, use `docker ps` with
 the project label.
@@ -553,7 +554,7 @@ and other users may read it.
 | `updated` | When the file was last written, in seconds since 1970. A time that stops moving means `serve` stopped updating the file. |
 | `server_running` | Whether the server is running. |
 | `workflow_running` | Compatibility alias for `server_running`. |
-| `input` | The server's channel, such as `local` or `telegram`. Empty when the server is stopped. |
+| `input` | The server's channel, such as `chat_server` or `telegram`. Empty when the server is stopped. |
 | `conversations_running` | Conversations with containers running. A conversation stops counting when it is suspended or ended. |
 | `next_schedule` | When the soonest schedule next comes due, in seconds since 1970, or `null`. |
 
@@ -645,7 +646,7 @@ with nobody at the browser, see
 
 ### Start your first chat
 
-Use the **Chat** channel to try a workflow privately in the editor. You
+Use the built-in visitor page to try a workflow on your computer. You
 need a [model API key](#api-keys) or a running [local model](#local-models-on-vllm-and-ollama).
 
 1. In an empty project, click **Add task**. Select **Task 1** and open **Agent**.
@@ -655,11 +656,11 @@ need a [model API key](#api-keys) or a running [local model](#local-models-on-vl
 3. Enter a **System prompt**, for example, “Answer in one sentence. Use
    `Emit` on `output` to send each answer.” The editor automatically gives
    the task the [`Emit` action](#actions-allowed) to deliver replies.
-4. Check that **Workflow > Settings > Channel** is **Chat**. Press
-   **Start server** in the sidebar, then open **System > History** and
-   click **Begin chat**.
-5. Type “What is a leap year?” and press **Enter**. You should see a reply
-   and the status **waiting**. If you don't, check [Troubleshooting](#troubleshooting).
+4. Leave **Workflow > Settings > Channel** on **Chat server** with
+   **Built-in** hosting. Press **Start server** in the sidebar, then
+   **Open chat**. Access starts as **Local only**.
+5. On the visitor page, type “What is a leap year?” and press **Enter**.
+   If you don't see a reply, check [Troubleshooting](#troubleshooting).
 
 Click **End this chat** to finish just that conversation. **Stop server**
 stops the workflow for everyone. To give other people their own chat page,
@@ -722,9 +723,9 @@ its starting height. Use the scrollbar to read or edit longer prompts.
 ### Starting a workflow
 
 A **channel** is how people send messages to the workflow and receive its
-replies. Choose one under **Workflow > Settings > Channel**. Use **Chat** to
-talk to the workflow in the browser editor or **Chat server** for a separate
-[visitor page](#chat-server). For Telegram, Discord, or Slack
+replies. Choose one under **Workflow > Settings > Channel**. The default,
+**Chat server**, opens a separate [visitor page](#chat-server).
+For Telegram, Discord, or Slack
 setup, see [Channels](#channels).
 
 Before starting, review who can use the workflow and what its tasks can
@@ -736,8 +737,7 @@ when they're due.
 
 | Selected channel | How to start a conversation |
 | --- | --- |
-| **Chat** | In [System > History](#history), click **Begin chat** for text or **Call** for a [voice task](#voice-calls). |
-| **Chat server** with **Built-in** hosting | Click **Open chat** above **Stop server**. Click **…** to choose [local or remote access](#local-and-remote-access) or create a [visitor sign-in link](#visitor-sign-in). |
+| **Chat server** with **Built-in** hosting | Click **Open chat** above **Stop server**. For a [voice task](#voice-calls), press **Call** on the visitor page. Click **…** to choose [local or remote access](#local-and-remote-access) or create a [visitor sign-in link](#visitor-sign-in). |
 | **Chat server** with **External** hosting | Open the visitor page on [your own server](#external-hosting). |
 | **Telegram**, **Discord**, or **Slack** | Send a message to the [configured bot or app](#channels). |
 
@@ -781,8 +781,9 @@ through [Publishing files](#publishing-files).
 ### Actions allowed
 
 On **Agent**, click **+** under **Actions allowed** to grant a built-in
-action. Click its tag to remove it. Grant only what the task needs. To
-decide which calls also need your approval, see [Tool permissions](#tool-permissions).
+action. Click its tag to remove it. Grant only what the task needs.
+The task can use every selected action without asking first. See
+[Tool permissions](#tool-permissions).
 
 The **sandbox** is the task's [isolated container](#files-each-task-can-access).
 The [gateway](#gateway-and-egress) runs on the host and handles requests
@@ -825,9 +826,11 @@ with an [index](#searching-documents), and `CodeTool` when a task has
 gateway.
 
 In [workflow.yaml](#workflowyaml), `config.allowed_tools` lists the task's
-grants. If you edit YAML by hand, omitting the list offers all available
-tools except `PublishFiles`. An empty list (`[]`) starts with no grants.
-Include `Emit` for a task with outputs and `PublishFiles` for a publisher.
+grants. New tasks in the editor start with only `Emit`. If you omit the list
+in YAML, the task gets `Emit`, read and search tools, `TodoWrite`, `WebSearch`
+and `WebFetch`, plus `DocumentSearch` if it has an index. An empty list (`[]`)
+starts with no grants. Include `Emit` for a task with outputs and
+`PublishFiles` for a publisher.
 Semagentic adds `CodeTool` for registered Python tools. Use `disallowed_tools`
 to block all of them or a specific tool such as `CodeTool__prove`.
 
@@ -840,7 +843,7 @@ case, raise **Default output tokens** on the [Agent tab](#agent-tab).
 
 An emission ends the turn; several emissions in the same model response are
 all processed. Wired messages reach downstream tasks, while open outputs are
-recorded in the conversation transcript and sent to its browser/channel.
+recorded in the conversation transcript and sent through the selected channel.
 The outbox itself lasts only until the next turn.
 
 **Search web** needs at least one [search API key](#api-keys).
@@ -915,16 +918,13 @@ A save may retain a draft that cannot run.
 
 ### History
 
-**System > History** lists browser chats, chats from external channels,
+**System > History** lists visitor chats, chats from other channels,
 and [scheduled runs](#running-on-a-schedule). **Start server** keeps your current page and task tab
 open. You can open History at any time, including while the server is
 stopped, to read saved transcripts.
 
 ![History with a waiting visitor chat and saved chats showing their status, date and time. The Open chat split button sits above Stop server in the sidebar.](images/chat_history.jpg)
 
-When the server is running and **Chat** is the selected channel, click **Begin
-chat** and type a prompt. Press Enter to send or Shift+Enter to add a line break.
-If the workflow opens with a voice task, use **Call**. See [Voice calls](#voice-calls).
 For the built-in **Chat server**, click **Open chat** in the sidebar to start
 or continue a [visitor conversation](#using-the-visitor-page) in a separate
 tab. Use **History** to inspect what the workflow did during that chat.
@@ -934,12 +934,12 @@ read-only transcript in the editor.
 Running conversations appear first. Suspended and ended chats follow in order
 of most recent activity. Each saved row shows the date and time of that
 activity in your browser's time zone, including for chats from today.
-A browser chat is labeled with its first prompt. An
-external chat shows the person or channel name and the latest message. A
-scheduled run shows its schedule name. Click any row to open its transcript.
-Use **Show only the conversation** to read the messages, or **Show the full
-transcript** to see tool calls and any [thinking](#thinking) the model returned. The copy button follows
-the selected view.
+A chat shows the person or channel name and the latest message. A
+microphone marks chats with a call. A scheduled run shows its schedule name.
+Click any row to open its transcript. Use **Show only the conversation** to
+read the messages, or **Show the full transcript** to see tool calls and any
+[thinking](#thinking) the model returned. The copy button follows the
+selected view.
 
 #### How a chat runs
 
@@ -961,13 +961,12 @@ and look for [Timeouts and Max conversations](#workflow-settings).
 - **Suspended.** The idle timer starts when a pass finishes and the
   message queue is empty. When it expires, the task containers stop and the
   conversation keeps its history and files. To resume it, send a message on
-  the original channel or from the browser chat's prompt box while the server
-  is running. The chat resumes with its saved history and the currently saved
-  workflow. Tasks removed from the workflow lose their saved state.
+  the original channel while the server is running. The chat resumes with
+  its history and the currently saved workflow. Tasks removed from the
+  workflow lose their saved state.
 - **Ended.** Use **End this chat** to close a conversation. A suspended chat
   ends when its suspension timeout expires. The transcript stays available.
-  A new browser chat or the next message on an external channel starts with
-  fresh history. Ending the chat sends no notification to the external channel.
+  The next message starts a conversation with fresh history.
 - **Server stopped.** **Stop server** or exiting `serve` suspends running chats,
   cancels work in progress and queued messages, and pauses schedules. Saved
   chats survive a restart. `semagentic serve --start` starts the workflow server
@@ -999,7 +998,7 @@ For a voice model, see [Testing a voice task](#testing-a-voice-task).
 - Tests start without saved model history. **End this test** or **End this
   chat** ends the selected test and clears its history, not the server.
 
-With [Ask](#tool-permissions), approve or deny calls that need permission.
+Tests use the same [tool grants](#tool-permissions) as conversations.
 After changing the model or configuration, end the test and start a new
 one. Use a conversation to view [static image attachments](#static-images).
 While the test is available, you can open maps from compatible MCP tools.
@@ -1083,8 +1082,7 @@ for built-in hosting or `service_url` for external hosting. It includes
 `memory`, the [memory settings](#memory-settings-and-users),
 when they differ from the defaults. A channel's `max_open_chats` is written only
 when it differs from 100. An older file with a value of `0` loads with the
-default of 100. The **Chat** channel exports no channel
-settings. Omitted channel rendering defaults to `static`.
+default of 100. Omitted channel rendering defaults to `static`.
 
 Allowed senders, invites, system settings, model lists, MCP approvals,
 search indexes, conversation state, and every visitor's memory stay in the
@@ -1374,8 +1372,8 @@ the connection. Ollama loads the model on demand.
 
 Choose **Chat server** to give visitors a separate page for text, images
 and optional [interactive Mapbox maps](#interactive-maps-from-mcp-servers).
-They don't need access to the editor. [Voice calls](#voice-calls) use the
-editor's **Chat** channel. [Tool approvals](#tool-permissions) stay with the operator.
+They don't need access to the editor. Built-in hosting also supports
+[voice calls](#voice-calls). You choose [which tools the task can use](#tool-permissions) in the editor.
 
 - **[Built-in hosting](#built-in-hosting)** runs with Semagentic. Try the
   visitor page on your computer or share it temporarily with someone else.
@@ -1384,10 +1382,10 @@ editor's **Chat** channel. [Tool approvals](#tool-permissions) stay with the ope
 
 ### Built-in hosting
 
-1. With the server stopped, go to **Workflow > Settings**. Set **Channel**
+1. With the server stopped, go to [Workflow settings](#workflow-settings). Set **Channel**
    to **Chat server** and click **Configure**.
 
-   ![Workflow settings with Chat server selected in the Channel list and Configure beside it](images/chat_workflow.jpg)
+   ![Map navigator workflow settings with Chat server selected and Configure beside the channel selector](images/chat_workflow.jpg)
 
 2. In **Workflow > Channels > Chat server**, check that **Hosting** is
    **Built-in**. This is the default for new chat servers. Existing website
@@ -1400,12 +1398,14 @@ editor's **Chat** channel. [Tool approvals](#tool-permissions) stay with the ope
    **Yes — agent chats and remembers users** for
    [per-visitor memory](#turning-memory-on). You can change this setting
    while the server is stopped.
-5. Press **Start server**. Semagentic starts one
+5. To send visitors a link in advance, return to **Workflow > Channels >
+   Chat server** and [prepare a remote link](#local-and-remote-access).
+6. Press **Start server**. Semagentic starts one
    [chat server container](#docker-containers) for the project and keeps
    your current page open. You can test locally without a website,
    `CHAT_SERVER_TOKEN` or Cloudflare.
 
-![Running built-in chat server with hosting, status, admission and concurrency settings. The green Open chat button spans the sidebar above the blue Stop server button.](images/chat_server_builtin.jpg)
+![Running built-in Chat server with Start sharing under Remote access and Open chat above Stop server in the sidebar](images/chat_server_builtin.jpg)
 
 The green button above **Stop server** has two parts. **Open chat** is
 the shortcut. The **…** on its right opens the options from any page in
@@ -1418,11 +1418,23 @@ server** selected and **Built-in** hosting.
 same running workflow. [Memory](#memory) determines whether the visitor needs a
 personal sign-in link.
 
+You can prepare remote links in **Workflow > Channels > Chat server**
+before or after starting the server. Click **Start sharing** or, with
+memory on, **Create sign-in link**. Use **Copy link** to send the address
+to your visitor. Anyone who opens the link early sees an offline message.
+They can reload the same page once you press **Start server**.
+
+![Chat server before startup with a Cloudflare URL, Copy link and Stop sharing under Remote access](images/chat_server_shared.jpg)
+
+While the server runs, **…** beside **Open chat** offers the same remote
+controls. The channel page and dialog share the tunnel and the latest
+sign-in link in this editor tab. **Open chat** reuses the existing link.
+
 | What you want to do | Memory off | Memory on |
 | --- | --- | --- |
-| Try it on this computer | Click **Open chat** in the sidebar. | Choose **Local only** and create a [visitor sign-in link](#visitor-sign-in). |
-| Let someone try it on another device | Click **…** and then **Start sharing**. Send the [shared link](#sharing-a-visitor-page). | Choose **Remote access** and create a private sign-in link for that visitor. |
-| Open it again from the sidebar | **Open chat** always opens a local anonymous chat, even while sharing. | **Open chat** uses the last available link for the selected connection. If there isn't one, it opens the options. |
+| Try it on this computer | Click **…** and choose **Open chat** beside **Local only**. | Choose **Local only** and create a [visitor sign-in link](#visitor-sign-in). |
+| Let someone try it on another device | Under **Remote access**, click **Start sharing** and copy the [shared link](#sharing-a-visitor-page). | Under **Visitor sign-in** on the channel page, create a private link for that visitor. |
+| Open it again from the sidebar | **Open chat** uses the shared address while sharing is active and the local preview otherwise. | **Open chat** uses the latest valid link for the selected visitor and connection. If there isn't one, it opens the options. |
 
 **Local only** opens a project-specific `chat-….localhost` address on the
 editor port, including a port forwarded through SSH or VS Code Remote.
@@ -1437,23 +1449,24 @@ are shared. Keep the editor address and token private. Install
 [`cloudflared`](../../chat_serv/README.md#try-it-on-your-own-machine) on
 the machine running Semagentic, on its `PATH` or at `~/cloudflared`.
 
-Remote access is off every time the server starts. The tunnel opens when
-you click **Start sharing** or create a remote sign-in link. Semagentic
-reuses the tunnel across visitors. Closing the dialog or choosing **Local
-only** leaves it running. Click **Stop sharing** to close it for everyone
-and keep local chat running. If a URL fails, see [Troubleshooting visitor links](#troubleshooting-visitor-links).
+The tunnel opens only when you click **Start sharing** or create a remote
+sign-in link. Semagentic reuses it across visitors. Closing the dialog or
+choosing **Local only** leaves it running. Click **Stop sharing** to cancel
+a prepared link or end sharing for everyone while keeping local chat running.
+If a URL fails, see [Troubleshooting visitor links](#troubleshooting-visitor-links).
 
 ### Sharing a visitor page
 
-With **memory off**, click **…** in the sidebar. Click **Open chat** beside
-**Local only** to open the same anonymous page as the sidebar shortcut.
-For a remote test, click **Start sharing** under **Remote access**.
+With **memory off**, click **Start sharing** under **Remote access** on
+the Chat server page or in the sidebar's **…** dialog. In the dialog,
+**Open chat** beside **Local only** still opens a local preview during sharing.
 
 ![Open chat dialog over the dimmed Agent tab with Open chat beside Local only and Start sharing beside Remote access](images/chat_open.jpg)
 
-When the shared address appears, click **Open chat** beside it to test
-the remote page yourself. Click **Copy link** to send the full address
-to a visitor. The drawings shorten addresses and codes with `…`.
+When the shared address appears, click **Copy link** to send the full
+address to a visitor. Click **Open chat** in the sidebar or beside the
+address in the dialog to test it yourself. The drawings shorten addresses
+and codes with `…`.
 
 ![Open chat dialog with one Open chat button beside Local only and another beside the shared address, followed by Copy link and Stop sharing below](images/chat_shared.jpg)
 
@@ -1464,8 +1477,8 @@ per minute, and each address can open 30 chats per hour.
 
 ### Visitor sign-in
 
-With **memory on**, both local and remote chats require sign-in. The first
-click on **Open chat** opens the same dialog as **…**. You can create a
+With **memory on**, both local and remote chats require sign-in. Without a
+valid link, **Open chat** opens the same dialog as **…**. You can create a
 link before the visitor has any saved memory. If access is restricted,
 new visitors also need an [invite](#inviting-visitors).
 
@@ -1488,14 +1501,18 @@ shortcut goes straight to this visitor's chat.
 
 **Give the same visitor remote access**
 
-Click **…**, select **Remote access** and check the account ID. Selecting
-a different connection hides the previous link. You can switch back to
-see it again until you create a replacement.
-
-Click **Create sign-in link**. Semagentic starts a tunnel if needed and
+On **Workflow > Channels > Chat server**, enter or select the account ID
+under **Visitor sign-in**. If the visitor's link is already there, use
+**Copy link** to share it again. Otherwise, click **Create sign-in link**.
+Semagentic starts a tunnel if needed and
 shows one private link for this visitor. The same account ID accesses the
 same memory through either connection. **Creating a new link for `alex`
 replaces the previous link for `alex`, even a local one.**
+
+![Chat server before startup with the active Cloudflare tunnel and a private sign-in link for alex beside Copy link](images/chat_server_signin.jpg)
+
+Once the server is running, click **…** beside **Open chat** and select
+**Remote access** to open or copy the same link.
 
 ![Open chat dialog over the editor with Remote access selected, an active Cloudflare tunnel and Open chat and Copy link beside the private link for alex](images/chat_signin_remote.jpg)
 
@@ -1509,12 +1526,13 @@ that address later loses the code.
 
 | Action | Effect |
 | --- | --- |
-| Close and reopen **…** | The current editor tab remembers the connection, account and latest link for this server run. Reloading the editor or editing the account field clears its copy of the link. Copies you've already sent still work. |
+| Close and reopen **…** | The editor tab remembers the latest link for the matching account and connection, including a link created before startup. Reloading the editor clears its copy. Links you've already sent still work. |
 | Reuse a sign-in link | The link works for 24 hours from creation while its address is available, unless replaced or revoked. Each sign-in starts its own 24-hour session. |
 | Create another link for the same ID | The old link stops accepting sign-ins. Existing sessions continue. Other accounts keep their links. |
 | Click **Sign out** on the visitor page | Ends that browser's session. The visitor can use the original link again while it is valid. |
 | Click **Revoke sign-in** in the editor | Enter or select the account ID and confirm by typing `revoke`. This disables its link and signs it out on all devices. Saved memory remains. |
 | Click **Stop sharing** | Remote links through that tunnel stop working immediately, even within 24 hours. Starting sharing again gives you a new address. |
+| Switch to **External** hosting or turn off memory before startup | Semagentic closes the prepared tunnel. Turning off memory keeps a private link from becoming an anonymous chat address. |
 | Click **Stop server** | Local and remote access stop. Use fresh links after restarting. |
 
 ### Inviting visitors
@@ -1540,8 +1558,8 @@ chat. A different browser can need another invite for the same account.
 
 While sharing is active, the clipboard icon beside the invite copies a
 chat address with the invite attached. It carries no visitor sign-in
-code. With memory on, use **Copy link** in **Open chat …** for the
-personal link and send the invite command separately.
+code. With memory on, use **Copy link** under **Visitor sign-in** for
+the personal link and send the invite command separately.
 
 ### Using the visitor page
 
@@ -1552,6 +1570,11 @@ task's name, such as `navigator`. The clipboard icon in the upper right
 copies the conversation with those labels.
 Signed-in visitors can also click **Sign out** to end their session in
 this browser.
+
+For a [voice task](#voice-calls), press **Call** and allow microphone
+access. You can send an invitation code before calling. Other typed messages
+stay in the box until you send them during a call. **Hang up** stops the
+microphone and leaves the conversation open.
 
 ![Full visitor page with green circles around the account ID alex at the upper left, Sign out and the clipboard icon at the upper right, and End this chat below the message box.](images/chat_visitor.jpg)
 
@@ -1590,12 +1613,13 @@ memory leaves chat history intact.
 | What you see | What to check |
 | --- | --- |
 | **Open chat** is missing | Check that **Workflow > Settings > Channel** is **Chat server**, **Hosting** is **Built-in** and **Status** is **Running**. |
-| The sidebar opens a local chat while sharing | With memory off, this is the shortcut's usual behavior. Click **…** and use **Open chat** beside the shared address. |
-| The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **…** for the current address. If sharing stopped, create and send a fresh remote link. |
-| The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
+| I want a local preview while sharing | Click **…** and choose **Local only**. With memory off, use **Open chat** in that row. With memory on, use a local sign-in link. |
+| The visitor sees “Chat is offline” | Start the workflow with **Chat server** selected. The visitor can reload the same link. |
+| The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **Workflow > Channels > Chat server** for the current address. If sharing stopped, create and send a fresh remote link. |
+| The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** on the channel page or in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
 | The page says “sender is not allowed” or asks for an invitation | Have the host [create an invite](#inviting-visitors). Send `/invite CODE` with that code in the same visitor tab. After “You're connected,” resend the original message. The server can keep running. |
 | The sign-in link is invalid or expired | Check the account and connection. Create a new link for the same ID if the old one expired, was replaced or was revoked. |
-| The agent doesn't recall a detail | Check the account ID in the page header and look for a saved fact or profile under [System > Visitors](#managing-visitors). This row appears only after the project has stored visitor memory. |
+| The agent doesn't recall a detail | Check the account ID in the page header and ask the agent to remember the detail. [System > Visitors](#managing-visitors) appears after the first saved fact or profile. Check the entry there, then start a new call or chat with the same account. |
 
 ### External hosting
 
@@ -1912,25 +1936,26 @@ The tools are managed together and never saved in `allowed_tools`.
 | Forget from memory | `MemoryForget` | Deletes one fact and discards the visitor's search index. |
 | Update user profile | `MemoryUpdateProfile` | Replaces the visitor's whole profile. |
 
-The tools run in the gateway. They never ask for approval, whatever **Tool's
-permission** says, because they only reach the signed-in visitor's own
+The tools run in the gateway and can reach only the signed-in visitor’s own
 memory. When a visitor asks the assistant to forget something, the assistant
 is instructed to remove it from the profile and delete matching facts.
 Deleting saved memory cannot retract text already in an open chat, message
 history, an audit log or a request sent to a model.
 
-At the start of each signed-in chat, the task receives the memory instructions
-and the visitor's profile. If the profile is empty, the task also receives
+At the start of each signed-in chat or voice call, the task receives the memory
+instructions and the visitor's current profile. Redialing in the same chat
+also reloads the profile. If the profile is empty, the task also receives
 up to five recent facts that have no expiration date and fit within the
 profile size limit. This lets it use a saved preference, such as what to
 call the visitor, before the first profile update. It can search the other
 facts as needed.
 
-The agent is instructed to keep stable details such as a preferred name
-in the profile when your memory instructions permit it. You can check what
-the agent saved under **System > Visitors**. The task treats saved details as
-data from earlier conversations. The sign-in account ID and email stay
-outside the task.
+When your memory instructions permit it, the agent is asked to save stable
+details such as a preferred name as soon as the visitor introduces themselves.
+A new chat has access to saved memory. It doesn't receive the transcript of
+an ended chat. You can check what the agent saved under **System > Visitors**.
+The task treats saved details as data from earlier conversations.
+The sign-in account ID and email stay outside the task.
 
 ### Telling the chat who is signed in
 
@@ -2017,7 +2042,8 @@ passes in a row, compaction pauses until you press **Resume**.
 ### Managing visitors
 
 **System > Visitors** appears when the project has at least one saved fact
-or a nonempty visitor profile. You can review memory even with the server
+or a nonempty visitor profile. The row can appear during a call as soon as
+the agent saves something. You can review memory even with the server
 stopped. To create or revoke a link, use [Visitor sign-in](#visitor-sign-in)
 in the sidebar's **Open chat …** dialog.
 
@@ -2125,29 +2151,34 @@ Weekly sync with Dana, every Monday at 09:00.
 
 ## Voice calls
 
-A task on a [voice model](#voice-models) is a voice task: a person talks to it out
-loud through the editor's **Chat** channel. It keeps its prompt, conversation
-history and connections to other tasks. The other tasks in the workflow work as they always do and do not know
-a call is happening.
+A task on a [voice model](#voice-models) takes calls on the built-in
+visitor page. It keeps its prompt, conversation history and connections to
+other tasks. You can also [test a voice task](#testing-a-voice-task) in the editor.
 
 ![Agent tab with a microphone beside gpt-live-1 and Interaction set to Yes](images/voice_models.jpg)
 
 To set one up:
 
-1. Select **Chat** under **Workflow > Settings > Channel** and add the voice
-   model's key under **Manage secrets**.
+1. Under **Workflow > Settings > Channel**, select **Chat server** with
+   [Built-in hosting](#built-in-hosting).
+   Add the voice model's key under **Manage secrets**.
 2. On the task's **Agent** tab, choose a voice model under **Model** and write
    a **System prompt**. Voice models have a microphone beside their name.
-   **Interaction** changes to **Yes** and stays grayed out until you choose
-   another model.
-3. Press **Start server**, open **System > History**, then press **Call**.
-   For voice workflows, **Call** takes the place of **Begin chat**.
-   Allow the browser to use your microphone. The chat page opens and shows what
-   each of you says.
+   **Interaction** changes to **Yes**. For visitors, make this the only
+   interactive task and choose whether it [remembers users](#turning-memory-on).
+3. Press **Start server**, choose **Open chat** and press **Call** on the
+   visitor page. Allow microphone access when the browser asks.
 
-Press **Hang up** to end the call and the conversation. The page goes back to
-**History**, where the ended chat keeps its transcript. Press **Call** there to start a
-new one. In `workflow.yaml`, choose a voice model in the task's `config.model`.
+Both local and shared links support calls. Use the
+visitor sign-in link when memory is on. If the chat requires an invitation,
+send `/invite CODE` in the message box first. The page shows both sides of
+the conversation. **Hang up** releases the microphone and leaves the transcript
+open. Press **Call** to continue or **End this chat** to clear the page and
+finish the conversation. Reloading the page stops the call.
+
+Open **System > History** in the editor to read the transcript.
+
+In `workflow.yaml`, choose a voice model in the task's `config.model`.
 Use the optional `voice` block to choose its voice and add speaking instructions.
 
 ```yaml
@@ -2204,12 +2235,9 @@ the entry to that file, or type the name under **Local model…**.
   exchange ends. On Gemini, speaking over the model interrupts its reply.
 - **The task can use its tools on a call.** The task carries on talking while a tool runs, and
   tells you what it found once it has finished what it was saying. Tools run one at a time, and
-  each appears in the chat.
-- **A tool that needs approval is not available on a call**, because nothing can ask you for it
-  during one. Under `permissions: ask`, that rules out `Bash`, `WriteFiles`, `Edit`, and registered task code
-  tools. Under `auto` the task has all its granted tools. If you turn one of these on
-  under **Actions allowed**, it is listed under **Errors**, and the server cannot start until you fix
-  it. A task with no `allowed_tools` is not checked: it has every tool that can run.
+  each appears in the editor. Visitors see the conversation and the task's replies.
+- **Calls use the same tool grants as typed chats.** Choose the actions a task
+  can take before starting the server.
 - **Anything else goes to a connected task**, which does it with its own tools. The voice
   task carries on talking meanwhile.
 - **With no tools and no connection, the task cannot look anything up.** It is told to say so.
@@ -2222,14 +2250,14 @@ the entry to that file, or type the name under **Local model…**.
   task. The task then tells you what it says. With no edge back, nothing comes back.
   Images in a message are not passed on to the call.
 - **Typing works during a call.** A message you type goes into the call. It does not queue.
-- **A call is one pass.** Work handed to connected tasks finishes after you hang up, and the
-  conversation ends once it has. What those tasks publish is published then. A reply that
+- **A call is one pass.** Work handed to connected tasks finishes after you hang up.
+  What those tasks publish is published then. A reply that
   arrives after you hang up has nobody to go to.
   If any task fails during the call, nothing is published, as with any pass.
 - **A call started while the chat is working waits** for that work to finish.
 
-Only one call can be open per chat, and one per browser page. If a workflow has
-several voice tasks, the call goes to the first by name.
+Only one call can be open per chat and per browser page. Calls go to
+the workflow's single interactive task.
 
 Closing the page is the same as hanging up. A call can also end without you hanging up: a
 call that gets no audio for 30 seconds ends itself, and so does one the model's provider
@@ -2247,23 +2275,30 @@ message it intended to send. No other task runs, so nothing replies to that mess
 A voice task works only during a call, because a voice model cannot take a typed
 turn. So:
 
-- The chat's message box is disabled until you press **Call**.
+- Visitors can enter invitation codes before a call and type messages during it.
 - If a call ended without you hanging up, a message that reaches the task before you call
   again waits and goes into that call. Calls in one chat share one conversation history.
   What the model keeps of a call is the transcript, not the audio.
-- The workflow's channel has to be **Chat**, and the task cannot have a schedule.
+- Workflow calls require **Chat server** with **Built-in** hosting.
+  A voice task cannot have a schedule.
 
 ### What is sent to the voice model's provider
 
 During a call, your audio, the task's prompt, its conversation history and the
-results of its tools go to the provider of its voice model. On GPT-Live, the task's prompt, its
+results of its tools go to the provider of its voice model. When visitor memory
+is enabled, the prompt includes the visitor's profile and the task's memory
+instructions. On GPT-Live, the task's prompt, its
 tools' descriptions and their results also go to the `gpt-6-luna` model at OpenAI.
 
 Check your provider's data-use terms before putting private information in
 a call. Google's Gemini API terms describe how billing and region affect
 its use of content. See [Google's Gemini API terms](https://ai.google.dev/gemini-api/terms).
 
-Audio is not written to the logs or to the conversation's record.
+Audio is not written to the logs or to the conversation's record. The built-in
+server saves transcripts alongside typed messages in the chat database.
+The host can read transcripts in **History**. Before sharing a visitor link,
+review [who can call](#inviting-visitors), the task's tools and the concurrent
+chat limit. Each call uses the host's model credit.
 
 ## Searching documents
 
@@ -2459,8 +2494,7 @@ def add_numbers(a: int, b: int) -> dict[str, int]:
 3. Leave **Call style** on **Named arguments**. Use **Add input** to add
    `a` and `b`, both with **Type** set to **Integer** and **Required** checked.
 4. On an interactive task with a system prompt, open **Test → Chat** and
-   ask it to add 2 and 3 using the registered tool. If **Tool's permission**
-   is set to **Ask**, approve the call. The trace shows `CodeTool__add_numbers`
+   ask it to add 2 and 3 using the registered tool. The trace shows `CodeTool__add_numbers`
    returning `{"sum": 5}`.
 
 Use the Python parameter names for **Named arguments**. Leave **Required**
@@ -2500,8 +2534,7 @@ with **Manage secrets**. Select the service under **Workflow > Settings > Channe
 then press **Start server**. The built-in [chat server](#chat-server) needs no credentials.
 Other channels are unavailable until their required
 tokens are stored. **Configure** next to the channel selector opens the selected
-service's settings. When **Chat** is selected, it opens the Channels list.
-**Chat** works through the editor.
+service's settings.
 
 See [Workflow settings](#workflow-settings) for the channel selector and **Configure** button.
 
@@ -2638,8 +2671,7 @@ the two parts with an edge.
 
 1. Add a non-interactive task with a prompt describing the whole job and no
    incoming connections. Connect any other tasks belonging to that job.
-2. Grant its tools. All tasks in the background run use `auto`, regardless
-   of conversation permissions; nobody is there to approve calls.
+2. Grant each task only the tools it needs to run unattended.
 3. Open its **Schedule** tab and press **Add schedule**. Choose the repeat,
    time, and time zone; optionally expand **Message** for run instructions.
    Adding a schedule locks **Interaction** at **No**. A task on
@@ -2773,15 +2805,20 @@ report in `/published/gatherer/current/` and use `Emit` to send a summary.
 The summary appears as a regular message in the chat, where people can
 reply to it.
 
-While the server is running, the channel selected under
-**Workflow > Settings > Channel** determines where Announcer takes a turn.
+Announcer takes a separate turn in each chat that the selected channel
+has admitted. The scheduled task runs once, even if there are many chats.
 
-- **Chat** uses the most recently active running or suspended browser
-  conversation. If there is none, Semagentic starts a new one.
-- **Telegram, Discord, or Slack** uses every chat where the connected bot or
-  app has already accepted a message for this workflow. If a conversation
-  ended or was deleted, Semagentic starts a fresh conversation in the same
-  chat.
+- On **Chat server**, each visitor who has started a chat can see the
+  announcement on their page without sending another message. Opening
+  the page alone does not start a chat. If a visitor clicks **End this chat**,
+  delivery stops for that chat until they start another one.
+- On **Telegram**, **Discord** and **Slack**, the bot or app must have
+  accepted a message in the chat first. If the conversation ended or was
+  deleted, the announcement starts a fresh conversation in the same chat.
+
+With no admitted chats, the scheduled task can still publish files.
+There is no announcement to deliver. Use a text task for Announcer.
+A voice task needs a call and cannot take an event-triggered turn.
 
 A task that serves conversations raises `finish_turn` after each pass of
 every conversation it takes part in. Its listeners then take a turn in every
@@ -2854,11 +2891,9 @@ and approved tool definitions, including supported UI metadata.
 ![Approved tools on the hangingcontext MCP server, with the approved count and descriptions of the tools available to tasks](images/mcpservers.jpg)
 
 Tasks are offered only their granted MCP tools, named
-`mcp__<server>__<tool>`. In hand-authored YAML, a task with `allowed_tools`
-unset gets all approved tools. An explicit list keeps only its named tools
-when a server is re-approved with more. Select new tools individually.
-
-Approval on the server's page covers that tool's calls in both `ask` and `auto`.
+`mcp__<server>__<tool>`. In hand-authored YAML, list each one in
+`allowed_tools`. Approving more tools on the server never adds them to a
+task automatically.
 Untick tools that book, pay, or delete from tasks that should not do that.
 
 Results retain text (up to 100 KiB per text block) and supported images.
@@ -2886,10 +2921,11 @@ opens in the conversation.
    grants the task its tools and allows `mcp.mapbox.com`.
 3. Under **Workflow > Channels > Chat server**, check that **Hosting** is
    **Built-in**, **Rendering mode** is **Interactive** and **Who can use
-   this bot** is **Invited users only**.
-4. Click **Create invite** and copy the [invite command](#inviting-visitors).
-   Click **Start server**, then **Open chat**. On the visitor page, send
-   the `/invite CODE` command once, even when testing on your own computer.
+   this bot** is **Anyone who can message it**.
+4. Click **Start server**, then **Open chat**. You can ask for directions
+   immediately. Access starts as **Local only**. Before sharing the page,
+   you can [require invitations](#inviting-visitors) to limit who can use
+   your model and Mapbox account.
 
 **Try a route on the visitor page**
 
@@ -3016,18 +3052,22 @@ Store API keys and channel tokens through **Manage secrets**. Limit the
 permissions of the accounts or tokens behind external tools to what the
 workflow needs. See [Secrets](#secrets).
 
-Under **Workflow > Settings > Tool's permission**, choose **Ask** or **Auto**
-for conversations and task tests.
+Granting a tool authorizes the task to use it in tests, typed chats, voice
+calls and scheduled runs. The editor doesn't need to stay open. A visitor can
+influence what the agent does with any tool you select.
 
-| Mode | What happens when a task calls a granted tool |
-| --- | --- |
-| **Ask** (`ask`) | File writes and edits, shell commands, and registered code tools request approval. The approval card flags suspicious shell commands. Approved MCP tools run under their existing approval. |
-| **Auto** (`auto`, workflow default) | Granted tools run without a per-call approval prompt. |
+The workflow author completes tool reviews in the editor before starting
+the server. Visitors never approve tools. Stop the server to grant Bash or
+MCP tools or to review an MCP server. Startup lists any task that still needs
+an MCP tool approved. Unused MCP servers can stay unapproved.
 
-In the browser, check the task, tool, and arguments on the approval card
-before choosing **Approve** or **Deny**. Disconnecting the browser denies
-pending approvals. External channels deny calls that require approval.
-Scheduled tasks use **Auto**, so grant them only tools that can run unattended.
+**Run shell commands** lets the task run arbitrary commands inside its
+container. Read the warning and type `Bash` to confirm. Cancel leaves the
+task's actions unchanged. When you open a workflow that already grants Bash,
+**Start server** asks you to confirm the listed tasks. An unattended restart
+with `--start` can reuse the previous start's confirmation for those tasks.
+Leave Bash off when a narrower action such as **Read files** meets the
+task's needs.
 
 ### Files each task can access
 
@@ -3114,15 +3154,14 @@ See [Testing a task](#testing-a-task) and [Audit mode and logs](#audit-mode-and-
 Open **Workflow > Settings** in the sidebar to configure the whole workflow.
 The editor saves these choices in `workflow.yaml`. See [workflow.yaml](#workflowyaml).
 
-![Workflow settings panel with Discord selected, a conversation limit of 64, conversation timeouts, and Auto tool approval](images/workflow_settings.jpg)
+![Workflow settings for Morning report with Discord selected, a limit of 64 conversations, suspension after 5 minutes and ending after 90 minutes](images/workflow_settings.jpg)
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
 | **Name** | **Untitled workflow** | Name shown for the workflow. |
-| **Channel** | **Chat** | Where people send messages and receive replies. Use **Configure** beside the channel to open its options. See [Channels](#channels). |
+| **Channel** | **Chat server** | Where people send messages and receive replies. Use **Configure** beside the channel to open its options. See [Channels](#channels). |
 | **Max conversations** | 64 | Keep 1–256 suspended and ended conversations. Above the limit, the least recently active conversation drops off the list first. |
 | **Timeouts** | Suspend after 5 minutes, end after 90 minutes | Set how long a quiet chat can sit before suspension (1–60 minutes), and how long it can stay suspended before ending (60–300 minutes). See [History](#history). |
-| **Tool's permission** | **Auto** | Choose **Ask** or **Auto** for conversations and task tests. See [Tool permissions](#tool-permissions). |
 
 To control which hosts the workflow can reach, use **Workflow > Allowed
 hosts**. See [Gateway and egress](#gateway-and-egress).
@@ -3222,8 +3261,7 @@ defaults:
   max_tokens: 32768
 settings:
   name: Research desk
-  input: local
-  permissions: auto
+  input: chat_server
 nodes:
   - name: operator
     kind: agent
@@ -3257,8 +3295,7 @@ apply across the execution.
 | --- | --- | --- |
 | `name` | blank | Display name; blank appears as **Untitled workflow**. |
 | `max_parallel` | `4` | Tasks running concurrently within one execution, not a project-wide conversation limit. |
-| `input` | `local` | Browser chat, or `telegram`, `discord`, `slack`. |
-| `permissions` | `auto` | Conversation tool permissions are `ask` or `auto`. Scheduled tasks use `auto`. |
+| `input` | `chat_server` | Choose `chat_server`, `telegram`, `discord` or `slack`. |
 | `idle_timeout_minutes` | `5` | Whole minutes before a quiet chat is suspended; 1-60. |
 | `suspended_timeout_minutes` | `90` | Whole minutes from suspension before a chat ends; 60-300. |
 | `max_saved_conversations` | `64` | Suspended and ended conversations retained together; whole number, 1-256. The least recently active is removed first. |
@@ -3273,7 +3310,7 @@ apply across the execution.
 | `prompt` | Required, non-blank system objective for an agent. |
 | `can_interact` | `false` by default; `true` opens `input` and `output` to the outside. |
 | `schedules` | At most one [schedule](#running-on-a-schedule), written under the task it starts. |
-| `voice` | Lets people [call this task](#voice-calls), on the voice model it names. Needs `can_interact: true`. Unset by default. |
+| `voice` | Optional voice name and speaking instructions for [calls](#voice-calls). Choose the voice model in `config.model` and set `can_interact: true`. |
 | `uses_files_from` | Publishing tasks, those granted `PublishFiles`, whose files this task may read; defaults to none. |
 | `sources` | The [document folders](#searching-documents) this task needs, each listed by `name`. Add `index` to make the folder searchable. Defaults to none. |
 | `code` | Optional [Python bundle and tool registrations](#tasks-with-functional-code) for an agent task. |
@@ -3363,11 +3400,11 @@ See [Gateway and egress](#gateway-and-egress).
 | `... closed the connection: ...` | The rest of the message is the provider's reason, such as a key it refuses or a model it does not offer. |
 | `no task in this workflow takes voice calls` | Choose a voice model under **Model** on a task, save, and restart the server. |
 | `this task works only on a call` | The task is on a voice model. Press **Call** to talk to it. |
-| `cannot run shell commands on a voice call`, or another action | Nobody can approve a tool during a call. Change **Tool's permission** to **Auto** under **Workflow > Settings**, or turn the action off under **Actions allowed**. |
 | `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
-| Call button does not appear | Calls require the **Chat** channel and a voice task in the workflow. |
-| `the microphone was not allowed` | The call did not start, and you are back in **History**. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
-| A call ends by itself | The page stopped sending audio for 30 seconds, or the connection to the voice model ended and could not be resumed. The chat says which. |
+| Call button does not appear | Choose a voice model on the interactive task, save and restart the server. Use **Chat server** with **Built-in** hosting. Reopen the visitor page after changing models. |
+| The visitor call disconnected or failed | Check microphone access and the connection to the visitor page. The host can check **History** for provider errors. Only one tab can call from the same chat at a time. |
+| `the microphone was not allowed` | The call did not start. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
+| A call ends by itself | The page stopped sending audio for 30 seconds, the connection ended, or the visitor's sign-in expired or was revoked. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |
 | `--passphrase-file ...: other users may read or change this file` (also `--token-file`) | Run `chmod 600` on the file. |
 | `--passphrase-file ...: the keychain did not open with that passphrase` | The file does not hold the passphrase for the shared store. The server did not start. |

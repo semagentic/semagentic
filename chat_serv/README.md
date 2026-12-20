@@ -1,307 +1,357 @@
-# Chat server
+# Add a Semagentic chat bubble to your website
 
-A ready-made chat server for Semagentic's chat server channel. It puts a chat
-bubble on your website that your visitors can type into. A Semagentic
-workflow answers them.
+With **External** hosting, you run `chat_serv` behind your website's HTTPS
+server. Visitors chat on your site. Semagentic connects to your site to
+collect messages and post replies. You don't need to expose the editor or
+open an inbound port on the machine running the workflow.
 
-Semagentic includes this package. Choose **Built-in** under **Channels >
-Chat server > Hosting** to let Semagentic run it. Select **Chat server** as
-the workflow channel and press **Start server**. Use **Open chat** in the
-sidebar to open the visitor page or **…** to choose
-[local or remote access](../docs/user/users.md#local-and-remote-access).
-All visitors to that project share one
-[chat server container](../docs/user/users.md#docker-containers). It uses
-the agent runtime image and runs separately from the agents. The [user guide](../docs/user/users.md#chat-server)
-covers sharing that page and signing in to use memory.
-
-This guide covers **External** hosting. Choose it to run the server on
-your website and use your site's login. The folder also runs independently
-with just Python's standard library.
-
-- [How it fits together](#how-it-fits-together)
-- [What you need](#what-you-need)
-- [Set it up](#set-it-up)
-- [Try it on your own machine](#try-it-on-your-own-machine)
-- [Put the bubble on your pages](#put-the-bubble-on-your-pages)
-- [Settings](#settings)
-- [What you are responsible for](#what-you-are-responsible-for)
-- [Signed-in shoppers](#signed-in-shoppers)
-
-## How it fits together
-
-```
-visitor's browser            your website                       Semagentic install
-┌──────────────┐  sends ──► ┌──────────────────┐ ◄── asks ──  ┌───────┐
-│ chat bubble  │ ◄── asks   │  chat server     │  replies ──► │ relay │ ──► workflow
-└──────────────┘            │  chats.sqlite3   │              └───────┘
-                            └──────────────────┘
-```
-
-- A visitor types into the bubble. The bubble sends the message to the chat
-  server, which saves it.
-- The Semagentic relay asks the chat server for new messages every few
-  seconds, and sends the workflow's replies back to it.
-- The bubble asks the chat server for replies, and shows them.
-
-Nothing connects to the Semagentic install. It asks the chat server, so it
-can run anywhere, even on a laptop behind a home router.
-
-Everything is kept in one SQLite file. Each visitor gets a chat of their own,
-told apart by a random chat id. The design, and the protocol for anyone who
-wants to write their own chat server, is in Semagentic's
-[docs/design/chat-server.md](../docs/design/chat-server.md).
-
-## What you need
-
-- Python 3.10 or later on your website's server. The chat server uses only
-  Python's standard library.
-- A web server in front of it that answers on HTTPS, on port 443, such as
-  nginx, Apache or Caddy. The Semagentic install connects only to HTTPS on
-  port 443, through its egress proxy, as it connects to Discord or Slack.
-- Your website and the chat server on the same site, such as
-  `https://shop.example/` and `https://shop.example/chat/`. The bubble
-  talks only to its own site.
-
-## Set it up
-
-1. **Copy this folder** to your server, for example to `/srv/chat_serv`. Keep
-   its name, `chat_serv`: `python3 -m chat_serv` finds it by that name.
-
-2. **Start the chat server.**
-
-   ```
-   cd /srv
-   python3 -m chat_serv serve --database /srv/chats.sqlite3 --port 8080 \
-       --public-url https://shop.example
-   ```
-
-   The first time, it makes the **chat server token** and prints it. The relay
-   shows the token to prove it is your install. It is printed only that once,
-   because the chat server keeps only a hash of it. `python3 -m chat_serv make-token
-   --database /srv/chats.sqlite3` makes a new one, and the old one stops
-   working.
-
-   It listens on `127.0.0.1:8080`, on plain HTTP. `--public-url` is your
-   site's HTTPS address, the one the install reaches the chat server at. The
-   chat server cannot find it out, because it listens behind the web server, so
-   it is told. It prints the chat server address made from it:
-   `https://shop.example/chat/api`. Keep the chat server running with your
-   server's usual tool, such as a systemd service.
-
-3. **Pass `/chat/` on to it** from your web server. With nginx:
-
-   ```
-   location /chat/ {
-       proxy_pass http://127.0.0.1:8080;
-       proxy_set_header X-Forwarded-For $remote_addr;
-       proxy_read_timeout 40s;
-       proxy_buffering off;
-       client_max_body_size 16m;
-   }
-   ```
-
-   Then start the chat server with `--trust-forwarded-for`, so it sees each
-   visitor's own address rather than the web server's.
-
-   `client_max_body_size 16m` lets an image reply through: an image of up to
-   10 MiB arrives as about 14 MiB of text. Without it, nginx refuses anything
-   over 1 MiB, and the workflow's images never reach the chat.
-
-4. **Tell the Semagentic install** where the chat server is. In the editor, open
-   **Workflow > Channels > Chat server**:
-   - select **External** under **Hosting** while the server is stopped, then
-     store the token from step 2 as `CHAT_SERVER_TOKEN` with **Manage secrets**;
-   - enter the chat server address, such as `https://shop.example/chat/api`;
-   - choose **Chat server** as the workflow's channel, and start the server.
-
-   The channel's status says **Running** once the relay has reached the
-   chat server.
-
-## Try it on your own machine
-
-To test the external setup, choose **External** under **Hosting**.
-The install reaches the chat server only at a public HTTPS address, as it reaches
-Discord or Slack, never at `localhost`. `--demo` gives a chat server on your
-machine one: it starts a Cloudflare quick tunnel, which needs no account, and
-uses the tunnel's `https://….trycloudflare.com` address.
-
-1. **Get `cloudflared`, once.** On Linux, run `uname -m` and download the
-   matching binary as `~/cloudflared`:
-
-   | `uname -m` | Download |
-   | --- | --- |
-   | `x86_64` | [Linux AMD64](https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64) |
-   | `aarch64` | [Linux ARM64](https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64) |
-
-   Make it executable and verify it runs:
-
-   ```
-   chmod +x ~/cloudflared
-   ~/cloudflared --version
-   ```
-
-   For other systems, choose a build for your operating system and CPU from
-   the [releases page](https://github.com/cloudflare/cloudflared/releases).
-
-2. **Start the chat server with the demo.**
-
-   ```
-   python3 -m chat_serv serve --database ~/.semagentic-chat/chats.sqlite3 --port 8090 \
-       --demo --cloudflared ~/cloudflared
-   ```
-
-   It prints the chat server token, the first time, and the chat server address, such
-   as `https://random-words.trycloudflare.com/chat/api`. It also prints the
-   demo page URL, such as `https://random-words.trycloudflare.com/chat/demo`.
-   Open that URL in your browser to see the chat server address and the chat bubble.
-
-3. **Copy both into the install:** the token as `CHAT_SERVER_TOKEN` with
-   **Manage secrets**, and the address under **Workflow > Channels > Chat
-   server > Chat server address**.
-
-4. **Start the install's server**, and chat in the demo page's bubble.
-
-The tunnel's address changes each time the chat server starts, so enter the new
-one in the install after a restart; the token stays. While the tunnel runs,
-anyone with its address can reach the demo page and chat with the workflow.
-
-## Put the bubble on your pages
-
-Add one line to each page, or to your site's page template:
+Once the server is connected, add this to your page template before `</body>`.
 
 ```html
 <script src="/chat/semagentic-chat.js" data-api="/chat/api" defer></script>
 ```
 
-| Attribute | Meaning | Default |
+- **Setting up a site?** [Deploy the server](#set-it-up), then [customise the bubble](#put-the-bubble-on-your-pages).
+- **Trying it first?** [Run a demo](#try-it-on-your-own-machine) with a temporary HTTPS address.
+- **Designing your own interface?** Start with the [standalone HTML example](examples/custom-bubble.html) and the [visitor API](#build-your-own-bubble).
+- **Using your site's login?** [Identify signed-in visitors](#signed-in-shoppers). Guests can chat without a login.
+- **Already running the service?** See [settings](#settings), [token rotation](#what-you-are-responsible-for) and [troubleshooting](#troubleshooting).
+
+For a standalone visitor page hosted by Semagentic, see
+[Built-in hosting](../docs/user/users.md#built-in-hosting). The external bubble
+supports formatted text and static images. Interactive maps and visitor page
+settings are available with built-in hosting.
+
+## How it fits together
+
+```text
+Visitor's browser  ── sends messages, reads replies ──►  Your website
+                                                       /chat/api
+Semagentic relay   ── reads messages, sends replies ──►  chat_serv + SQLite
+```
+
+The website owner runs the chat service and embeds the bubble. The workflow
+operator connects Semagentic to that service. If these are different people,
+share the **API address** and **chat server token** privately with the operator.
+
+| Value | Example | Where it goes |
 |---|---|---|
-| `data-api` | the chat server's address on your site | required |
-| `data-title` | the panel's title | `Chat with us` |
-| `data-greeting` | a line shown at the top of the panel | none |
-| `data-color` | the bubble's colour | System theme (`#2573c7` light, `#378add` dark) |
-| `data-side` | `right` or `left` | `right` |
-| `data-identity` | a signed note naming the signed-in shopper; see [Signed-in shoppers](#signed-in-shoppers) | none |
+| Website origin | `https://shop.example` | Server option `--public-url` |
+| Browser API path | `/chat/api` | Bubble's `data-api` |
+| Full API address | `https://shop.example/chat/api` | Editor's **Chat server address** |
+| Chat server token | Generated once per database | **Manage secrets** under the name `CHAT_SERVER_TOKEN` |
 
-The bubble draws itself apart from your page, so your styles do not change
-it and its styles do not change your page. It shows the workflow's replies
-as text, with simple formatting, and their images: PNG, JPEG, WebP or GIF, up
-to 10 MiB each. It never runs anything the workflow writes.
+**Keep the token out of the website's HTML and JavaScript.** The browser uses
+a chat cookie. Only the relay needs the token.
 
-On larger screens, drag the grip in the panel's top corner to resize it,
-or focus the grip and use the arrow keys. The **×** hides the panel without
-ending the chat. **End chat** clears the panel and tells Semagentic to end the
-conversation. The next message starts a fresh conversation without needing a
-new invite. Update both the chat server and the Semagentic install to use
-this feature.
+## What you need
 
-**Invites.** When the install admits invited visitors only, give a visitor
-an invite code from the editor. They type `/invite CODE` into the bubble. Or
-send them a link to any page of your site with `?chat_invite=CODE` added, such
-as `https://shop.example/?chat_invite=K7P2QX9M`. The bubble opens and sends
-the code for them.
+- A site served over HTTPS on port 443. Replace `shop.example` with your
+  actual website hostname, including `www` if your pages use it.
+- Python 3.10 or later, a persistent writable directory for SQLite, and
+  permission to run a service and forward `/chat/` to it. The standalone
+  server uses only the Python standard library.
+- A Semagentic workflow with an interactive task and a configured model.
 
-## Settings
+The page and API must have the [same origin](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Same-origin_policy)
+(scheme, hostname and port). A separate chat subdomain won't work with the
+supplied bubble. Forward the path through the website's server. Keep CORS
+disabled on the chat routes.
 
-`python3 -m chat_serv serve` takes:
+## Set it up
 
-| Option | Meaning | Default |
+### 1. Start the website's chat service
+
+Copy the whole `chat_serv` directory, including `static/`, to `/srv/chat_serv`.
+Run the command from its **parent** directory as an unprivileged service
+account. Give that account write access to `/srv/chat-data/` and keep that
+directory outside the public web root.
+
+```bash
+cd /srv
+python3 -m chat_serv serve --database /srv/chat-data/chats.sqlite3 \
+    --public-url https://shop.example --trust-forwarded-for
+```
+
+The first start prints a **chat server token** and the **API address**.
+Save the token privately. The server stores only its hash and won't show
+it again. Keep the process running, then use your service manager to run
+the same command on startup with the same working directory and database.
+
+The service listens on `127.0.0.1:8080` over HTTP. The example assumes a
+reverse proxy on the same machine that overwrites `X-Forwarded-For` as
+shown below. Omit `--trust-forwarded-for` unless you control that header.
+
+### 2. Forward the chat routes over HTTPS
+
+For nginx, add this inside the existing HTTPS `server` block for your site.
+
+```nginx
+location ^~ /chat/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_read_timeout 40s;
+    proxy_buffering off;
+    client_max_body_size 16m;
+}
+```
+
+Keep [`proxy_pass`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_pass)
+as shown, without a trailing slash, to preserve `/chat/`. The timeout allows
+for 25-second polls. The [body limit](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size)
+accommodates a 10 MiB image after base64 encoding. If you use another proxy,
+preserve the same path, cookies, request headers and limits. Exclude the API
+from shared caching and login-page redirects.
+
+Check the configuration and reload nginx.
+
+```bash
+sudo nginx -t && sudo nginx -s reload
+```
+
+Open `https://shop.example/chat/semagentic-chat.js`. You should see
+JavaScript. Then check that the visitor API returns JSON.
+
+```bash
+curl -fsS -H 'Semagentic-Chat-Server: 0.1.0' https://shop.example/chat/api/visitor/chat
+```
+
+A request without a chat cookie returns an empty `items` list and the
+protocol version. This checks the website even before Semagentic connects.
+
+### 3. Connect the workflow
+
+1. In the Semagentic editor, stop the workflow server if it's running.
+   Leave the website's Python service running.
+2. In **Workflow > Settings**, set **Channel** to **Chat server** and click
+   **Configure**. Under **Workflow > Channels > Chat server**, choose
+   **External** for **Hosting**.
+3. In **Manage secrets**, save the generated token as `CHAT_SERVER_TOKEN`.
+   Put the name `CHAT_SERVER_TOKEN` in **Token name** and the full address
+   `https://shop.example/chat/api` in **Chat server address**.
+4. Review **Who can use this bot** and **Max concurrent chats**. New chat
+   servers accept anyone by default. Choose **Invited users only** for a
+   private test.
+5. On the task that answers visitors, set **Agent > Interaction** to
+   **Yes — agent chats with users** or [enable memory](../docs/user/users.md#turning-memory-on).
+   Press **Start server** and wait for **Status** to show **Running**.
+
+**Send your first test message after the channel is running.** On its first
+connection the relay starts at the latest message ID and skips older messages.
+On later restarts it resumes from the saved ID. Changing the API address or
+token **name** resets that position.
+
+## Put the bubble on your pages
+
+Use the one-line embed above or this customised version. Include the script
+once per page. It creates the button and panel inside a shadow root.
+
+```html
+<script src="/chat/semagentic-chat.js"
+        data-api="/chat/api"
+        data-title="Shop support"
+        data-greeting="I'm an automated assistant. How can I help?"
+        data-color="#17634f"
+        data-side="right"
+        defer></script>
+```
+
+| Attribute | What it controls | Default |
 |---|---|---|
-| `--database` | the SQLite file that holds the chats | required |
-| `--host`, `--port` | where it listens | `127.0.0.1`, `8080` |
-| `--prefix` | where it is on your site | `/chat` |
-| `--max-wait` | longest a request for new messages is held open, 0 to 25 seconds | `25` |
-| `--retention-days` | how many days chats are kept | `30` |
-| `--messages-per-minute` | how many messages one visitor may send in a minute | `10` |
-| `--trust-forwarded-for` | take each visitor's address from `X-Forwarded-For` | off |
-| `--demo` | serve a page with the bubble at `PREFIX/demo`; without `--public-url`, also start a quick tunnel and use its address | off |
-| `--public-url` | the site's HTTPS address, which the chat server address is made from | none |
-| `--cloudflared` | the `cloudflared` program `--demo` runs | the one on `PATH` |
+| `data-api` | Same-origin API path | Required |
+| `data-title` | Panel heading | `Chat with us` |
+| `data-greeting` | Opening text inside the panel | None |
+| `data-color` | Accent colour, any valid CSS colour | System light or dark theme |
+| `data-side` | Button position, `left` or `right` | `right` |
+| `data-identity` | [Signed account information](#signed-in-shoppers) supplied by your backend | Anonymous |
 
-One address may open at most 30 new chats an hour.
+Open a page, click the button and ask a question. With **Invited users only**,
+click **Create invite** in the editor and send the displayed `/invite CODE`
+command in the bubble first. The supplied bubble also accepts a private link
+to the page with `?chat_invite=CODE`. It removes the parameter from the
+address bar and submits the command. Give each visitor their own invite.
 
-**Holding requests open** makes replies appear sooner, and means fewer
-requests. Each held request keeps a thread busy for up to 25 seconds. If your
-server can't spare that, use `--max-wait 0`: everything still works, a second
-or two slower.
+Check that the workflow answers. **×** hides the chat. **End chat** clears
+the panel and ends the conversation. The next message in that browser starts
+a fresh conversation with the same admission. On larger screens, resize the
+panel by dragging its corner or focusing the grip and using the arrow keys.
 
-## What you are responsible for
+## Build your own bubble
 
-- **Keeping the chat server running**, and applying updates to this folder when
-  Semagentic publishes them.
-- **The chats.** They are your customers' messages, in your database. Decide
-  who may read the file, and how long chats are kept.
-- **The chat server token.** Anyone who has it can read every visitor's message,
-  and post replies as your workflow. If it leaks, make a new one and enter it
-  in the install.
-- **The identity secret**, if you use one. Anyone who has it can sign in to
-  the chat as any shopper. Keep it on your server, never in a page. If it
-  leaks, make a new one.
-- **HTTPS.** The token and the chats travel over it.
-- **Telling visitors** they are talking to an automated assistant, where the
-  law asks for it. `data-greeting` is one place to say so.
+Copy [`examples/custom-bubble.html`](examples/custom-bubble.html) into your
+website as a normal page, for example `https://shop.example/support.html`.
+Open it after [connecting the workflow](#3-connect-the-workflow). The Python
+service only serves its own routes, so your website serves the example.
+The example uses plain HTML, CSS and JavaScript. Change `--accent` for the
+button colour, the `<summary>` for its label, and `display()` for the message
+layout. It works independently of `semagentic-chat.js`. Use one interface
+per page. For invite-only access, type `/invite CODE` into the custom bubble.
 
-**Keep the database file.** Message ids carry on from it, and the install
-reads each one once. A new file starts them again from 1, which the install
-refuses, saying the ids went back. To clear chats, change `--retention-days`
-rather than deleting the file. If the file is lost, make a new token and
-store it in the install under a new name, as Semagentic's user guide
-describes.
+Your frontend only needs the following paths under `/chat/api`. Keep requests
+on the page's origin so the browser sends the `semagentic_chat` cookie.
+Use `Semagentic-Chat-Server: 0.1.0` on JSON requests for this release and
+`Content-Type: application/json` when sending JSON.
 
-Do not add CORS headers for the chat server's paths. The bubble works only on your
-own site, and that is what keeps another site from posting as your visitors.
+| Request | Behaviour |
+|---|---|
+| `GET /visitor/chat` | Load up to 50 recent items in order. A new visitor gets an empty list. |
+| `POST /visitor/messages` | Send `{"text":"Hello"}` (up to 8,000 characters). The first message sets the cookie. The response acknowledges the message with an ID. |
+| `GET /visitor/chat?after=ID&wait=25` | Read up to 100 items after the last displayed ID. Repeat after empty responses. |
+| `GET /visitor/images/ID` | Load a reply image with an `<img>` using the chat cookie. |
+| `POST /visitor/end` | End the conversation. Clear the display and resume after the returned ID if present. |
+
+Treat IDs as strings. Advance the read position as you process items, including
+your own messages. Each item has `from` (`visitor` or `agent`) and `text`,
+or is an end marker with `type: "end"`. Clear the log on an end marker.
+Render text as text nodes and use the local image endpoint for items with
+`image`. The example uses plain text. The supplied bubble also formats Markdown.
+
+The `/relay/` routes are for Semagentic. If you need to replace the Python
+backend too, see the [full protocol](../docs/design/chat-server.md#the-protocol).
+
+## Try it on your own machine
+
+Install [cloudflared](https://github.com/cloudflare/cloudflared/releases)
+for your OS and CPU. On Linux, run `uname -m`. Use
+[AMD64](https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64)
+for `x86_64` or [ARM64](https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64)
+for `aarch64`. If you saved it as `~/cloudflared`, run `chmod +x ~/cloudflared`
+and append `--cloudflared ~/cloudflared` to the command below. Otherwise the
+server looks for `cloudflared` on your `PATH`.
+
+From the repository root, start a temporary demo.
+
+```bash
+python3 -m chat_serv serve --database ~/.semagentic-chat/demo.sqlite3 --port 8090 --demo
+```
+
+Without `--public-url`, `--demo` starts a temporary
+[Cloudflare Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/).
+Anyone with the address can open the demo page. Use test data and limit
+admission if needed. Follow [Connect the workflow](#3-connect-the-workflow)
+using the printed **API address** ending in `/chat/api`. Open the **demo page**
+ending in `/chat/demo` in your browser. The demo already includes the bubble.
+
+Press **Ctrl+C** to stop the demo and tunnel. Update the API address after
+each restart. The token stays the same if you keep the database. If you
+already have an HTTPS proxy, combine `--demo` with `--public-url` to serve
+the demo there without starting a tunnel.
 
 ## Signed-in shoppers
 
-The chat server knows a visitor by a random cookie. If your site has accounts,
-your site's server can tell the chat server which account is signed in. The
-Semagentic install can then remember each shopper across chats, when its
-operator turns memory on.
+The bubble works anonymously by default. To associate chats with your site's
+accounts, have your backend sign a short-lived identity note for each signed-in
+visitor. [Per-user memory](../docs/user/users.md#memory) is a separate setting.
+Guests can still chat without memory. To restrict access to members, enforce
+your site's login on visitor routes as well as the page, or use invitations.
 
-The chat server cannot read your site's login cookie, so your server signs a
-short note instead, and the page hands it to the bubble.
+**Generate a separate signing secret** on the chat server, using the same
+database as `serve`.
 
-1. **Make the secret** the notes are signed with:
+```bash
+cd /srv
+python3 -m chat_serv make-identity-secret --database /srv/chat-data/chats.sqlite3
+```
 
-   ```
-   python3 -m chat_serv make-identity-secret --database /srv/chats.sqlite3
-   ```
+Store the printed value on your website's backend. Keep it separate from
+`CHAT_SERVER_TOKEN`. Running this command again invalidates existing notes
+immediately. Update your backend and have visitors reload their pages.
 
-   It prints the secret. Give it to your site's server, as you would a
-   password. Running the command again makes a new secret, and notes signed
-   with the old one are refused. The chat server does not need a restart.
+**Sign the current account on the server.** Take the stable account ID from
+your authenticated session. This Python example creates a four-hour note.
 
-2. **Sign a note** for each page you render for a signed-in shopper, and put
-   it on the bubble's script tag as `data-identity`. A page for a visitor who
-   is not signed in has none.
+```python
+import base64
+import hashlib
+import hmac
+import json
+import time
 
-   A note is `<payload>.<signature>`, both base64url. The payload is JSON:
-   `{"sub": "<account id>", "email": "<address>", "exp": <unix seconds>}`.
-   `sub` is the account's id on your site, at most 256 characters; use one
-   that stays the same when the email address changes. `email` is at most
-   254 characters and may be empty. `exp` is when the note expires; make it
-   longer than a shopper keeps a page open. The signature is HMAC-SHA256 of
-   the payload's base64url text, keyed with the secret. In Python:
+def chat_identity(secret: str, account_id: str, email: str = "") -> str:
+    def b64(data: bytes) -> str:
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
-   ```python
-   import base64, hashlib, hmac, json, time
+    claims = {"sub": account_id, "email": email, "exp": int(time.time()) + 4 * 3600}
+    payload = b64(json.dumps(claims, ensure_ascii=False).encode("utf-8"))
+    signature = hmac.new(secret.encode("utf-8"), payload.encode("ascii"), hashlib.sha256)
+    return payload + "." + b64(signature.digest())
+```
 
-   def chat_identity(secret: str, account_id: str, email: str) -> str:
-       def b64(data: bytes) -> str:
-           return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
-       payload = b64(json.dumps({"sub": account_id, "email": email,
-                                 "exp": int(time.time()) + 4 * 3600}).encode("utf-8"))
-       signature = hmac.new(secret.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).digest()
-       return payload + "." + b64(signature)
-   ```
+**Render only the note** into the page. Replace `{{ chat_note }}` in your
+server-side template with the function's return value. Omit `data-identity`
+for guests. In the custom example, put the attribute on `<details id="shop-chat">`.
 
-The bubble sends the note with every request, in a `Semagentic-Identity`
-header, and the chat server checks it each time.
+```html
+<script src="/chat/semagentic-chat.js" data-api="/chat/api"
+        data-identity="{{ chat_note }}" defer></script>
+```
 
-- A note with a wrong signature or a passed `exp` is refused, and so is any
-  note while the chat server has no secret. The bubble asks the shopper to reload
-  the page. A refused note is never taken for no note.
-- A chat keeps the identity it started with. When another account signs in,
-  the shopper signs out, or a visitor who was not signed in signs in, the chat
-  ends, and the next message starts a new one.
-- The relay receives each message with its chat's account id and email. The
-  install keeps them to itself, and never shows them to the workflow's tasks.
+- The note is signed and readable by the visitor. Use a nonempty `sub` of
+  up to 256 characters. Include `email` as an empty string unless needed
+  (maximum 254 characters). The whole note must fit in 2,048 characters.
+- Keep personalised pages out of shared caches. Render a fresh page after
+  sign-in, sign-out or account changes. The next visitor API request with
+  a different account ends the old chat.
+- Both examples send the note in `Semagentic-Identity` on JSON requests.
+  A missing signing secret, invalid note or expired `exp` causes HTTP 403.
+  Image requests use the chat cookie alone.
+
+## Settings
+
+Run `python3 -m chat_serv serve --help` from the parent of `chat_serv`.
+
+| Option | Purpose | Default |
+|---|---|---|
+| `--database` | Persistent SQLite file | Required |
+| `--host`, `--port` | HTTP listener behind the proxy | `127.0.0.1`, `8080` |
+| `--prefix` | URL path for the service | `/chat` |
+| `--public-url` | HTTPS origin used to print the API address | None |
+| `--trust-forwarded-for` | Use the last address in the proxy's `X-Forwarded-For` header | Off |
+| `--max-wait` | Maximum seconds per long poll, 0–25. Set to 0 to disable waiting. | `25` |
+| `--retention-days` | Days to retain messages, at least 1 | `30` |
+| `--messages-per-minute` | Visitor message limit per chat, at least 1 | `10` |
+| `--demo` | Serve a sample page at `PREFIX/demo` | Off |
+| `--cloudflared` | Executable for the demo tunnel | `cloudflared` on `PATH` |
+
+If you set `--prefix /support`, also change the proxy path to `/support/`,
+the script URL to `/support/semagentic-chat.js`, `data-api` to `/support/api`
+and the editor address to `https://shop.example/support/api`.
+
+## What you are responsible for
+
+- Run the service continuously and keep the server and bubble updated
+  together. The server and relay must use the same major protocol version.
+- Protect the database directory and backups. The database contains chat
+  messages, images, a hash of the relay token and the identity signing
+  secret if you created one. **End chat** clears the conversation from view.
+  Stored messages age out according to `--retention-days`.
+- Keep the same database across restarts and upgrades. Its message IDs let
+  Semagentic resume reading. Replacing it can cause an **IDs went back** error.
+- Tell visitors how you handle their messages and that replies are automated.
+  Use `data-greeting` to put a short notice inside the bubble.
+
+**To rotate a lost or exposed token**, run the following from the service host.
+
+```bash
+cd /srv
+python3 -m chat_serv make-token --database /srv/chat-data/chats.sqlite3
+```
+
+The previous token stops working immediately. Replace the value of
+`CHAT_SERVER_TOKEN` in **Manage secrets** and restart the workflow. Keep
+the token name unchanged to preserve the relay's position.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| No button | Open the script URL and check the browser console. Verify that `data-api` matches the page's origin, including `www`. |
+| A 404 or HTML instead of JSON | Check the proxy path and prefix. The base `/chat/` is not a page. Test `/chat/api/visitor/chat` with the version header. |
+| Channel stuck on **Connecting…** | Verify that Semagentic can reach the public HTTPS address on port 443. Use the API address ending in `/api`, without credentials, query or fragment. |
+| HTTP 401 from the relay endpoints | Check the token value against the running database and make sure the proxy forwards `Authorization`. |
+| Message appears but no reply | Wait for **Running**, then send a new message. Check admission and the workflow's interactive task. |
+| **Sender is not allowed** | Send a valid `/invite CODE` from the same browser, then repeat the question. |
+| Repeated requests to reload | Check the identity secret, note expiry and server clock. Render a fresh note for the current account. |
+| Images fail or HTTP 413 | Allow 16 MiB through every proxy for image replies. Supported images are PNG, JPEG, WebP and GIF up to 10 MiB each. |
+| HTTP 429 | Check the per-chat message limit and the limit of 30 new chats per IP address per hour. Verify that the proxy supplies the visitor's address. |
+| **IDs went back** | Restore the original database. If starting over, generate a token in the new database, save it under a new name such as `CHAT_SERVER_TOKEN_NEW`, and update **Token name** with the workflow stopped. |

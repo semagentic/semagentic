@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from datetime import date as date_type
 from typing import List, Optional, Tuple, Union
 
-from ..config import PERMISSION_AUTO, PERMISSION_MODES
 from ..runtime.errors import GraphError
 
 DEFAULT_MAX_PARALLEL = 4
@@ -18,8 +17,7 @@ SUSPENDED_TIMEOUT_MINUTES_RANGE = (60, 300)
 DEFAULT_MAX_SAVED_CONVERSATIONS = 64
 MAX_SAVED_CONVERSATIONS_CEILING = 256
 
-# The input of a workflow whose conversations are the browser client's own chat.
-INPUT_LOCAL = "local"
+CHAT_SERVER = "chat_server"
 
 # A schedule's name: the same shape as a task's, because both are written into
 # records and shown as labels.
@@ -213,10 +211,9 @@ class WorkflowSettings:
     # named yet, which the client shows as "Untitled workflow".
     name: str = ""
     max_parallel: int = DEFAULT_MAX_PARALLEL
-    # Where the workflow's conversations come from: ``local``, the chat in the
-    # browser client, or the name of a chat channel such as ``telegram``.
-    input: str = INPUT_LOCAL
-    # How long a conversation, browser or channel, may wait for its user's next
+    # New workflows receive messages through the built-in Chat server.
+    input: str = CHAT_SERVER
+    # How long a conversation may wait for its user's next
     # message before it is frozen, in whole minutes. Freezing stops the
     # conversation's processes and keeps what its nodes remember, so the user's
     # next message carries on from where it left off.
@@ -237,11 +234,6 @@ class WorkflowSettings:
     # proxy enforces one policy for the whole run and cannot tell which node a
     # request came from.
     egress_allowlist: Tuple[str, ...] = field(default_factory=tuple)
-    # The permission mode every task in a browser conversation starts with:
-    # ``ask`` or ``auto``. A task that runs on a schedule, and every
-    # task connected to it, runs in ``auto`` whatever this says, because nobody
-    # is there to approve a tool call.
-    permissions: str = PERMISSION_AUTO
 
     @classmethod
     def from_data(cls, data: dict, where: str) -> "WorkflowSettings":
@@ -249,7 +241,7 @@ class WorkflowSettings:
         return cls(
             name=_name(data.get("name"), where),
             max_parallel=_max_parallel(data.get("max_parallel", DEFAULT_MAX_PARALLEL), where),
-            input=str(data.get("input", INPUT_LOCAL)),
+            input=str(data.get("input", CHAT_SERVER)),
             idle_timeout_minutes=_minutes(
                 data.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES),
                 "idle_timeout_minutes", IDLE_TIMEOUT_MINUTES_RANGE, where,
@@ -262,7 +254,6 @@ class WorkflowSettings:
                 data.get("max_saved_conversations", DEFAULT_MAX_SAVED_CONVERSATIONS), where
             ),
             egress_allowlist=_egress_allowlist(data.get("egress_allowlist"), where),
-            permissions=_permissions(data.get("permissions", PERMISSION_AUTO), where),
         )
 
     def to_dict(self) -> dict:
@@ -274,14 +265,7 @@ class WorkflowSettings:
             "suspended_timeout_minutes": self.suspended_timeout_minutes,
             "max_saved_conversations": self.max_saved_conversations,
             "egress_allowlist": list(self.egress_allowlist),
-            "permissions": self.permissions,
         }
-
-
-def _permissions(raw, where: str) -> str:
-    if raw not in PERMISSION_MODES:
-        raise GraphError(f"{where}: 'permissions' must be one of {', '.join(PERMISSION_MODES)}", code="graph.workflow_settings.permissions_must")
-    return raw
 
 
 def schedules_from(raw, where: str) -> Tuple[Schedule, ...]:

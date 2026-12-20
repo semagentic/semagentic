@@ -310,7 +310,7 @@ def test_an_export_replaces_the_file_that_is_there(tmp_path):
     target.write_text("an older export\n", encoding="utf-8")
 
     assert "an older export" not in _export(target)
-    assert load_project_file(target).channels == {}
+    assert load_project_file(target).channels == {"chat_server": ChannelSettings("anyone", "static", builtin=True)}
 
 
 def test_an_export_of_a_folder_that_is_not_a_project_writes_nothing(tmp_path, capsys):
@@ -332,7 +332,7 @@ def test_an_export_creates_missing_destination_folders(tmp_path, extension, flag
     if extension == ".zip":
         assert zipfile.is_zipfile(target)
     else:
-        assert load_project_file(target).channels == {}
+        assert load_project_file(target).channels == {"chat_server": ChannelSettings("anyone", "static", builtin=True)}
 
 
 def test_an_export_to_a_path_that_cannot_be_written_says_so(tmp_path, capsys):
@@ -370,11 +370,11 @@ def test_an_export_of_a_channel_nobody_has_configured_holds_its_default():
     assert read_project().channels == {"discord": _channel(DEFAULT_ADMISSION["discord"])}
 
 
-def test_an_export_of_a_workflow_fed_by_the_prompt_holds_no_channel():
+def test_an_export_of_the_default_workflow_includes_only_builtin_chat():
     declare_one_node()
     set_channel_admission("telegram", "anyone")
 
-    assert read_project().channels == {}
+    assert read_project().channels == {"chat_server": ChannelSettings("anyone", "static", builtin=True)}
 
 
 def test_an_export_names_nobody_the_install_admitted(tmp_path):

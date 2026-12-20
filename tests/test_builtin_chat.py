@@ -322,6 +322,7 @@ def test_local_chat_is_anonymous_without_signing_out_another_tab(docker_chat):
                 guest = context.new_page()
                 guest.goto(origin + chat.url)
                 guest.get_by_role("textbox", name="Message").wait_for()
+                assert guest.get_by_role("button", name="Call", exact=True).count() == 0
                 assert guest.get_by_text("Sign out").count() == 0
                 guest.get_by_role("textbox", name="Message").fill("anonymous hello")
                 guest.get_by_role("button", name="Send message").click()
@@ -332,6 +333,118 @@ def test_local_chat_is_anonymous_without_signing_out_another_tab(docker_chat):
     finally:
         listener.close()
         chat.close()
+
+
+@pytest.mark.parametrize(("method", "params"), [
+    ("unpublish_chat", {}),
+    ("set_chat_hosting", {"builtin": False}),
+    ("set_channel_memory", {"memory": {"enabled": False}}),
+    ("reset_project", {}),
+])
+def test_cancel_prepared_sharing_while_stopped(monkeypatch, method, params):
+    declare()
+    monkeypatch.setattr(builtin_chat, "instance_id", lambda: "pytest-chat")
+    tunnel = Mock(url="https://test.trycloudflare.com")
+    tunnel.process.poll.return_value = None
+    monkeypatch.setattr(builtin_chat, "open_tunnel", Mock(return_value=tunnel))
+    srv = _Server(monkeypatch)
+    try:
+        monkeypatch.setattr(server.GatewayProcess, "set_memory_embedding", Mock(), raising=False)
+        tab = srv.tab()
+
+        def request(method, **data):
+            tab.send_json({"id": 1, "method": method, "params": {"channel": "chat_server", **data}})
+            return tab.read_json()
+
+        prepared = request("publish_chat", mode="temporary")["result"]["sharing"]
+        assert prepared["public_url"]
+        assert request("open_chat")["code"] == "root.server.chat_not_running"
+        assert request("chat_signin", account="alex", connection="local")["code"] == "supervisor.builtin_chat.local_stopped"
+        _close(tab)
+        tab = srv.tab()
+        assert request("get_channel")["result"]["sharing"] == prepared
+        assert request(method, **params)["ok"]
+        tunnel.close.assert_called_once()
+        if method == "set_chat_hosting":
+            assert request("publish_chat", mode="temporary")["code"] == "root.server.chat_not_builtin"
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_prepare_remote_links_before_workflow_start(docker_chat, monkeypatch, memory):
+    declare(memory=memory)
+    tunnel = Mock(url="https://test.trycloudflare.com")
+    tunnel.process.poll.return_value = None
+    launch = Mock(return_value=tunnel)
+    monkeypatch.setattr(builtin_chat, "open_tunnel", launch)
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+
+        def request(method, **params):
+            tab.send_json({"id": 1, "method": method, "params": {"channel": "chat_server", **params}})
+            for _ in range(10):
+                reply = tab.read_json()
+                if reply["type"] == "result":
+                    assert reply["ok"], reply
+                    if method == "chat_signin":
+                        assert reply["unlogged"]
+                    return reply["result"]
+            pytest.fail("No reply for " + method)
+
+        settings = request("get_channel")
+        assert settings["builtin"] and not settings["running"] and not settings["sharing"]["public_url"]
+        sharing = request("publish_chat", mode="temporary")["sharing"]
+        url, port = sharing["public_url"], sharing["port"]
+        assert url.startswith(tunnel.url + "/chat/")
+        assert request("publish_chat", mode="temporary")["sharing"] == sharing
+        if memory:
+            def link(account):
+                return request("chat_signin", account=account, connection="remote")["url"]
+
+            revoked = link("pat")
+            request("revoke_chat_signin", account="pat")
+            replaced = link("alex")
+            current = link("alex")
+            assert current.startswith(url + "#signin=")
+
+        def visit(signin=""):
+            client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                path = urlsplit(url).path
+                headers = {"Host": urlsplit(url).hostname, "Origin": tunnel.url,
+                           "Content-Type": "application/json", "Semagentic-Chat-Server": "0.1.0"}
+                if signin:
+                    code = urlsplit(signin).fragment.removeprefix("signin=")
+                    client.request("POST", path + "api/visitor/session", json.dumps({"code": code}), headers)
+                else:
+                    client.request("GET", path, headers=headers)
+                response = client.getresponse()
+                return response.status, response.read()
+            finally:
+                client.close()
+
+        assert visit()[0] == 503
+        if memory:
+            assert visit(current)[0] == 503
+        assert not request("get_channel")["running"]
+        assert request("start_server")["active"]
+        assert request("get_channel")["sharing"] == sharing
+        launch.assert_called_once()
+        assert visit()[0] == 200
+        if memory:
+            assert visit(revoked)[0] == visit(replaced)[0] == 403
+            assert visit(current)[0] == 200
+        assert not request("stop_server")["active"]
+        tunnel.close.assert_called_once()
+        assert not request("get_channel")["sharing"]["public_url"]
+        with pytest.raises(OSError):
+            visit()
+        _close(tab)
+    finally:
+        srv.stop()
 
 
 def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
@@ -442,6 +555,128 @@ raise SystemExit(__main__.main())
                         lambda **kwargs: ConversationSupervisors(process_factory=FakeProcess, **kwargs))
 
 
+@pytest.mark.parametrize("model,rate,desktop", [("gemini-3.8-live", 16000, False), ("gpt-live-1", 24000, True)])
+def test_visitor_call_with_a_real_microphone_worklet_and_relay(docker_chat, monkeypatch, local_relay, model, rate, desktop):
+    from support import declare_graph
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    declare_graph({"desk": {"can_interact": True, "config": {"model": model}}}, input="chat_server")
+    if desktop:
+        monkeypatch.setattr(builtin_chat, "_desktop_sockets", lambda: True)
+    FakeProcess.instances = []
+    frames = []
+    monkeypatch.setattr(FakeProcess, "call_frame", lambda self, frame: frames.append(frame), raising=False)
+
+    def wait_for(method):
+        for _ in range(200):
+            for frame in frames.copy():
+                if frame["method"] == method:
+                    return frame
+            time.sleep(0.03)
+        pytest.fail(f"no {method} from the browser")
+
+    with playwright.sync_playwright() as api:
+        if not Path(api.chromium.executable_path).exists():
+            pytest.skip("Chromium is not installed")
+        srv = _Server(monkeypatch)
+        try:
+            tab = srv.tab()
+            tab.send_json({"id": 1, "method": "start_server", "params": {}})
+            while (answer := tab.read_json())["type"] != "result":
+                pass
+            assert answer["ok"], answer
+            tab.send_json({"id": 2, "method": "open_chat", "params": {"channel": "chat_server"}})
+            while (answer := tab.read_json())["type"] != "result":
+                pass
+            url = f"http://127.0.0.1:{srv.listener.port}" + answer["result"]["url"]
+            with api.chromium.launch(args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]) as browser:
+                page = browser.new_page(viewport={"width": 320 if desktop else 1440, "height": 800},
+                                        color_scheme="dark" if desktop else "light")
+                page.set_default_timeout(8000)
+                page.add_init_script("""
+                    const play = AudioBufferSourceNode.prototype.start;
+                    AudioBufferSourceNode.prototype.start = function (...args) {
+                      document.body.dataset.played = this.buffer.sampleRate;
+                      return play.apply(this, args);
+                    };
+                    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+                    navigator.mediaDevices.getUserMedia = async options => {
+                      if (!window.allowed) throw new DOMException("Denied", "NotAllowedError");
+                      return window.mic = await open(options);
+                    };
+                """)
+                page.goto(url)
+                call = page.get_by_role("button", name="Call", exact=True)
+                call.wait_for()
+                message = page.get_by_role("textbox", name="Message")
+                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
+                message.fill("And in Paris?")
+                page.get_by_role("button", name="Send message").click()
+                page.get_by_text("Press Call to start talking", exact=False).wait_for()
+                assert message.input_value() == "And in Paris?"
+                call.click()
+                page.get_by_text("Allow microphone access", exact=False).wait_for()
+                assert not FakeProcess.instances
+                page.evaluate("window.allowed = true")
+                call.click()
+                page.locator(".visitor").filter(has_text="Voice call").wait_for()
+                for _ in range(200):
+                    if FakeProcess.instances and FakeProcess.instances[0].requests:
+                        break
+                    time.sleep(0.03)
+                child, = FakeProcess.instances
+                params = child.requests[0]["params"]
+                assert params["call"] == "desk" and params["inputs"] == {}
+                assert params["origin"]["conversation"].startswith("~c_")
+
+                def event(kind, **detail):
+                    child.on_event({"type": "workflow_event", "event": {
+                        "event": {"type": kind, "node": "desk", **detail},
+                    }})
+
+                event("call_started")
+                page.get_by_text("on a call", exact=True).wait_for()
+                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
+                for label in ("Hang up", "End this chat"):
+                    bounds = page.get_by_role("button", name=label).bounding_box()
+                    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= page.viewport_size["width"]
+                audio = wait_for("call_audio")
+                assert audio["unlogged"] and len(base64.b64decode(audio["params"]["data"])) == rate * 2 // 25
+                child.on_event({"type": "call_audio", "data": "AAAAAA==", "unlogged": True})
+                page.locator("body[data-played='24000']").wait_for(state="attached")
+                event("call_said", role="user", text="What time is it?")
+                event("call_said", role="model", text="Noon.")
+                page.locator(".visitor").filter(has_text="What time is it?").wait_for()
+                page.get_by_text("Noon.", exact=True).wait_for()
+                assert not any(f["method"] == "call_input" for f in frames)
+                page.get_by_role("button", name="Send message").click()
+                assert wait_for("call_input")["params"]["text"] == "And in Paris?"
+                page.get_by_role("button", name="Hang up").click()
+                wait_for("call_end")
+                assert page.evaluate("window.mic.getTracks().every(track => track.readyState === 'ended')")
+                event("call_ended")
+                event("pass_complete")
+                page.reload()
+                page.get_by_text("Noon.", exact=True).wait_for()
+                assert len(child.requests) == 1
+                page.evaluate("window.allowed = true")
+                call.click()
+                for _ in range(200):
+                    if len(child.requests) == 2:
+                        break
+                    time.sleep(0.03)
+                assert len(child.requests) == 2
+                event("call_started")
+                page.get_by_text("on a call", exact=True).wait_for()
+                page.get_by_role("button", name="End this chat").click()
+                page.get_by_text("Chat ended. Press Call to start a new one.", exact=True).wait_for()
+                assert page.evaluate("window.mic.getTracks().every(track => track.readyState === 'ended')")
+                assert not page.get_by_text("Noon.", exact=True).count()
+            _close(tab)
+        finally:
+            srv.stop()
+
+
 @pytest.mark.parametrize("desktop", [False, True] if hasattr(os, "O_PATH") and not builtin_chat._desktop_sockets() else [True])
 def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, monkeypatch, desktop, capsys, local_relay):
     monkeypatch.setattr(builtin_chat, "_desktop_sockets", lambda: desktop)
@@ -497,10 +732,15 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 message = page.get_by_role("textbox", name="Message")
                 end = page.get_by_role("button", name="End this chat")
                 assert end.is_disabled()
+                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
                 single_line = message.bounding_box()["height"]
                 message.fill("one\ntwo\nthree")
                 assert message.bounding_box()["height"] > single_line
+                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
+                message.fill("line\n" * 25)
+                assert message.evaluate("box => box.scrollHeight > box.clientHeight")
                 message.fill("hello")
+                assert message.evaluate("box => box.scrollHeight <= box.clientHeight")
                 page.get_by_role("button", name="Send message").click()
                 page.get_by_text("Working on your request.").wait_for()
                 assert not page.url.endswith(frame["result"]["url"].split("#")[-1])
@@ -538,7 +778,7 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 for _ in range(20):
                     revoked = tab.read_json()
                     if revoked.get("type") == "result":
-                        assert revoked["ok"]
+                        assert revoked["ok"], revoked
                         break
                 else:
                     pytest.fail("revoking sign-in did not return")
@@ -561,7 +801,77 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
         assert "[relay] chat_server: cannot reach built-in chat server" not in capsys.readouterr().err
 
 
-def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay):
+def test_scheduled_event_reaches_each_builtin_visitor_without_another_prompt(docker_chat, monkeypatch, local_relay):
+    from support import declare_graph
+    from test_session_lifetime import _reply
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    declare_graph({
+        "announcer": {"can_interact": True, "listens_to": ["publisher:finish_turn"]},
+        "publisher": {"schedules": [{"name": "news", "repeat": "day", "at": "07:00",
+                                     "timezone": "UTC", "enabled": False}]},
+    })
+    FakeProcess.instances = []
+
+    def emit(child, kind, **values):
+        child.on_event({"type": "workflow_event", "event": {
+            "type": "event", "event": {"type": kind, **values},
+        }})
+
+    def finish(child, node):
+        emit(child, "pass_complete", result={"nodes": [{"node": node, "status": "ok", "detail": ""}]})
+
+    with playwright.sync_playwright() as api:
+        if not Path(api.chromium.executable_path).exists():
+            pytest.skip("Chromium is not installed")
+        srv = _Server(monkeypatch)
+        tab = srv.tab()
+        try:
+            tab.send_json({"id": 1, "method": "start_server", "params": {}})
+            assert _reply(tab, 1)["ok"]
+            with api.chromium.launch() as browser:
+                pages = []
+                for number in (2, 3):
+                    tab.send_json({"id": number, "method": "open_chat", "params": {"channel": "chat_server"}})
+                    url = _reply(tab, number)["result"]["url"]
+                    page = browser.new_page()
+                    pages.append(page)
+                    page.set_default_timeout(10000)
+                    page.goto(f"http://127.0.0.1:{srv.listener.port}" + url)
+                    message = page.get_by_role("textbox", name="Message")
+                    message.fill("Hello")
+                    message.press("Enter")
+                    page.get_by_text("Working on your request.").wait_for()
+                    child = FakeProcess.instances[-1]
+                    emit(child, "output", output={"text": "Welcome"})
+                    finish(child, "announcer")
+                    page.get_by_text("Welcome", exact=True).wait_for()
+                first, second = FakeProcess.instances
+                tab.send_json({"id": 4, "method": "run_schedule_now", "params": {"name": "news"}})
+                assert _reply(tab, 4)["result"]["started"]
+                publisher = FakeProcess.instances[2]
+                assert publisher.requests[0]["params"]["chain"] == "publisher"
+                finish(publisher, "publisher")
+                deadline = time.monotonic() + 5
+                while min(len(first.requests), len(second.requests)) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                for child, label in ((first, "Ana"), (second, "Ben")):
+                    assert len(child.requests) == 2
+                    params = child.requests[1]["params"]
+                    assert params["wake"] == ["announcer"] and "publisher:finish_turn" in params["opening"]
+                    emit(child, "output", output={"text": f"News for {label}"})
+                    finish(child, "announcer")
+                for page, own, other in ((pages[0], "Ana", "Ben"), (pages[1], "Ben", "Ana")):
+                    page.get_by_text(f"News for {own}", exact=True).wait_for()
+                    assert not page.get_by_text(f"News for {other}", exact=True).count()
+                assert len(FakeProcess.instances) == 3
+        finally:
+            _close(tab)
+            srv.stop()
+
+
+@pytest.mark.parametrize("invite_only", [False, True], ids=["default", "invite-only"])
+def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay, invite_only):
     from semagentic.graph.workflow_config import write_workflow
     from semagentic.mcp import mapbox
     from semagentic.mcp.apps import MAPBOX_APP_URI, app_context
@@ -579,13 +889,20 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay)
     project = load_project_file(Path(__file__).parents[1] / "playbook/map_nav.yaml")
     write_workflow(project.graph, graph_file())
     settings = project.channels["chat_server"]
-    assert settings.builtin and settings.admission == "invited" and settings.rendering == "html"
-    set_channel_admission("chat_server", settings.admission)
+    assert settings.builtin and settings.admission == "anyone" and settings.rendering == "html"
+    set_channel_admission("chat_server", "invited" if invite_only else settings.admission)
     set_channel_rendering("chat_server", settings.rendering)
-    code, _ = create_invite("chat_server")
+    if invite_only:
+        code, _ = create_invite("chat_server")
     spec, = project.mcp_servers
     write_server(spec)
-    tools, _ = normalize_tools("mapbox", [MAP_TOOL])
+    # The visitor exercises the interactive map, but the playbook also grants
+    # the navigator these six tools for finding places and preparing routes.
+    tools, _ = normalize_tools("mapbox", [MAP_TOOL, *(
+        {"name": name, "description": name, "inputSchema": {"type": "object"}}
+        for name in ("directions_tool", "ground_location_tool", "place_details_tool",
+                     "reverse_geocode_tool", "search_and_geocode_tool", "static_map_image_tool")
+    )])
     approve_server(spec, tools)
     fingerprint = tools_hash(tools)
     tool = "mcp__mapbox__render_map_tool"
@@ -653,16 +970,17 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay)
                 assert page.get_by_label("Appearance").input_value() == "dark"
                 assert page.get_by_label("Text size").input_value() == "large"
                 page.get_by_role("button", name="Done").click()
-                message.fill("hey")
-                page.get_by_label("Send message").click()
-                page.get_by_text("This chat requires an invitation.", exact=False).wait_for()
-                page.get_by_text("/invite CODE", exact=True).wait_for()
-                assert not FakeProcess.instances
-                message.fill("/invite " + code)
-                message.press("Enter")
-                assert message.input_value().endswith("\n")
-                page.get_by_label("Send message").click()
-                page.get_by_text("You're connected.", exact=False).wait_for()
+                if invite_only:
+                    message.fill("hey")
+                    page.get_by_label("Send message").click()
+                    page.get_by_text("This chat requires an invitation.", exact=False).wait_for()
+                    page.get_by_text("/invite CODE", exact=True).wait_for()
+                    assert not FakeProcess.instances
+                    message.fill("/invite " + code)
+                    message.press("Enter")
+                    assert message.input_value().endswith("\n")
+                    page.get_by_label("Send message").click()
+                    page.get_by_text("You're connected.", exact=False).wait_for()
                 message.fill("Directions from A to B")
                 page.get_by_label("Send message").click()
                 page.get_by_text("Working on your request.").wait_for()

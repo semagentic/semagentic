@@ -73,17 +73,19 @@ from ..supervisor.session import INTERACTIVE_NODE, Session, interactive_node  # 
 from ..supervisor.settings import load_system_settings
 from ..supervisor.workspace import (
     DOCS_DIR,
-    memory_problems,
+    chat_server_problems,
+    grants_needing_review,
     prepare_workflow_code,
     read_graph,
     reset_project as clear_project,
     source_problems,
 )
 from ..home import semagentic_home
-from ..config import PERMISSION_AUTO
-from ..graph.workflow_settings import INPUT_LOCAL, Schedule
+from ..graph.problems import Problem
+from ..graph.spec import GraphSpec
+from ..graph.workflow_settings import Schedule
 from . import recurrence
-from .conversations import BROWSER_CHANNEL, ConversationSupervisors, new_browser_job_id, scheduled_message
+from .conversations import ConversationSupervisors, scheduled_message
 from .events import EventDelivery
 from .compaction import Compactor, compaction_schedule
 from .memory import (
@@ -98,7 +100,7 @@ from .memory import (
 from .scheduler import COMPACTION_SCHEDULE, Scheduler
 from ..index.embed import embedding_model
 from ..memory.files import facts_folder, index_file
-from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin
+from ..mcp.admin import METHODS as MCP_METHODS, McpAdmin, approved_tool_names
 from .sources import METHODS as SOURCE_METHODS, SourcesAdmin, build_embedded_index, embedding_model_choices
 from .project_file import open_project_import, read_project, write_project_file
 from .request_ids import REQUEST_ID_FILE, RequestIds
@@ -106,14 +108,13 @@ from .services import RootServices
 from .unattended import (
     PASSPHRASE_OPTION,
     StatusWriter,
+    last_start,
     read_option_file,
     read_token_file,
     remember_running,
     require_passphrase_store,
     unlock_with_file,
-    was_running,
 )
-from ..relay.message import InboundMessage
 from ..relay.spec import ADMIT_ANYONE, CHAT_SERVER, DEFAULT_SECRET_KEYS, MemoryConfig, default_channel_spec
 from ..supervisor.transport import (
     SupervisorListener,
@@ -134,7 +135,6 @@ SCHEDULES_FILE = "schedules.json"
 SCHEDULED_RUN_LIMIT_SECONDS = 60 * 60.0
 # How many coming runs a schedule's preview lists.
 _PREVIEW_COUNT = 3
-CALL_METHODS = frozenset({"call_info", "start_call", "end_call"})
 SCHEDULE_METHODS = frozenset({"list_schedules", "preview_schedule", "time_zone_offsets", "run_schedule_now", "resume_schedule"})
 # The editor's requests about per-user memory: its settings, and the users it keeps.
 MEMORY_METHODS = frozenset({"set_channel_memory", "has_visitor_memory", "list_memory_users", "get_user_memory",
@@ -274,6 +274,28 @@ def _remember_relay_event(event: dict) -> None:
     write_channel_state(channel, state)
 
 
+def _require_tool_reviews(graph: GraphSpec, params: dict) -> None:
+    """Check the saved workflow against editor confirmations before accepting input."""
+    grants = grants_needing_review(graph)
+    confirmed = params.get("confirmed_bash") if isinstance(params, dict) else None
+    approved = approved_tool_names() if any(tool != "Bash" for _, tool in grants) else set()
+    problems = []
+    for task, tool in sorted(grants):
+        if tool == "Bash":
+            if not isinstance(confirmed, list) or task not in confirmed:
+                problems.append(Problem(
+                    "bash_unconfirmed", f"Confirm Bash for task '{task}' in the editor before starting the server.",
+                    task=task,
+                ))
+        elif tool not in approved:
+            problems.append(Problem(
+                "mcp_unapproved", f"Task '{task}' needs '{tool}'. Review and approve it in the editor or remove it.",
+                task=task, tool=tool,
+            ))
+    if problems:
+        raise WorkflowRefused(problems)
+
+
 def _configure_relay(relay: RelayProcess, proxy: Optional[EgressProxy], tokens: dict[str, str], active: bool,
                      chat_socket: str = "") -> list:
     # The relay and gateway live as long as the project is served, so their
@@ -326,9 +348,8 @@ class _RelayKeychain:
 def _new_served_session(
     gateway: GatewayProcess,
     proxy: Optional[EgressProxy],
-    conversation_handler: Optional[Callable[[dict], None]] = None,
     conversation_ender: Optional[Callable[[str, Optional[int]], None]] = None,
-    server_starter: Optional[Callable[[], Optional[str]]] = None,
+    server_starter: Optional[Callable[[GraphSpec], Optional[str]]] = None,
     server_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
     project_reset_guard: Optional[Callable[[], Optional[str]]] = None,
     channel_running: Optional[Callable[[str], bool]] = None,
@@ -341,9 +362,6 @@ def _new_served_session(
     schedule_handler: Optional[Callable[[dict], None]] = None,
     server_running: Optional[Callable[[], bool]] = None,
     workflow_saved: Optional[Callable[[], None]] = None,
-    call_handler: Optional[Callable[[dict], None]] = None,
-    call_audio: Optional[Callable[[dict], None]] = None,
-    on_detach: Optional[Callable[[], None]] = None,
     memory_handler: Optional[Callable[[dict], None]] = None,
     builtin_chat: Optional[BuiltinChat] = None,
 ) -> Root:
@@ -356,7 +374,6 @@ def _new_served_session(
         # the means to make them rather than the one above, which serves this
         # session itself.
         backend_factory=lambda: build_backend(CONTAINER),
-        conversation_handler=conversation_handler,
         conversation_ender=conversation_ender,
         server_starter=server_starter,
         server_stopper=server_stopper,
@@ -371,12 +388,9 @@ def _new_served_session(
         schedule_handler=schedule_handler,
         server_running=server_running,
         workflow_saved=workflow_saved,
-        call_handler=call_handler,
-        call_audio=call_audio,
         memory_handler=memory_handler,
         builtin_chat=builtin_chat,
     )
-    session.dispatcher.on_detach = on_detach
     session.start()
     return session
 
@@ -411,9 +425,8 @@ class Root:
         backend_factory: Optional[Callable[[], SandboxBackend]] = None,
         graph_path: Optional[str] = None,
         proxy: Optional[EgressProxy] = None,
-        conversation_handler: Optional[Callable[[dict], None]] = None,
         conversation_ender: Optional[Callable[[str, Optional[int]], None]] = None,
-        server_starter: Optional[Callable[[], Optional[str]]] = None,
+        server_starter: Optional[Callable[[GraphSpec], Optional[str]]] = None,
         server_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
         project_reset_guard: Optional[Callable[[], Optional[str]]] = None,
         channel_running: Optional[Callable[[str], bool]] = None,
@@ -427,8 +440,6 @@ class Root:
         memory_handler: Optional[Callable[[dict], None]] = None,
         server_running: Optional[Callable[[], bool]] = None,
         workflow_saved: Optional[Callable[[], None]] = None,
-        call_handler: Optional[Callable[[dict], None]] = None,
-        call_audio: Optional[Callable[[dict], None]] = None,
         builtin_chat: Optional[BuiltinChat] = None,
     ):
         self.builtin_chat = builtin_chat
@@ -454,7 +465,6 @@ class Root:
         # covers the run of the process that writes it, and on a server that
         # run is the server's rather than one session's.
         self.owns_gateway = owns_gateway
-        self.conversation_handler = conversation_handler
         self.conversation_ender = conversation_ender
         # Each returns an error string to refuse the request with, or ``None``
         # to say it went through -- the same shape a client's own verbs answer
@@ -478,8 +488,6 @@ class Root:
         self.server_running = server_running or (lambda: self._server_active)
         # Root rearms schedules when their saved definitions change.
         self.workflow_saved = workflow_saved
-        # Answers the requests that start and end a voice call.
-        self.call_handler = call_handler
         # Told once a reset has emptied the project, which takes every saved
         # conversation's folder with it.
         self.project_reset_done = project_reset_done
@@ -507,8 +515,6 @@ class Root:
             # it is served; one of its own otherwise.
             mint_rid=mint_rid if mint_rid is not None else itertools.count(1).__next__,
         )
-        # Given each frame of a page's audio, on the thread reading the page.
-        self.dispatcher.call_audio = call_audio
 
     # -- what a client asks of this supervisor ------------------------------
 
@@ -569,8 +575,11 @@ class Root:
         if request.get("method") == "end_workflow":
             self._handle_end_conversation(request)
             return
-        if request.get("method") in {"run_graph", "workflow_approval_decision"} and self.conversation_handler is not None:
-            self.conversation_handler(request)
+        if request.get("method") == "run_graph" and self.server_starter is not None:
+            # The standalone supervisor accepts graph passes. The editor can
+            # test a single task, but workflow input goes through the relay.
+            self.dispatcher.send_error(request.get("rid"), "Send messages through the workflow's channel.",
+                                       code="root.server.channel_input_required")
             return
         if request.get("method") in SCHEDULE_METHODS and self.schedule_handler is not None:
             self.schedule_handler(request)
@@ -578,12 +587,30 @@ class Root:
         if request.get("method") in MEMORY_METHODS and self.memory_handler is not None:
             self.memory_handler(request)
             return
-        if request.get("method") in CALL_METHODS and self.call_handler is not None:
-            self.call_handler(request)
+        if request.get("method") == "call_info":
+            self._handle_test_call_info(request)
             return
         self.dispatcher.dispatch_request(request, code_locked=self.server_running())
         if request.get("method") == "save_graph" and self.workflow_saved is not None:
             self.workflow_saved()
+
+    def _handle_test_call_info(self, request: dict) -> None:
+        """Audio rates for the voice task selected in the Test tab."""
+        rid = request.get("rid")
+        node = str((request.get("params") or {}).get("node") or "")
+        try:
+            spec = read_graph(self.dispatcher.graph_path).nodes.get(node)
+            provider = live_provider_class(spec.voice_model) if spec is not None else None
+        except EigenError as error:
+            self.dispatcher.send_error(rid, str(error), code=error_code(error))
+            return
+        if provider is None:
+            self.dispatcher.send_error(rid, "Select a task with a supported voice model to test a call.",
+                                       code="root.server.unknown_voice_model")
+            return
+        self.dispatcher.send_result(rid, {
+            "node": node, "input_rate": provider.input_rate, "output_rate": provider.output_rate,
+        })
 
     def _handle_app(self, request: dict) -> None:
         rid = request.get("rid")
@@ -642,6 +669,7 @@ class Root:
             if not isinstance(channel, str) or channel not in DEFAULT_SECRET_KEYS:
                 raise EigenError(f"unknown channel: {channel}", code="root.server.unknown_channel")
             spec = read_channel_config(channel)
+            chat = getattr(self, "builtin_chat", None) if channel == CHAT_SERVER else None
             running = self.channel_running(channel) if getattr(self, "channel_running", None) else False
             if method == "set_chat_hosting":
                 builtin = params.get("builtin")
@@ -649,9 +677,8 @@ class Root:
                     raise EigenError("Choose hosting for a stopped chat server.", code="root.server.invalid_hosting")
                 spec = set_chat_hosting(builtin)
             if method in {"publish_chat", "unpublish_chat", "chat_signin", "revoke_chat_signin", "open_chat"}:
-                chat = self.builtin_chat
-                if channel != CHAT_SERVER or not spec or not spec.builtin or not chat or not chat.running:
-                    raise EigenError("Start the built-in chat server first.", code="root.server.chat_not_running")
+                if not chat or not (spec or default_channel_spec(channel)).builtin:
+                    raise EigenError("Choose built-in chat hosting first.", code="root.server.chat_not_builtin")
                 if method == "publish_chat":
                     chat.publish(params.get("mode"))
                 elif method == "unpublish_chat":
@@ -664,6 +691,8 @@ class Root:
                     if method == "chat_signin":
                         url = chat.signin_link(params.get("account"), connection=params.get("connection"))
                     else:
+                        if not chat.running:
+                            raise EigenError("Start the built-in chat server first.", code="root.server.chat_not_running")
                         url = chat.url
                     self.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True,
                                            "result": {"url": url}}, record=False)
@@ -713,8 +742,9 @@ class Root:
                 spec = set_channel_max_open_chats(channel, params.get("max_open_chats"))
             state = read_channel_state(channel)
             channel_spec = spec or default_channel_spec(channel)
+            if chat and method in {"set_chat_hosting", "set_channel_service_url"} and not channel_spec.builtin:
+                chat.unpublish()
             credentials = channel_spec.credential_names()
-            managed = getattr(self, "builtin_chat", None) if channel_spec.builtin else None
             self.dispatcher.send_result(rid, {
                 "configured": spec is not None,
                 "token_present": channel_spec.builtin or all(
@@ -731,7 +761,7 @@ class Root:
                 "detail": state.get("detail", ""),
                 **({
                     "builtin": channel_spec.builtin,
-                    "sharing": managed.status() if managed and managed.running else None,
+                    "sharing": chat.status() if chat and channel_spec.builtin else None,
                     "memory": channel_spec.memory.to_dict(),
                     "embedding_models": embedding_model_choices(self.gateway, rid),
                 } if channel == CHAT_SERVER else {}),
@@ -757,6 +787,11 @@ class Root:
     def _handle_mcp(self, request: dict) -> None:
         rid = request.get("rid")
         try:
+            if self.server_running() and request.get("method") in {
+                "save_mcp_server", "review_mcp_server", "approve_mcp_server",
+            }:
+                raise EigenError("Stop the server before changing MCP settings or reviewing or approving tools.",
+                                 code="root.server.mcp_review_locked")
             result = self.mcp.handle(request.get("method"), request.get("params") or {}, rid)
         except EigenError as error:
             self.dispatcher.send_error(rid, str(error), code=error_code(error))
@@ -836,10 +871,12 @@ class Root:
             return
         try:
             error = None
+            graph = read_graph(self.dispatcher.graph_path)
+            _require_tool_reviews(graph, request.get("params") or {})
             if self.server_starter is not None:
-                error = self.server_starter()
+                error = self.server_starter(graph)
             else:
-                prepare_workflow_code(read_graph(self.dispatcher.graph_path))
+                prepare_workflow_code(graph)
         except WorkflowRefused as refused:
             self.dispatcher.send_error(rid, str(refused), problems=refused.problems, code=error_code(refused))
             return
@@ -862,6 +899,8 @@ class Root:
 
     def reset_project(self) -> dict:
         """Reset the project's files without leaving the managed proxy on stale mounts."""
+        if self.builtin_chat:
+            self.builtin_chat.close()
         if self.proxy is not None and self.proxy.managed:
             self.proxy.close()
         result = clear_project()
@@ -1181,7 +1220,6 @@ def serve_clients(
     request_ids = RequestIds(semagentic_home() / REQUEST_ID_FILE)
     conversations = ConversationSupervisors(
         service=root_services, relay=None, on_job_event=on_job_event, mint_rid=request_ids.next,
-        browser_attached=lambda: session is not None and session.dispatcher.attached,
     )
     # Before the relay starts, so a message from a chat frozen by the last run
     # of the server thaws it rather than starting a conversation beside it.
@@ -1202,23 +1240,14 @@ def serve_clients(
             raise EigenError("this workflow cannot run: " + "; ".join(problems), code="root.server.workflow_cannot_run")
         if schedule.task not in graph.scheduled_tasks():
             raise EigenError(f"no task in this workflow has the schedule '{schedule.name}'", code="root.server.no_task_workflow_schedule")
-        # Nobody is there to approve a tool call, whatever the workflow's mode.
         return conversations.run_scheduled(
             scheduled_message(schedule.name, scheduled_prompt(schedule, started_at)),
             schedule.task,
-            {"permissions": PERMISSION_AUTO},
             SCHEDULED_RUN_LIMIT_SECONDS,
         )
 
     def event_targets(channel: str) -> list:
-        """The chats an event is delivered in, for a server using ``channel``.
-
-        A chat service's are the chats it has admitted a message from, reached
-        only while its relay runs. The browser's is its most recently active
-        conversation, or a new one when it has none.
-        """
-        if channel == INPUT_LOCAL:
-            return [(BROWSER_CHANNEL, conversations.latest_browser_conversation() or new_browser_job_id())]
+        """Deliver to each admitted chat on the active relay channel."""
         if channel_running(channel):
             return [(channel, chat["conversation"]) for chat in read_chats(channel)]
         return []
@@ -1363,6 +1392,9 @@ def serve_clients(
                     raise EigenError("stop the server before turning memory on or off",
                                      code="root.server.memory_switch_running")
                 updated = set_channel_memory(CHAT_SERVER, data)
+                if was.enabled and not updated.memory.enabled:
+                    # A tunnel prepared for signed-in visitors must not become anonymous.
+                    builtin_chat.unpublish()
                 gateway.set_memory_embedding(updated.memory.embedding, rid)
                 if server_active:
                     arm_schedules()
@@ -1391,134 +1423,6 @@ def serve_clients(
                                      record=False)
         except EigenError as e:
             session.dispatcher.send_error(rid, str(e), code=error_code(e))
-
-    def route_browser_conversation(request: dict) -> None:
-        if session is None:
-            return
-        if request.get("method") == "workflow_approval_decision":
-            rid = request.get("rid")
-            params = request.get("params")
-            if (not isinstance(params, dict) or not isinstance(params.get("job_id"), str)
-                    or type(params.get("approval_id")) is not int or type(params.get("approved")) is not bool):
-                session.dispatcher.send_error(rid, "an approval decision needs a conversation, request and decision",
-                                              code="root.server.invalid_workflow_approval")
-                return
-            try:
-                conversations.answer_approval(params["job_id"], params["approval_id"], params["approved"])
-            except EigenError as e:
-                session.dispatcher.send_error(rid, str(e), code=error_code(e))
-                return
-            session.dispatcher.send_result(rid, {"accepted": params["approved"]})
-            return
-        if not server_active:
-            session.dispatcher.send_error(request.get("rid"), "start the server before beginning a chat",
-                                          code="root.server.workflow_not_running")
-            return
-        params = request.get("params") or {}
-        # Names one browser conversation among possibly several -- the job
-        # queue's own identity for it, and this process's conversation key on
-        # ``conversations`` right alongside a real channel's.
-        job_id = str(params.get("job_id") or "operator")
-        inputs = params.get("inputs") or {}
-        endpoints = list(inputs)
-        if len(endpoints) > 1:
-            session.dispatcher.send_error(request.get("rid"), "a server conversation has one open input",
-                                          code="root.server.not_one_open_input")
-            return
-        if endpoints:
-            values = inputs[endpoints[0]]
-            values = values if isinstance(values, list) else [values]
-            text = "\n".join(str(value) for value in values)
-            endpoint = str(endpoints[0])
-        else:
-            open_inputs = read_graph().open_inputs()
-            if len(open_inputs) != 1:
-                session.dispatcher.send_error(request.get("rid"), "this workflow does not have exactly one open input",
-                                              code="root.server.not_one_open_input")
-                return
-            text = ""
-            endpoint = open_inputs[0]
-        rid = request.get("rid")
-        message = InboundMessage(
-            channel="browser",
-            conversation=job_id,
-            sender="operator",
-            message_id=f"browser-{rid}",
-            text=text,
-            sender_label="operator",
-        )
-        if conversations.typed_into_call(message):
-            session.dispatcher.send_result(rid, {"job_id": job_id, "in_call": True})
-            return
-        # Answered once the pass is accepted, not when it ends. What the pass
-        # does, its end included, reaches the page as updates to the job, the
-        # same way a channel job's do.
-        try:
-            task = read_graph().nodes.get(endpoint.partition(":")[0])
-            if task is not None and task.voice_model:
-                raise EigenError("this task works only on a call. Press Call to talk to it", code="root.server.voice_task_call_only")
-            conversations.submit(message, endpoint, rid)
-        except EigenError as e:
-            session.dispatcher.send_error(rid, str(e), code=error_code(e))
-            return
-        session.dispatcher.send_result(rid, {"job_id": job_id})
-
-    def call_info(rid, graph, node: str) -> None:
-        """What the page needs before it opens the microphone: the audio's rates."""
-        spec = graph.nodes.get(node)
-        provider = live_provider_class(spec.voice_model) if spec is not None else None
-        if provider is None:
-            session.dispatcher.send_error(rid, "this task's voice model is not one this build has", code="root.server.unknown_voice_model")
-            return
-        session.dispatcher.send_result(rid, {
-            "node": node,
-            "input_rate": provider.input_rate, "output_rate": provider.output_rate,
-        })
-
-    def handle_call(request: dict) -> None:
-        if session is None:
-            return
-        rid = request.get("rid")
-        job_id = str((request.get("params") or {}).get("job_id") or "")
-        if request.get("method") == "end_call":
-            conversations.hang_up(job_id, rid)
-            session.dispatcher.send_result(rid, {"job_id": job_id})
-            return
-        node = str((request.get("params") or {}).get("node") or "")
-        if request.get("method") == "call_info" and node:
-            # A Test session can place a call with the server stopped.
-            call_info(rid, read_graph(), node)
-            return
-        if not server_active:
-            session.dispatcher.send_error(rid, "start the server before starting a call", code="root.server.workflow_not_running")
-            return
-        graph = read_graph()
-        voice = sorted(graph.voice_tasks() & graph.conversation_tasks())
-        if not voice:
-            session.dispatcher.send_error(rid, "no task in this workflow takes voice calls", code="root.server.no_voice_task")
-            return
-        if request.get("method") == "call_info":
-            call_info(rid, graph, voice[0])
-            return
-        message = InboundMessage(
-            channel="browser",
-            conversation=job_id,
-            sender="operator",
-            message_id=f"browser-{rid}",
-            text="",
-            sender_label="operator",
-        )
-        # One call at a time per conversation. A call started during a pass waits
-        # for it, like a message would.
-        try:
-            conversations.submit(message, "", rid, call=voice[0])
-        except EigenError as e:
-            session.dispatcher.send_error(rid, str(e), code=error_code(e))
-            return
-        session.dispatcher.send_result(rid, {"job_id": job_id, "node": voice[0]})
-
-    def call_audio(params: dict) -> None:
-        conversations.call_audio(str(params.get("job_id") or ""), params.get("data"))
 
     def end_conversation(job_id: str, rid: Optional[int]) -> None:
         conversations.end_job(job_id, rid)
@@ -1561,6 +1465,9 @@ def serve_clients(
             relay.send_content(event, result)
 
     def on_relay_event(event: dict) -> None:
+        if event.get("type") in ("visitor_audio", "visitor_hangup"):
+            conversations.visitor_call_frame(event)
+            return
         if event.get("type") == "content_request":
             # The relay reader also carries messages and end markers.
             slots = tile_reads if event.get("tile") else map_reads
@@ -1586,8 +1493,11 @@ def serve_clients(
         # Use the same single open input that ChannelDriver routes messages to.
         inputs = graph.open_inputs()
         task_name = inputs[0].partition(":")[0] if len(inputs) == 1 else ""
+        task = graph.nodes.get(task_name)
+        provider = live_provider_class(task.voice_model) if task and task.voice_model else None
+        voice = {"input_rate": provider.input_rate, "output_rate": provider.output_rate} if provider else None
         builtin_chat.start(require_signin=chat.memory.enabled, interactive_maps=chat.rendering == "html",
-                           task_name=task_name)
+                           task_name=task_name, voice=voice)
 
     def configure_channels() -> None:
         nonlocal session, channel_driver, relay_channels
@@ -1599,7 +1509,6 @@ def serve_clients(
                 session = _new_served_session(
                     gateway,
                     proxy,
-                    route_browser_conversation,
                     end_conversation,
                     start_server,
                     stop_server,
@@ -1614,9 +1523,6 @@ def serve_clients(
                     schedule_handler=handle_schedule,
                     server_running=lambda: server_active,
                     workflow_saved=workflow_saved,
-                    call_handler=handle_call,
-                    call_audio=call_audio,
-                    on_detach=conversations.deny_unattended_approvals,
                     memory_handler=handle_memory,
                     builtin_chat=builtin_chat,
                 )
@@ -1639,20 +1545,20 @@ def serve_clients(
             relay_channels = _configure_relay(relay, proxy, relay_tokens, active=server_active,
                                               chat_socket=builtin_chat.relay_socket if use_builtin else "")
         finally:
+            # An editor attaching while stopped must leave a prepared tunnel alone.
             # Tell the relay to stop polling before closing its private socket.
-            if not use_builtin:
+            if not use_builtin and builtin_chat.process is not None:
                 builtin_chat.close()
 
-    def start_server() -> Optional[str]:
+    def start_server(graph: GraphSpec) -> Optional[str]:
         nonlocal server_active
         # Workflow validation and schedule setup must succeed before the
         # server can take input.
-        graph = read_graph()
         # A task whose files or index are not here would run without what its
         # author gave it, and nothing in its answers would say so. A channel
         # that cannot connect would take no messages, and say so only in its
         # status line.
-        missing = source_problems(graph) + memory_problems(graph) + channel_problems(graph.settings.input)
+        missing = source_problems(graph) + chat_server_problems(graph) + channel_problems(graph.settings.input)
         if missing:
             raise WorkflowRefused(missing)
         conversations.wait_for_ended()
@@ -1666,7 +1572,8 @@ def serve_clients(
             scheduler.disarm()
             configure_channels()
             raise
-        remember_running(True)
+        remember_running(True, confirmed_bash=tuple(sorted(name for name, tool in grants_needing_review(graph)
+                                                         if tool == "Bash")))
         return None
 
     def stop_server(rid: Optional[int]) -> Optional[str]:
@@ -1679,8 +1586,7 @@ def serve_clients(
         compactor.stop()
         if channel_driver is not None:
             channel_driver.specs = {}
-        # Frozen rather than ended, browser and channel alike, so each carries
-        # on when its user next writes after the server restarts.
+        # Freeze chats so each carries on when its user next writes after restart.
         conversations.freeze_all(rid)
         configure_channels()
         return None
@@ -1696,7 +1602,7 @@ def serve_clients(
         conversations.wait_for_ended()
         return None
 
-    def resume_server() -> None:
+    def resume_server(previous: dict) -> None:
         """Start the server at launch if requested by ``--start``.
 
         If the keychain is locked or the workflow cannot run, report the
@@ -1713,6 +1619,10 @@ def serve_clients(
             return
         try:
             graph = read_graph()
+            _require_tool_reviews(graph, previous)
+            problems = chat_server_problems(graph) + channel_problems(graph.settings.input)
+            if problems:
+                raise WorkflowRefused(problems)
             if graph.settings.input == CHAT_SERVER:
                 chat = ensure_channel(CHAT_SERVER)
                 if chat.builtin:
@@ -1780,8 +1690,8 @@ def serve_clients(
             if passphrase_file is not None:
                 require_passphrase_store(gateway, request_ids.next(), passphrase_file)
                 unlock_with_file(passphrase_file, gateway, relay, request_ids.next())
-            if start and was_running():
-                resume_server()
+            if start and (previous := last_start()) is not None:
+                resume_server(previous)
             with _QuitKey(signals.request_stop) as quit_key:
                 configure_channels()
                 if session is not None:
@@ -1838,7 +1748,6 @@ def serve_clients(
                         session = _new_served_session(
                             gateway,
                             proxy,
-                            route_browser_conversation,
                             end_conversation,
                             start_server,
                             stop_server,
@@ -1853,9 +1762,6 @@ def serve_clients(
                             schedule_handler=handle_schedule,
                             server_running=lambda: server_active,
                             workflow_saved=workflow_saved,
-                            call_handler=handle_call,
-                            call_audio=call_audio,
-                            on_detach=conversations.deny_unattended_approvals,
                             memory_handler=handle_memory,
                             builtin_chat=builtin_chat,
                         )

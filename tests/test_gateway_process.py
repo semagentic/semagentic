@@ -65,7 +65,6 @@ def test_gateway_worker_describe_serves_the_credentialed_catalog():
         for row in rows:
             assert row["description"]
             assert row["input_schema"]["type"] == "object"
-            assert row["requires_approval"] is False
             assert row["parallelizable"] is True
     finally:
         gw.close(rid=0)

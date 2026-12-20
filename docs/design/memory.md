@@ -24,9 +24,8 @@ preferences and past orders.
 Each served project runs one workflow (§1.8), so memory kept under a project
 is per user and per workflow. Seven rules bound the design:
 
-1. **Chat server channel only, and off until the operator turns it on.** The
-   browser's Chat channel, Telegram, Discord, Slack, group chats and scheduled
-   chains never get memory. The operator chooses **Yes — agent chats and remembers users**
+1. **Chat server channel only, and off until the operator turns it on.** Telegram,
+   Discord, Slack, group chats and scheduled chains never get memory. The operator chooses **Yes — agent chats and remembers users**
    under **Agent > Interaction**. The project stores that permission with the
    channel's settings in `.semagentic/channels/chat_server/config.json`.
    Opening someone else's `workflow.yaml` never turns memory on. A project file
@@ -98,9 +97,13 @@ to start until the task has instructions or memory is switched off.
 
 ### Built-in sign-in
 
-In the **Open chat …** dialog the operator verifies a visitor and supplies
-a stable account ID. A fresh random code goes over the managed container's
-control pipe. SQLite keeps only its hash. A reusable link expires 24 hours
+The operator verifies a visitor and supplies a stable account ID in the
+**Open chat …** dialog or on the Chat server channel page. Both share
+the latest remote sign-in link for that account within the editor tab.
+When the operator creates a link, a fresh random code goes over the managed
+container's control pipe. While the workflow is stopped, a short-lived
+container handles the issue or revocation without opening any chat sockets.
+SQLite keeps only the code's hash. A reusable link expires 24 hours
 after issue. Issuing another for that account invalidates the previous link.
 The page reads the URL fragment, removes it from history and exchanges the
 code by POST for a random, secure, HTTP-only session cookie. Each redemption
@@ -181,9 +184,9 @@ search and compare it with ordinary tools.
 ```
 
 **The profile** is one Markdown file, rewritten whole. Its default cap is 4,000
-characters. It is read once when the interactive task's session starts and
-placed in its system prompt. The prompt then stays the same for every turn of
-the conversation, so prompt caching works.
+characters. The runtime reads it once per typed session or voice call for
+the system prompt. The prompt stays the same between turns, so prompt caching
+works. Redialing in the same chat loads the current profile.
 
 When a live chat starts with an empty profile, the gateway includes a
 **Recent saved facts** section if any facts qualify. It selects the five
@@ -308,7 +311,6 @@ task chain (§1.9).
      `MemoryListRecent`, `MemorySave`, `MemoryForget` and
      `MemoryUpdateProfile`. It has no `Emit`, no edges, no `PublishFiles`, and
      no web, shell or MCP tools.
-   - It runs in `auto`, because nobody is there to approve.
    - It runs for at most 30 minutes.
 
    The compaction task rewrites the profile, uses consistent categories, merges
@@ -436,7 +438,7 @@ Gateway (worker.py, gateway/memory.py)
   ▼
 Interactive task's sandbox (runtime/server.py)
   • adds the advertised memory tools to its allowed tools
-  • fetches the # User memory section once per session, for the system prompt
+  • fetches the # User memory section once per typed session or voice call
   • has no memory mount and never sees the account or email
 ```
 
@@ -539,8 +541,9 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 ### Runtime (`runtime/server.py`)
 
 - `start_session` adds the advertised memory tools to `cfg.allowed_tools`, as
-  `_include_code_grant` does. It fetches the `# User memory` section once with
-  `GatewayLink.memory_context` and passes it to `build_system_prompt`.
+  `_include_code_grant` does. The runtime fetches the `# User memory` section
+  through `GatewayLink.memory_context` at typed session start or when
+  `LiveCall.run` starts a call.
 - `build_system_prompt` puts the task's system prompt first, then that
   section.
 
@@ -568,7 +571,8 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   The last pass's outcome comes from `list_schedules`, under
   the reserved name `:compaction`.
 - **System > Visitors** appears when any visitor has a saved fact or a
-  nonempty profile. It lists each account label or email. The document viewer
+  nonempty profile, including while a call is in progress. It lists each
+  account label or email. The document viewer
   opens the editable profile first. It lists facts by category and text,
   supports filtering, and reads the original Markdown on demand
   for raw view. Root looks up the visitor by ID and reads the fact by ID
@@ -647,7 +651,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 
 | Source | How it reaches the model | What it is for |
 | --- | --- | --- |
-| Profile | Included once in the session prompt | Stable details useful in most conversations |
+| Profile | Included once per typed session or voice call | Stable details useful in most conversations |
 | User facts | Recent facts when the profile is empty, plus `MemorySearch` | Personal history relevant to this turn |
 | Task documents | Selected by `DocumentSearch` | Reference material supplied by the workflow author |
 

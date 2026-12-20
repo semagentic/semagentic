@@ -3,8 +3,8 @@
 A conversation with no child supervisor behind it is *saved*, and is one of two
 kinds. A *frozen* one carries on when its user next writes: a conversation
 that waited too long for its user, or one running when the server stopped
-or the project shut down. An *ended* one takes no more messages: a browser
-conversation its user ended, or a frozen one whose user did not come back within the
+or the project shut down. An *ended* one takes no more messages. Its user
+ended the chat or did not come back within the
 workflow's ``suspended_timeout_minutes``. A channel user's next message after
 that starts a new conversation. Both keep their whole
 folder under ``conv/``, because what a conversation is includes whatever its
@@ -65,9 +65,9 @@ from ..graph.workflow_settings import DEFAULT_MAX_SAVED_CONVERSATIONS, DEFAULT_S
 from ..mcp.apps import MAPBOX_APP_URI
 from ..mcp.spec import split_tool_name
 from ..relay.message import InboundMessage, OutboundImage, OutboundMessage
-from ..relay.spec import CHAT_SERVER
+from ..relay.spec import ADMIT_ANYONE, CHAT_SERVER
 from ..runtime.errors import EigenError, MemoryIdentityError
-from ..supervisor.channel_store import read_chats
+from ..supervisor.channel_store import read_channel_config, read_chats
 from ..supervisor.media import MediaStore
 from ..supervisor.workspace import authored_graph_file, conversations_root, snapshot_graph
 from ..system_settings import system_settings
@@ -97,8 +97,7 @@ _STOP_WAIT_SECONDS = 30.0
 # not a chat service: nothing is sent back through the relay.
 SCHEDULE_CHANNEL = "schedule"
 
-# The channel of a conversation in the browser's chat. Its conversation key is
-# the job id the page gave it.
+# Saved editor transcripts keep their original job IDs and have no relay.
 BROWSER_CHANNEL = "browser"
 
 
@@ -109,9 +108,6 @@ class _Pending:
     # The rid root gave this message when it arrived.
     rid: int
     replied: bool = False
-    # Settings the pass runs with on top of each task's own, such as the
-    # permission mode every scheduled run takes.
-    config: Optional[dict] = None
     # A scheduled pass's: the task its schedule starts. Empty for a conversation's.
     chain: str = ""
     # A pass an event started: the tasks it wakes, given the message's text as
@@ -119,8 +115,9 @@ class _Pending:
     wake: tuple = ()
     # A pass that is a voice call: the task it is on. It stays open until the call ends.
     call: str = ""
-    # Whether the conversation ends when this pass does, because the user hung up.
-    end_when_done: bool = False
+    call_started: bool = False
+    disconnected: bool = False
+    next_access_check: float = 0
     maps: list[str] = field(default_factory=list)
     map_error: bool = False
 
@@ -147,13 +144,12 @@ class ConversationSupervisors:
     """Start, freeze, thaw and route one isolated workflow supervisor per conversation."""
 
     def __init__(self, *, service, relay, process_factory=SupervisorProcess, on_job_event=None, mint_rid=None,
-                 on_scheduled_outcome=None, on_events=None, browser_attached=None):
+                 on_scheduled_outcome=None, on_events=None):
         self.service = service
         self.relay = relay
         self.interactive_maps = False
         self.process_factory = process_factory
         self.on_job_event = on_job_event
-        self.browser_attached = browser_attached or (lambda: False)
         # Told what became of each scheduled run, by schedule name, outcome and detail.
         self.on_scheduled_outcome = on_scheduled_outcome
         # Given the events raised by what a pass did, such as a task's
@@ -366,6 +362,9 @@ class ConversationSupervisors:
             job = self._jobs.get(self._job_of.get(key, ""))
             if job is None:
                 return
+            if event.get("type") == "call_requested" and message.starts_call:
+                job.update(prompt="Voice call", sender_label=message.sender_label,
+                           conversation_label=message.conversation_label)
             if event.get("type") == "workflow_prompt":
                 # A browser job is listed as the message that started it:
                 # later messages are passes within it, not a new subject. A
@@ -380,7 +379,6 @@ class ConversationSupervisors:
                 job["status"] = "running"
             elif event.get("type") == "pass_complete":
                 job["status"] = "running" if self._queues[key] else "waiting_for_input"
-                job.pop("approval", None)
             if status is not None:
                 job["status"] = status
             job["last_active"] = time.time()
@@ -389,7 +387,7 @@ class ConversationSupervisors:
             folder = self._folders.get(job["job_id"])
             if folder is not None:
                 _append_transcript(folder, event)
-                if event.get("type") == "workflow_prompt":
+                if event.get("type") in ("workflow_prompt", "call_requested"):
                     _write_record(folder, job, message.conversation)
 
     def _end_job(self, key: tuple[str, str]) -> None:
@@ -398,7 +396,6 @@ class ConversationSupervisors:
             if job is None:
                 return
             job["status"] = "ended"
-            job.pop("approval", None)
             job["ended"] = time.time()
             job["last_active"] = job["ended"]
             self._publish(job)
@@ -417,7 +414,7 @@ class ConversationSupervisors:
                 "channel": job["channel"], "sender_label": job["sender_label"],
                 "conversation_label": job["conversation_label"], "status": job["status"],
                 "started": job["started"], "ended": job["ended"], "last_active": job["last_active"],
-                "approval": job.get("approval"), **fields,
+                **fields,
             })
 
     def _remove(self, job_id: str) -> None:
@@ -508,7 +505,6 @@ class ConversationSupervisors:
                         job = self._jobs.get(self._job_of[key])
                         if job is not None:
                             job["suspended"] = None
-                            job.pop("approval", None)
         pending = _Pending(message, endpoint, rid, wake=tuple(wake), call=call)
         if call:
             self._job_event(message, {"type": "call_requested"}, status="running")
@@ -529,57 +525,54 @@ class ConversationSupervisors:
             return None
         return user_for_message(message, wake=wake)
 
-    def _open_call(self, job_id: str) -> Optional[SupervisorProcess]:
-        """The child of the browser conversation ``job_id`` if it has a voice call open."""
-        child = self._children.get((BROWSER_CHANNEL, job_id))
-        pending = self._pending.get(child) if child is not None else None
-        return child if pending is not None and pending.call else None
-
-    def call_audio(self, job_id: str, data) -> None:
-        """Pass one frame of the page's audio to the call. With no call open it goes nowhere."""
-        child = self._open_call(job_id)
-        if child is not None:
-            child.call_frame({"method": "call_audio", "params": {"data": data}, "unlogged": True})
-
-    def hang_up(self, job_id: str, rid: Optional[int] = None) -> None:
-        """End the voice call of ``job_id``, and with it the conversation.
-
-        The conversation ends when the pass does, not now. Stopping the child now
-        would discard what the call's tasks are still working on and what they
-        publish when the pass finishes.
-        """
-        key = (BROWSER_CHANNEL, job_id)
-        queued = self._queues.get(key)
-        if queued:
-            self._queues[key] = deque(pending for pending in queued if not pending.call)
+    def visitor_call_frame(self, event: dict) -> None:
+        """Bind audio and disconnects to the exact admitted call, even across redials."""
+        key = (CHAT_SERVER, event["conversation"])
         child = self._children.get(key)
-        pending = self._pending.get(child) if child is not None else None
-        if pending is None:
-            self.end(*key, rid=rid)
+        pending = self._pending.get(child)
+        marker = event["message_id"]
+        if not pending or not pending.message.starts_call or pending.message.message_id != marker:
+            if event["type"] == "visitor_hangup" and key in self._queues:
+                self._queues[key] = deque(p for p in self._queues[key]
+                                          if not (p.message.starts_call and p.message.message_id == marker))
             return
-        pending.end_when_done = True
-        if pending.call:
-            child.call_frame({"method": "call_end"})
+        if pending.disconnected:
+            return
+        hangup = event["type"] == "visitor_hangup"
+        if not hangup and time.monotonic() >= pending.next_access_check:
+            # Admission can change mid-call. Check it at most once a second
+            # instead of reading the project settings for every audio frame.
+            pending.next_access_check = time.monotonic() + 1
+            try:
+                spec = read_channel_config(CHAT_SERVER)
+            except EigenError:
+                spec = None
+            if not (child.is_running() and spec and spec.builtin and (
+                spec.admission == ADMIT_ANYONE or pending.message.sender in spec.allow_from
+            )):
+                self.relay.send_call(pending.message, ended=True)
+                hangup = True
+        if hangup:
+            pending.disconnected = True
+            if pending.call_started:
+                child.call_frame({"method": "call_end"})
+        elif pending.call_started:
+            child.call_frame({"method": "call_audio", "params": {"data": event["data"]}, "unlogged": True})
 
     def typed_into_call(self, message: InboundMessage) -> bool:
         """Give a typed message to the conversation's open call. False if it has none."""
-        child = self._open_call(message.conversation) if message.channel == BROWSER_CHANNEL else None
-        if child is None:
+        child = self._children.get((message.channel, message.conversation))
+        pending = self._pending.get(child)
+        if not pending or not pending.call or pending.disconnected:
+            return False
+        if (
+            not pending.call_started or not pending.message.starts_call or message.user_account != pending.message.user_account
+        ):
             return False
         self._job_event(message, {"type": "workflow_prompt", "text": message.text,
                         "origin": {"channel": message.channel, "sender_label": message.sender_label}})
         child.call_frame({"method": "call_input", "params": {"text": message.text}})
         return True
-
-    def latest_browser_conversation(self) -> str:
-        """The browser conversation most recently active that has not ended, or "" when there is none."""
-        with self._jobs_lock:
-            found = [
-                (self._jobs[job_id]["last_active"], conversation)
-                for (channel, conversation), job_id in self._job_of.items()
-                if channel == "browser" and job_id in self._jobs
-            ]
-        return max(found)[1] if found else ""
 
     def _existing_folder(self, key: tuple[str, str], child: Optional[SupervisorProcess]) -> Optional[Path]:
         """The folder a conversation already has: a frozen one's, or that of a child that died."""
@@ -611,21 +604,21 @@ class ConversationSupervisors:
             params["inputs"] = {}
             params["wake"] = list(pending.wake)
             params["opening"] = message.text
-        if pending.config:
-            params["config"] = dict(pending.config)
         key = (message.channel, message.conversation)
         submitted = self._refresh_publishers(key, child)
         if submitted:
             submitted = child.run_graph({"method": "run_graph", "params": params}, pending.rid)
         if not submitted:
             self._pending.pop(child, None)
+            if message.starts_call:
+                self.relay.send_call(message, ended=True)
             if key in self._scheduled:
                 self._finish_scheduled(key, OUTCOME_FAILED, "the run's supervisor did not accept its pass")
                 return
             self._notice(message, "Could not start your request. Please try again.", status="waiting_for_input")
             self._arm_idle(key)
             return
-        if _is_chat(message.channel) and not pending.wake:
+        if _is_chat(message.channel) and not pending.wake and not pending.call:
             self._notice(message, "Working on your request.")
 
     def _refresh_publishers(self, key: tuple[str, str], child: SupervisorProcess) -> bool:
@@ -710,22 +703,23 @@ class ConversationSupervisors:
             self._idle_seconds.pop(key, None)
             child = self._retire(key, rid)
             if child is not None:
-                self._pending.pop(child, None)
-                self._queues.pop(key, None)
+                self._drop_passes(key, child)
             elif key not in self._job_of:
                 return
             self._end_job(key)
             self._trim()
 
-    def end_job(self, job_id: str, rid: Optional[int] = None) -> None:
-        """End the conversation ``job_id`` names, from the browser or a channel.
+    def _drop_passes(self, key, child):
+        for pending in (self._pending.pop(child, None), *self._queues.pop(key, ())):
+            if pending and pending.message.starts_call:
+                self.relay.send_call(pending.message, ended=True)
 
-        A browser job is named after its conversation. A channel job is named
-        after its folder, so its conversation is looked up.
-        """
+    def end_job(self, job_id: str, rid: Optional[int] = None) -> None:
+        """End the chat or scheduled run selected in History."""
         with self._jobs_lock:
-            key = next((key for key, held in self._job_of.items() if held == job_id), ("browser", job_id))
-        self.end(*key, rid=rid)
+            key = next((key for key, held in self._job_of.items() if held == job_id), None)
+        if key is not None:
+            self.end(*key, rid=rid)
 
     def _freeze(self, key: tuple[str, str], rid: Optional[int] = None) -> None:
         """Stop a channel conversation's child, and keep its folder for the user's next message.
@@ -741,14 +735,12 @@ class ConversationSupervisors:
             child = self._retire(key, rid)
             if child is None:
                 return
-            self._pending.pop(child, None)
-            self._queues.pop(key, None)
+            self._drop_passes(key, child)
             with self._jobs_lock:
                 job = self._jobs.get(self._job_of.get(key, ""))
                 folder = None
                 if job is not None:
                     job["status"] = "frozen"
-                    job.pop("approval", None)
                     job["suspended"] = time.time()
                     self._publish(job)
                     folder = self._folders.get(job["job_id"])
@@ -783,8 +775,7 @@ class ConversationSupervisors:
         """Start the cutoff for a conversation now waiting for its user.
 
         Only when nothing is running or queued, which is why the callers are
-        the places a pass ends. Browser and channel conversations alike: the
-        cutoff freezes, which loses nothing.
+        the places a pass ends. The cutoff freezes the conversation.
         """
         seconds = self._idle_seconds.get(key)
         # None once the conversation has ended or frozen, which a pass
@@ -990,54 +981,14 @@ class ConversationSupervisors:
             return candidate
         raise EigenError("could not allocate a unique execution root", code="root.conversations.could_not_allocate_unique")
 
-    def _workflow_approval(self, child: SupervisorProcess, frame: dict) -> None:
-        approval = frame["event"]
-        with self._jobs_lock:
-            pending = self._pending.get(child)
-            if pending is not None and pending.rid == frame["rid"] and pending.message.channel == BROWSER_CHANNEL:
-                key = (BROWSER_CHANNEL, pending.message.conversation)
-                job = self._jobs.get(self._job_of.get(key, ""))
-                if job is not None and self._children.get(key) is child and self.browser_attached():
-                    job["approval"] = approval
-                    self._publish(job)
-                    if self.browser_attached():
-                        return
-                    # Publishing can discover that the connection has gone.
-                    del job["approval"]
-                    self._publish(job)
-        child.answer_approval(approval["approval_id"], False)
-
-    def answer_approval(self, job_id: str, approval_id: int, approved: bool) -> None:
-        with self._jobs_lock:
-            job = self._jobs.get(job_id)
-            approval = job.get("approval") if job is not None else None
-            child = self._children.get((BROWSER_CHANNEL, job_id))
-            if child is None or approval is None or approval["approval_id"] != approval_id:
-                raise EigenError("this approval is no longer pending", code="root.conversations.no_pending_approval")
-            if not child.answer_approval(approval_id, approved):
-                raise EigenError("could not send the approval decision to the conversation",
-                                 code="root.conversations.approval_send_failed")
-            del job["approval"]
-            self._publish(job)
-
-    def deny_unattended_approvals(self) -> None:
-        with self._jobs_lock:
-            if self.browser_attached():
-                return
-            for job_id, job in self._jobs.items():
-                approval = job.pop("approval", None)
-                if approval is not None:
-                    child = self._children.get((BROWSER_CHANNEL, job_id))
-                    if child is not None:
-                        child.answer_approval(approval["approval_id"], False)
-                    self._publish(job)
-
     def _visitor_event(self, pending: _Pending, event: dict) -> dict:
         """Publish only the interactive task's renders when that turn sends a reply."""
         event = dict(event)
         event.pop("published_maps", None)
         event.pop("visitor_map", None)
         node = event.get("node")
+        if pending.message.starts_call and node == pending.call:
+            self._visitor_voice_event(pending, event)
         if not self.interactive_maps or not node or pending.endpoint != f"{node}:input":
             return event
         kind = event.get("type")
@@ -1066,6 +1017,24 @@ class ConversationSupervisors:
             pending.maps, pending.map_error = [], False
         return event
 
+    def _visitor_voice_event(self, pending, event):
+        message = pending.message
+        kind = event.get("type")
+        if kind == "call_started":
+            pending.call_started = True
+            if pending.disconnected:
+                child = self._children.get((message.channel, message.conversation))
+                if child:
+                    child.call_frame({"method": "call_end"})
+            else:
+                self.relay.send_call(message, started=True)
+        elif kind == "call_said" and event.get("role") in ("user", "model") and event.get("text"):
+            self.relay.send(OutboundMessage(message.channel, message.conversation, str(event["text"]),
+                                           reply_to=message.reply_to, visitor_speech=event["role"] == "user"))
+        elif kind == "call_ended":
+            pending.disconnected = True
+            self.relay.send_call(message, ended=True)
+
     def visitor_map(self, conversation: str, key: str) -> dict:
         """Resolve a publication in the current chat, including while frozen."""
         with self._jobs_lock:
@@ -1081,9 +1050,6 @@ class ConversationSupervisors:
         raise EigenError("Map is no longer available in this chat.", code="root.conversations.map_unavailable")
 
     def _event(self, child: SupervisorProcess, frame: dict) -> None:
-        if frame.get("type") == "workflow_approval":
-            self._workflow_approval(child, frame)
-            return
         if frame.get("type") == "call_audio":
             self._call_audio_out(child, frame)
             return
@@ -1110,11 +1076,13 @@ class ConversationSupervisors:
                     self._finish_scheduled(key, outcome, detail, ran=_ran(event.get("result")))
                     return
                 self._finish_pass(key, child, pending, event.get("result"))
-                if _is_chat(message.channel) and not pending.replied and not pending.wake:
+                if message.starts_call:
+                    if not pending.disconnected:
+                        self.relay.send_call(message, ended=True)
+                    if _pass_failure(event.get("result")):
+                        self._notice(message, "The voice call failed. Try again or ask the host to check the server.")
+                elif _is_chat(message.channel) and not pending.replied and not pending.wake:
                     self._notice(message, "This request finished without a reply. Please try again.")
-                if pending.end_when_done:
-                    self.end(*key, rid=pending.rid)
-                    return
                 queued = self._queues[key]
                 if queued:
                     self._run(child, queued.popleft())
@@ -1146,21 +1114,15 @@ class ConversationSupervisors:
             ))
 
     def _call_audio_out(self, child: SupervisorProcess, frame: dict) -> None:
-        """Pass what the call says to the page. Kept nowhere: the transcript is the record."""
+        """Relay audio only to the visitor who owns this call."""
         pending = self._pending.get(child)
-        if pending is None or self.on_job_event is None:
-            return
-        message = pending.message
-        job_id = self._job_of.get((message.channel, message.conversation))
-        if job_id is not None:
-            self.on_job_event({
-                "type": "call_audio", "job_id": job_id, "unlogged": True,
-                **{key: frame[key] for key in ("data", "clear") if key in frame},
-            })
+        if pending and pending.call and pending.message.starts_call and not pending.disconnected:
+            audio = {key: frame[key] for key in ("data", "clear") if key in frame}
+            self.relay.send_call(pending.message, **audio)
 
     # -- scheduled runs -------------------------------------------------------
 
-    def run_scheduled(self, message: InboundMessage, task: str, config: dict, limit_seconds: float) -> bool:
+    def run_scheduled(self, message: InboundMessage, task: str, limit_seconds: float) -> bool:
         """Start one run of ``task``'s chain for the schedule ``message`` names.
 
         False if the chain's last run has not finished. ``message`` comes from
@@ -1194,11 +1156,11 @@ class ConversationSupervisors:
             timer.start()
         self._job_event(message, {"type": "workflow_prompt", "text": message.text,
                         "origin": {"channel": message.channel, "sender_label": message.sender_label}})
-        self._run(child, _Pending(message, "", rid, config=config, chain=task))
+        self._run(child, _Pending(message, "", rid, chain=task))
         return True
 
     def run_compaction(self, message: InboundMessage, workflow: GraphSpec, binding: MemoryBinding,
-                       config: dict, limit_seconds: float) -> None:
+                       limit_seconds: float) -> None:
         """Run the scheduled compaction task with access to one user's memory.
 
         ``message`` comes from the ``schedule`` channel, as a scheduled run's
@@ -1222,7 +1184,7 @@ class ConversationSupervisors:
             timer.start()
         self._job_event(message, {"type": "workflow_prompt", "text": message.text,
                         "origin": {"channel": message.channel, "sender_label": message.sender_label}})
-        self._run(child, _Pending(message, "", rid, config=config, chain=task))
+        self._run(child, _Pending(message, "", rid, chain=task))
 
     def _run_limit_reached(self, key: tuple[str, str], seconds: float) -> None:
         minutes = round(seconds / SECONDS_PER_MINUTE)
@@ -1394,11 +1356,6 @@ def _ran(result) -> frozenset:
         node["node"] for node in (nodes if isinstance(nodes, list) else [])
         if isinstance(node, dict) and node.get("status") == "ok" and isinstance(node.get("node"), str)
     )
-
-
-def new_browser_job_id() -> str:
-    """A job id for a browser conversation root starts itself, in the form the page gives its own."""
-    return f"job-{secrets.token_hex(6)}"
 
 
 def _is_chat(channel: str) -> bool:

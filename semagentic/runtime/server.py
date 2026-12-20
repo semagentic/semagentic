@@ -30,7 +30,6 @@ from ..graph.task_code import CODE_TOOL
 from . import gateway_link
 from .agent import (
     Agent,
-    Approver,
     Notice,
     TextChunk,
     ThinkingChunk,
@@ -53,7 +52,6 @@ from .workspace_path import WorkspacePath
 @dataclass
 class SessionStatus:
     model: str
-    permissions: str
     provider_kind: str
     history_messages: int
     tool_names: List[str]
@@ -154,8 +152,7 @@ def build_system_prompt(
 
     ``memory`` is the ``# User memory`` section the gateway wrote for a node
     given one user's memory: what to remember, how, and that user's profile.
-    It follows the objective, and is read once per session, so the prompt
-    stays the same for every turn.
+    It follows the objective and stays the same for a typed session or one call.
 
     ``rendering`` is how the conversation's channel shows visuals, which the
     supervisor reads from the workflow's input. It is said here so the author
@@ -299,7 +296,11 @@ class RuntimeServer:
         # The memory tools the gateway offers this session, which no tool list names.
         self._memory_tools: List[str] = []
 
-    def start_session(self, cfg: AgentConfig, approver: Approver, gateway: GatewayLink, rid: int) -> None:
+    def memory_context(self, rid: int) -> str:
+        """Read the granted profile when a typed session or a new voice call begins."""
+        return self._gateway.memory_context(rid) if self._memory_tools else ""
+
+    def start_session(self, cfg: AgentConfig, gateway: GatewayLink, rid: int) -> None:
         self.stop_session()
         self.cfg = cfg
         self._gateway = gateway
@@ -334,10 +335,8 @@ class RuntimeServer:
         # Offered only when root gave this session a user's memory, and then
         # never named in the task's tool lists.
         self._memory_tools = [name for name in COMPACTION_TOOLS if self.gateway_catalog.has(name)]
-        memory = ""
         if self._memory_tools:
             self._include_memory_grant(cfg)
-            memory = gateway.memory_context(rid)
 
         agent = None
         if self.spec.kind is NodeKind.AGENT:
@@ -356,10 +355,10 @@ class RuntimeServer:
                     rendering=cfg.rendering,
                     published_dirs=cfg.published_dirs,
                     publish_dir=cfg.publish_dir,
-                    memory=memory,
+                    memory="" if self.spec.voice_model else self.memory_context(rid),
                 )
                 agent = Agent.build(
-                    cfg, system, self.registry, self.gateway_catalog, gateway, approver=approver,
+                    cfg, system, self.registry, self.gateway_catalog, gateway,
                 )
                 started = True
             finally:
@@ -435,12 +434,8 @@ class RuntimeServer:
         if self.node is None or self.cfg is None or self.spec is None:
             raise EigenError("session not started", code="runtime.server.session_not_started")
         tool_names = self.node.tool_names()
-        if self.spec.voice_model:
-            # A call has nobody to ask for an approval, so this says what a call has.
-            tool_names = [name for name in tool_names if self.node.agent.can_run_unattended(name, {})]
         return SessionStatus(
             model=self.cfg.model,
-            permissions=self.cfg.permissions,
             provider_kind=kind_from_model(self.cfg.model).value,
             history_messages=self.node.history_length(),
             tool_names=tool_names,

@@ -18,6 +18,7 @@ from ..secrets import (
 )
 from .channel_http import ChannelHttp, HttpResponse, private_chat_http
 from .channel_ws import ChannelSocket, ChannelWebSocket
+from .voice import VisitorCalls
 from .message import InboundMessage, OutboundMessage
 from .spec import DEFAULT_SECRET_KEYS, EXTRA_SECRET_KEYS, ChannelSpec, channel_key, channel_secret_keys, check_channel_credential
 
@@ -86,6 +87,7 @@ class Relay:
         self.log = log
         self._plugins: dict[str, ChannelPlugin] = {}
         self.content = None
+        self.calls = None
         self._stopping: dict[str, threading.Event] = {}
 
     def locked(self) -> bool:
@@ -102,7 +104,12 @@ class Relay:
         proxies: Optional[Mapping[str, str]] = None,
         chat_socket: str = "",
     ) -> None:
-        self.close()
+        # Reattaching the editor reconfigures the relay. Calls belong to
+        # the running chat server, whose private socket is stable.
+        keep = chat_socket if any(spec.builtin for spec in specs) else ""
+        self.close(keep_calls=keep)
+        if keep and not self.calls:
+            self.calls = VisitorCalls(keep, self.emit)
         cursors = cursors or {}
         proxies = proxies or {}
         for spec in specs:
@@ -163,7 +170,10 @@ class Relay:
                 raise
             self.emit({"type": "sent", "id": message.id, "ok": False, "error": str(e), "code": error_code(e)})
 
-    def close(self) -> None:
+    def close(self, *, keep_calls="") -> None:
+        if self.calls is not None and self.calls.path != keep_calls:
+            self.calls.close()
+            self.calls = None
         for event in self._stopping.values():
             event.set()
         self.content = None
@@ -173,6 +183,10 @@ class Relay:
         self._stopping.clear()
 
     def _deliver(self, message: InboundMessage) -> None:
+        if message.starts_call:
+            if self.calls is not None:
+                self.calls.open(message)
+            return
         self.emit(message.to_wire())
 
     def _checkpoint(self, spec: ChannelSpec, value: str) -> None:

@@ -261,7 +261,7 @@ class RecordingBackend(SandboxBackend):
         self.events = []
         self.start_error = start_error
 
-    def start_session(self, cfg, approver, gateway, rid: int, network=None):
+    def start_session(self, cfg, gateway, rid: int, network=None):
         self.events.append("start_session")
         if self.start_error is not None:
             raise self.start_error
@@ -282,7 +282,6 @@ class RecordingBackend(SandboxBackend):
         self.events.append("status")
         return SessionStatus(
             model="fake",
-            permissions="ask",
             provider_kind="openai",
             history_messages=0,
             tool_names=[],

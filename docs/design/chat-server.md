@@ -26,11 +26,11 @@ written §n.n are [semagentic-architecture.md](semagentic-architecture.md)'s.
 
 ## Built-in hosting
 
-New Chat server configurations use **Built-in**. Saved website
-configurations keep **External**. The separate **Chat** workflow input
-continues to serve the operator in the editor, including voice calls,
-tool approvals and interactive maps. Keep that input until the visitor
-channel supports voice and there is a migration for operator workflows.
+New workflows default to **Chat server** with **Built-in** hosting and
+**Anyone who can message it**. Access starts as **Local only**. Saved
+website configurations keep **External**. The built-in visitor page
+supports voice calls and interactive maps. Designers grant tools and
+test individual tasks in the editor.
 
 ```
 Preview tab ────► /chat/ on the editor port ─► visitor.sock ─┐
@@ -58,7 +58,7 @@ browser resolves it against the editor's origin, including any local port
 assigned by SSH or VS Code. For a loopback editor address the listener
 redirects the launch path to `chat-<project>.localhost` on that port.
 The visitor host serves only the matching preview and rejects editor
-assets and upgrades. Only there does the listener exchange the launch
+assets and editor WebSocket upgrades. Only there does the listener exchange the launch
 secret for a project-scoped, HTTP-only cookie and redirect to a clean URL. The
 visitor's chat cookie has its own lifetime. Shared sign-in links use the
 public HTTPS address. When memory is on, root starts the built-in server
@@ -89,15 +89,20 @@ stdio. The container handles relay HTTP requests on both paths. The relay reads 
 zero on first use because this queue belongs to the project from creation.
 
 **Remote sharing.** The operator clicks **Start sharing** or creates a
-visitor sign-in link with **Remote access** selected in **Open chat …**.
-The supervisor starts a temporary
-Cloudflare tunnel for the current run and reuses it across visitors.
-Only the public visitor socket gets a second loopback listener, on a
-system-assigned port. The tunnel forwards the visitor page and API to it.
+remote visitor sign-in link on the Chat server channel page or in
+**Open chat …**. Both show the same URL for copying. The sidebar's
+**Open chat** reuses a valid generated link.
+The supervisor can start a temporary Cloudflare tunnel before the workflow
+runs. It reserves a loopback port and uses the same project-specific path
+as the visitor server. Until the public socket is ready, the listener sends
+a fixed, uncached HTTP 503 response. It does no HTTP parsing. Once the chat
+container accepts the tunnel origin, the listener forwards bytes to
+`public.sock`. The URL and port stay the same across startup and visitors.
 `publish_chat` requires an explicit `temporary` mode so a request for a
 different hosting method cannot start a tunnel. Stopping sharing leaves
-local chat and the relay running. Stopping the workflow disables preview
-and closes the sharing port and tunnel. The editor stays available. Exports
+local chat and the relay running. Switching to external hosting, disabling
+memory or resetting the project cancels a prepared tunnel. Stopping the
+workflow disables preview and closes the sharing port and tunnel. The editor stays available. Exports
 carry the hosting choice and exclude live sharing grants, sessions, login
 links, the chat database and relay credentials.
 
@@ -125,6 +130,36 @@ replayed and copied replies. The browser stores only validated
 display preferences in a versioned local storage entry scoped by origin,
 project path and a digest of the account ID or the guest profile. Storage
 failure leaves in-memory preferences usable.
+
+**Voice calls.** When the sole interactive task uses a voice model, root
+passes the adapter's input and output sample rates to the container at
+startup. The session advertises them as `capabilities.voice`. The page
+opens the microphone on a click, then posts to `api/visitor/call` to
+establish the chat cookie and check sign-in and rate limits.
+
+The browser opens a WebSocket at the same path. The preview checks the
+launch cookie, host and origin and writes its own handshake. On the public
+socket the container checks the tunnel host and HTTPS origin and writes the
+handshake. The container resolves the visitor cookies, allows one call per
+chat and records a call request in the inbound queue. The message ID
+identifies this attempt, including when the visitor calls again in the same chat.
+
+The relay claims the live request on `relay.sock` with its chat and message
+IDs. Only a matching, unclaimed socket can start a call, so replaying the
+queue after a restart cannot dial the model. The container forwards bytes
+between the pair and rechecks the session and chat end marker during the call.
+The private socket reports the input rate. The relay accepts 40 milliseconds
+of mono PCM16 per frame, with a one-second burst allowance, and gives root
+the same scoped chat and account as for a typed message. Root checks admission
+and capacity before starting the call and rechecks admission once a second
+while receiving audio. The browser supplies only microphone samples on this socket.
+
+Audio, playback interruptions and call state use the live connection.
+Both speakers' transcripts travel as ordinary relay replies, keyed to the
+call request. A visitor speech row displays as the visitor's words while
+its outbound direction keeps it out of the relay's input queue. Ending
+the chat invalidates late replies through the usual message ID check.
+The external protocol has no call endpoint.
 
 **Interactive maps.** Built-in hosting with `rendering: html` advertises
 `interactive_maps: true` on the session endpoint. A map is one private
@@ -954,9 +989,9 @@ way. A message's `account` and `email` reach root and no further: root maps
 the account to an opaque user id and binds that user's memory to the
 conversation ([memory.md](memory.md)). No task sees the account or the email.
 
-**A visitor is a channel sender, and nothing more.** A visitor cannot approve
-a tool or change the workflow (§1.7). Approvals are not delivered into a chat
-(§9.1).
+**Visitors can influence how an agent uses its grants.** Only the designer
+can change a task's tool list. The agent can use those tools without an
+operator present.
 
 ## Inside the install
 
@@ -1067,7 +1102,6 @@ credit.
 - Chat server, Telegram, Discord and Slack each default to 100 concurrent
   chats. The owner can set **Max concurrent chats** to a whole number from
   1 to 1,000 on each channel.
-- The Direct chat channel is never capped. Only the owner uses it.
 
 The cap limits how many chats run at the same time. It does not limit what
 they spend over a day ([Decisions still open](#decisions-still-open)).
@@ -1108,7 +1142,7 @@ they spend over a day ([Decisions still open](#decisions-still-open)).
 | A visitor loads someone else's image | **Get an image** answers only for an image in the cookie's own chat |
 | The store's site sends the relay huge or malformed answers | the relay's size, count and id checks; its proxy identity reaches only the store's host |
 | The store's site is broken into | the attacker can read the chats and pose as any visitor. They still cannot approve a tool, change the workflow, or make the install reach any other host. This is the same exposure as a chat server such as Telegram. |
-| A visitor tries to talk the workflow into misusing a tool | not new to this channel: visitors are hostile input (§1.1), approvals stay with the owner (§1.7) |
+| A visitor tries to talk the workflow into misusing a tool | not new to this channel: visitors are hostile input (§1.1), limit each task to the tools visitors should be able to influence |
 | The relay restarts and asks again from an older cursor | the cursor is checkpointed after each message, so the gap is one message at most; root drops a message it has already seen |
 
 ## What the store is responsible for
@@ -1161,8 +1195,6 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
 
 - **Interactive maps on store websites.** The external widget accepts static
   images. Only the installed built-in visitor page hosts the Mapbox viewer.
-- **Approvals in the chat.** Approvals go to the owner, never to a visitor
-  (§9.1).
 - **Stores on site builders.** Their owners cannot run server code. Someone
   would have to run a chat server for them, speaking this same protocol.
   Nothing in the install would change.

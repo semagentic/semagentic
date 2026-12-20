@@ -38,9 +38,6 @@ class CodeTool(Tool):
     def input_schema(self) -> dict:
         return self.tool["inputSchema"]
 
-    def requires_approval(self, input: dict) -> bool:
-        return True
-
     def call(self, input: dict) -> str:
         reply = self.server.request("tools/call", {"name": self.tool["name"], "arguments": input})
         content = reply.get("content")

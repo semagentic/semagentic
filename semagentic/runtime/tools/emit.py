@@ -11,9 +11,8 @@ needs to know which node it belongs to and where that node's outbox is — both 
 which are session facts. A node with no output ports gets no Emit tool at all,
 which is the truthful thing to advertise.
 
-No approval. The one place it can write is the node's own outbox, which is the
-one place the node exists in order to write; asking the user to confirm each
-output would be asking them to confirm the work they scheduled.
+The editor includes Emit in the task's grants. It can write only to the
+node's own outbox.
 """
 
 from __future__ import annotations

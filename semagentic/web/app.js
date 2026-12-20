@@ -162,7 +162,6 @@ class Connection {
     this.nextId = 0;
     this.pending = new Map();   // id -> {resolve, reject}
     this.turn = null;           // {id, rid, onEvent, resolve, reject}
-    this.ignored = new Set();   // ids whose result is not awaited
     this.onShutdown = () => {};
     this.onClose = () => {};
     this.onDetached = () => {};  // another page took this session over
@@ -351,16 +350,6 @@ class Connection {
     return this.stream("run_turn", { prompt, node }, onEvent);
   }
 
-  /** Hand one prompt to a job. Answered once root accepts the pass.
-   *
-   * Not a streamed request: what the pass does reaches the page as updates to
-   * its job (`onJob`), so any number of jobs can run at once while the
-   * connection's one turn stays free for a task's Test session.
-   */
-  runGraph(params) {
-    return this.request("run_graph", params);
-  }
-
   /** Leave, without ending the session this page was watching.
    *
    * Closing a tab says nothing about the work: the session belongs to the
@@ -378,26 +367,9 @@ class Connection {
     }
   }
 
-  /** One frame of the microphone, for this job's voice call. Nothing answers it. */
-  sendCallAudio(jobId, data) {
-    if (!this.isOpen()) return;
-    this.socket.send(JSON.stringify({ method: "call_audio", params: { job_id: jobId, data }, unlogged: true }));
-  }
-
   sendTestCallAudio(node, data) {
     if (!this.isOpen()) return;
     this.socket.send(JSON.stringify({ method: "call_audio", params: { node, data }, unlogged: true }));
-  }
-
-  /** Answer an approval request. Its own result is acknowledgement, not news. */
-  sendApproval(approvalId, approved) {
-    const id = ++this.nextId;
-    this.ignored.add(id);
-    this._send({
-      id,
-      method: "approval_decision",
-      params: { approval_id: approvalId, approved: Boolean(approved) },
-    });
   }
 
   _dispatch(raw) {
@@ -453,11 +425,6 @@ class Connection {
 
     const id = msg.id;
 
-    if (id !== undefined && this.ignored.has(id)) {
-      if (msg.type === "result") this.ignored.delete(id);
-      return;
-    }
-
     const turn = this.turn;
     if (turn && id !== undefined && id === turn.id) {
       // Kept so a transcript read back later can be matched to this turn,
@@ -501,12 +468,7 @@ const el = (id) => document.getElementById(id);
  * disk, up to the workflow's saved-conversations limit, so this page keeps no
  * copy of its own.
  *
- * Its `jobId` is root's name for it. A browser job names itself, and that name
- * is also its conversation key. `channel` is null for a browser job and names
- * the channel otherwise, which is what the rest of the page asks: whether a
- * job is one this page can type into and end. `run` is null until a first
- * prompt has been sent — the queue entry exists before that, the conversation
- * does not.
+ * Root assigns each conversation and scheduled run a job ID.
  */
 function jobById(jobId) {
   return session.jobs.find((job) => job.jobId === jobId) || null;
@@ -518,22 +480,6 @@ function jobChannel(channel) {
 
 function newRun(prompt) {
   return { kind: "workflow", node: workflow.name, prompt, events: [], status: "running", error: null };
-}
-
-function newJob() {
-  const job = {
-    jobId: "job-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
-    channel: null,
-    run: null,
-    started: Date.now() / 1000,
-  };
-  session.jobs.push(job);
-  return job;
-}
-
-function beginJobRun(job, prompt) {
-  job.run = newRun(prompt);
-  return job.run;
 }
 
 /** Whether a job has no child supervisor behind it: frozen, or ended. */
@@ -585,14 +531,13 @@ function updateJob(frame) {
     return;
   }
   let job = jobById(frame.job_id);
-  if (!job) {
-    job = { jobId: frame.job_id, run: null };
+  const started = !job;
+  if (started) {
+    job = { jobId: frame.job_id, run: newRun("") };
     session.jobs.push(job);
   }
   // A run is created already "running", so a job's first frame saying the same
   // is still the news that it started, and counts as a change.
-  const started = !job.run;
-  if (started) job.run = newRun("");
   const statusChanged = started || job.run.status !== frame.status;
   if (statusChanged && frame.status === "ended") refreshRecentModels(session.conn);
   job.channel = jobChannel(frame.channel);
@@ -604,26 +549,24 @@ function updateJob(frame) {
   job.ended = frame.ended;
   job.lastActive = frame.last_active;
   job.run.status = frame.status;
-  const approvalChanged = job.approval?.approval_id !== frame.approval?.approval_id;
-  job.approval = frame.approval || null;
-  // Root sends no `call_ended` for a conversation it stops, and the microphone is still open.
-  if (statusChanged && (frame.status === "ended" || frame.status === "frozen") &&
-      typeof endCallFor === "function") endCallFor(frame.job_id);
   if (statusChanged) showServerState();
   const ev = frame.event;
-  if (job.channel && (ev?.type === "pass_complete" || (statusChanged && frame.status === "ended")) &&
-      (job.channel === MEMORY_CHANNEL ||
-       (job.channel === SCHEDULE_CHANNEL && job.conversationLabel === COMPACTION_SCHEDULE))) {
+  // A visitor can join and update their profile long before a voice call ends.
+  const completed = ev?.type === "pass_complete" || (statusChanged && frame.status === "ended");
+  const memoryWrite = ev?.type === "tool_result" && !ev.is_error &&
+    ["MemorySave", "MemoryUpdateProfile", "MemoryForget"].includes(ev.name);
+  if (job.channel && (
+    (job.channel === MEMORY_CHANNEL && (completed || memoryWrite || (started && view.panel === "users"))) ||
+    (completed && job.channel === SCHEDULE_CHANNEL && job.conversationLabel === COMPACTION_SCHEDULE)
+  )) {
     refreshVisitorMemory();
   }
   if (ev) {
-    // A local job is labelled by the message that started it; later messages
-    // are turns within it, not a new subject. A channel job is labelled by its
-    // latest message.
+    // Channel chats show the latest message. Saved transcripts without a
+    // channel keep their opening line.
     if (ev.type === "workflow_prompt" && (job.channel || !job.run.prompt)) job.run.prompt = ev.text;
     job.run.events.push({ type: "event", event: ev });
     if (ev.type === "pass_complete") refreshRecentModels(session.conn);
-    if (ev.type === "call_ended" && typeof endCallFor === "function") endCallFor(frame.job_id);
   }
   // Only what this frame changed is drawn again, and only where it is on
   // screen. A frame arrives for every event of every conversation, and drawing
@@ -631,10 +574,9 @@ function updateJob(frame) {
   // swallow a click that is half done.
   if (watching) {
     if (ev && session.workflowView) session.workflowView.handle(ev);
-    if (approvalChanged) paintJobApproval(job);
-    // Ending turns the chat read-only: the prompt box and End this chat go.
+    // Remove the End action once the conversation has ended.
     if (statusChanged && frame.status === "ended") renderDetail();
-    else if (statusChanged || approvalChanged) paintJobState(job);
+    else if (statusChanged) paintJobState(job);
   } else if (view.panel === "jobs") {
     refreshJobRow(job);
   }
@@ -642,9 +584,7 @@ function updateJob(frame) {
 
 /** Take up root's whole list, as `list_jobs` answers it.
  *
- * A job this page has newer news of than the snapshot keeps what it has. A
- * job the snapshot does not list is kept only if this page began it and has
- * not sent it a prompt yet, or heard of it after the snapshot was taken.
+ * Keep updates received after the snapshot was taken.
  */
 function restoreJobs(snapshot) {
   const present = new Set();
@@ -660,10 +600,10 @@ function restoreJobs(snapshot) {
     return { jobId: entry.job_id, channel: jobChannel(entry.channel), senderLabel: entry.sender_label,
       conversationLabel: entry.conversation_label,
       seq: entry.seq, revision: entry.revision, started: entry.started, ended: entry.ended,
-      lastActive: entry.last_active, approval: entry.approval || null, run };
+      lastActive: entry.last_active, run };
   }).filter(Boolean);
   const kept = session.jobs.filter((job) => !present.has(job.jobId) &&
-    (!job.run || job.revision > (snapshot.revision || 0)));
+    job.revision > (snapshot.revision || 0));
   session.jobs = [...jobs, ...kept];
   session.serverActive = snapshot.active === true;
 }
@@ -688,8 +628,7 @@ const session = {
   // The turn being streamed, held here rather than in the call that started it
   // so a chat panel rebuilt mid-turn can hand the turn its new nodes.
   view: null,
-  // Whether the server is active. Gates Begin chat: no job can be
-  // begun while this is false, though the ended ones can still be read.
+  // History stays available when the server is stopped.
   serverActive: false,
   serverTransition: false,
   // What root last said about each schedule: when it next comes due, and what
@@ -966,7 +905,6 @@ async function enterApp() {
       setState("working", "starting " + nodeFromUrl());
       session.status = await conn.request("start_session", {
         node: nodeFromUrl(),
-        config: { permissions: workflow.permissions },
       });
       session.node = session.status.node || nodeFromUrl();
       adoptExistingNode(session.node);
@@ -1246,7 +1184,6 @@ class TurnView {
       case "output":         return this._output(ev.output || {});
       case "notice":         return;
       case "turn_done":      return this._done(ev);
-      case "approval_request": return this._approval(ev);
       case "call_started":   return this._plain("Call started", "system");
       case "call_ended":     return this._plain("Call ended", "system");
       case "call_failed":    return this._plain(serverErrorText(ev.detail, ev.code || ""), "system bad");
@@ -1462,69 +1399,6 @@ class TurnView {
     div.append(body);
     append(div);
   }
-
-  /** The one event that is a question rather than a report.
-   *
-   * The turn is blocked in the supervisor until this is answered, which is why
-   * the card replaces itself with the verdict: an approval that looks
-   * answerable twice would leave the user waiting on a decision already made.
-   */
-  _approval(ev) {
-    this._reset();
-    append(approvalCard(ev, this.nodeName, (approved) => session.conn.sendApproval(ev.approval_id, approved)));
-  }
-}
-
-function approvalCard(ev, node, answer) {
-  const card = document.createElement("div");
-  card.className = "approval";
-  if (node) {
-    const label = document.createElement("div");
-    label.className = "msg-label";
-    label.textContent = node;
-    card.append(label);
-  }
-
-  const head = document.createElement("div");
-  head.className = "head";
-  head.append(iconEl("alert-triangle"), document.createTextNode(`Approve ${ev.tool_name || "tool"}?`));
-
-  const detail = document.createElement("pre");
-  const input = ev.input && typeof ev.input === "object" ? ev.input : {};
-  detail.textContent = ev.tool_name === "Bash" && typeof input.command === "string"
-    ? input.command : JSON.stringify(input, null, 2);
-
-  const buttons = document.createElement("div");
-  buttons.className = "buttons";
-  const approve = document.createElement("button");
-  approve.type = "button";
-  approve.className = "btn primary";
-  approve.textContent = "Approve";
-  const deny = document.createElement("button");
-  deny.type = "button";
-  deny.className = "btn";
-  deny.textContent = "Deny";
-  buttons.append(approve, deny);
-  const verdict = document.createElement("div");
-  verdict.className = "verdict";
-  verdict.setAttribute("role", "status");
-  card.append(head, detail, buttons, verdict);
-
-  const decide = async (approved) => {
-    approve.disabled = deny.disabled = true;
-    verdict.textContent = "";
-    try {
-      await answer(approved);
-      buttons.remove();
-      verdict.textContent = approved ? "Approved" : "Denied";
-    } catch (error) {
-      verdict.textContent = errorText(error);
-      approve.disabled = deny.disabled = false;
-    }
-  };
-  approve.onclick = () => decide(true);
-  deny.onclick = () => decide(false);
-  return card;
 }
 
 /** Draw the events of a graph run in one continuous, node-labeled transcript. */
@@ -2657,11 +2531,6 @@ async function startTest(task, seed = "") {
     session.status = await session.conn.request("start_session", {
       node: task.node,
       test: true,
-      // Only what belongs to the run. The model, its limits and the tools are
-      // the node's own and were just written into its spec, so sending them
-      // here as well would be a second, session-wide copy that the next task's
-      // session would inherit.
-      config: { permissions: workflow.permissions },
     });
     await refreshRecentModels(session.conn);
     session.node = task.node;
@@ -2671,7 +2540,7 @@ async function startTest(task, seed = "") {
     await catchUp(session.conn, task.node);
     say(
       `session started · ${session.status.node || task.node} · ${modelLabel(session.status.model)} · ` +
-      `${session.status.provider_kind} · permissions ${session.status.permissions}`,
+      `${session.status.provider_kind}`,
       "system"
     );
     if (seed.trim()) await submit(seed);
@@ -2932,53 +2801,17 @@ async function copyText(text, button) {
   }
 }
 
-/** Where a pass's own input may be put: every open input port in the workflow.
- *
- * Declared rather than deduced. A port with no edge on it used to mean wiring
- * nobody had finished; now a port exists because an edge named it, so what is
- * left is what somebody opened on purpose — an interactive task's `input`
- * included, since that is the same thing arrived at from the flag.
- */
-function workflowOpenInputs() {
-  const open = [];
-  for (const task of workflow.tasks) {
-    for (const port of openInputsOf(task)) {
-      open.push({
-        endpoint: `${task.node}:${port.name}`,
-        label: `${task.name} · ${port.name}`,
-      });
-    }
-  }
-  return open;
-}
-
-function workflowPromptInputs() {
-  const open = workflowOpenInputs();
-  if (!open.length) return {};
-  const typed = (document.getElementById("chatInput") || {}).value || "";
-  const prompt = typed.trim();
-  return prompt ? { [open[0].endpoint]: prompt } : {};
-}
-
-/** History: every conversation root knows of, and Begin chat.
- *
- * Running chats come first. Suspended and
- * ended chats follow, most recently active first. A suspended chat resumes
- * on the next message. An ended chat opens read-only.
- */
+/** Status of a conversation or scheduled run in History. */
 const JOB_STATUS = {
   running: { text: "working", tone: "running" },
   waiting_for_input: { text: "waiting", tone: "success" },
   frozen: { text: "suspended", tone: "ended" },
   ended: { text: "ended", tone: "ended" },
 };
-const NEW_JOB_STATUS = { text: "new", tone: "success" };
 
 /** What a job's status is called and how its dot looks: one answer for the list and the chat. */
 function jobStatus(job) {
-  if (job?.approval) return { text: "Needs approval", tone: "running" };
-  const run = job ? job.run : null;
-  return run ? JOB_STATUS[run.status] || JOB_STATUS.running : NEW_JOB_STATUS;
+  return JOB_STATUS[job.run.status] || JOB_STATUS.running;
 }
 
 function jobStatusHtml(status, suffix, id) {
@@ -3001,18 +2834,6 @@ function paintJobState(job) {
   const shown = el("jobState");
   if (!shown || !job || view.panel !== "run" || view.jobId !== job.jobId) return;
   paintStatus(shown, jobStatus(job), "");
-}
-
-function paintJobApproval(job) {
-  const host = el("jobApproval");
-  if (!host) return;
-  host.replaceChildren();
-  const approval = job?.approval;
-  if (approval) {
-    host.append(approvalCard(approval, approval.node, (approved) => session.conn.request("workflow_approval_decision", {
-      job_id: job.jobId, approval_id: approval.approval_id, approved,
-    })));
-  }
 }
 
 /** What a channel job's conversation is called.
@@ -3038,7 +2859,7 @@ function jobName(job) {
  */
 function jobLabel(job) {
   const run = job.run;
-  if (!job.channel) return run ? run.prompt || "(no prompt yet)" : "New chat";
+  if (!job.channel) return run.prompt || "Chat";
   const name = jobName(job);
   // A scheduled run is named after its schedule. Its prompt is the line root
   // wrote to start it, which says the same thing at greater length.
@@ -3055,9 +2876,9 @@ function jobHadCall(job) {
 
 /** The icon on a job's row: its chat service's, a clock for a scheduled run, a microphone for a voice call, or a chat bubble. */
 function jobIcon(job) {
-  if (CHANNELS[job.channel]) return CHANNELS[job.channel].icon;
   if (job.channel === SCHEDULE_CHANNEL) return "clock";
-  return jobHadCall(job) ? "microphone" : "message-chatbot";
+  if ((!job.channel || job.channel === MEMORY_CHANNEL) && jobHadCall(job)) return "microphone";
+  return CHANNELS[job.channel]?.icon || "message-chatbot";
 }
 
 /** Show the local date and time of the last activity on every saved History row. */
@@ -3091,7 +2912,6 @@ function whenText(seconds) {
 }
 
 function renderJobQueue(panel) {
-  const takesCalls = promptReachesVoiceTask();
   const live = session.jobs.filter((job) => !isSavedJob(job));
   const saved = session.jobs.filter(isSavedJob).sort((a, b) => lastActive(b) - lastActive(a));
   const rows = [...live, ...saved].map((job) => (
@@ -3105,20 +2925,10 @@ function renderJobQueue(panel) {
     ? ""
     : '<div class="empty" style="padding:6px 14px">' +
       (!session.serverActive ? "Start the server to begin a conversation." :
-        CHANNELS[workflow.input] ? "No " + CHANNELS[workflow.input].label + " chats yet." :
-          takesCalls ? "No calls yet." :
-            "No chats yet.") + '</div>';
-
-  const actions = workflow.input === LOCAL_INPUT && session.serverActive
-    ? (takesCalls
-      ? '<button class="btn success" id="beginCall" title="Start a new call">' + icon("phone") + " Call</button>"
-      : '<button class="btn success" id="beginChat" title="Start a new conversation">' +
-        icon("plus") + " Begin chat</button>")
-    : "";
+        "No chats yet.") + '</div>';
   panel.innerHTML =
-    panelHeader("history", "History", actions) +
+    panelHeader("history", "History") +
     '<div class="dt-body">' +
-    (session.callFailure ? '<div class="panel-card run-problem">' + esc(session.callFailure) + "</div>" : "") +
     '<div class="sb-list">' + rows.join("") + empty + "</div></div>";
 
   for (const row of panel.querySelectorAll(".job-row")) {
@@ -3128,43 +2938,19 @@ function renderJobQueue(panel) {
       render();
     };
   }
-  const callBtn = el("beginCall");
-  if (callBtn) callBtn.onclick = () => beginCall();
-  const beginBtn = el("beginChat");
-  if (beginBtn) beginBtn.onclick = () => {
-    const job = newJob();
-    view.panel = "run";
-    view.jobId = job.jobId;
-    render();
-  };
 }
 
-/** One job's chat: the prompt box, its transcript, and End this chat.
- *
- * `jobId` names the job this panel is watching. An ended job is drawn
- * read-only: its transcript, and nothing to type into or end.
- */
+/** Inspect a transcript and optionally end its conversation or stop its run. */
 function renderWorkflowRun(panel, jobId) {
   const job = jobById(jobId);
-  const run = job ? job.run : null;
-  const ended = Boolean(run && run.status === "ended");
-  const showPromptBox = !ended && !job?.channel && workflow.input === LOCAL_INPUT;
-  const callOpen = typeof callOpenFor === "function" && callOpenFor(jobId);
-  // A voice task works only during a call, so there is nothing to type to until one is open.
-  const needsCall = showPromptBox && !callOpen && promptReachesVoiceTask();
-  const promptInput = showPromptBox
-    ? '<div class="chat-input-wrap">' +
-      '<textarea class="chat-input" id="chatInput" aria-label="Message" rows="1" placeholder="' +
-      (needsCall ? "Press Call to talk to this task" : "Type a message…") + '" spellcheck="false"' +
-      (needsCall ? " disabled" : "") + '></textarea>' +
-      '<button class="chat-send" id="chatSend" title="Send message"' + (needsCall ? " disabled" : "") + '>' +
-      icon("arrow-up") + '</button>' +
-      '</div>'
-    : "";
-
+  if (!job) {
+    view.panel = "jobs";
+    return renderJobQueue(panel);
+  }
+  const run = job.run;
+  const ended = run.status === "ended";
   // Off by default: the whole point of the run view is watching the work. The
-  // toggle hides the working and leaves the conversation, and hides nothing from
-  // the transcript — a run copied while it is on is still the whole run.
+  // toggle and the copy button use the same transcript filter.
   //
   // The icon names where the button goes, not where the view is, which is what
   // its title says too: the chat bubble offers the conversation, the tree offers
@@ -3175,7 +2961,7 @@ function renderWorkflowRun(panel, jobId) {
     '<button class="icon-btn" id="cleanChat" type="button" ' +
     'title="' + (clean ? "Show the full transcript" : "Show only the conversation") + '">' +
     icon(clean ? "list-tree" : "message-chatbot") + "</button>";
-  const jobHeading = job?.channel
+  const jobHeading = job.channel
     ? '<span class="channel-job-heading"><span class="dt-title">' +
       esc(CHANNELS[job.channel] ? CHANNELS[job.channel].label :
         job.channel === SCHEDULE_CHANNEL ? "Schedule" : job.channel) + '</span>' +
@@ -3186,65 +2972,33 @@ function renderWorkflowRun(panel, jobId) {
     '<div class="dt-hdr"><button class="icon-btn history-back" id="jobsBack" title="Back to History" aria-label="Back to History">' +
     icon("arrow-left") + '</button>' + jobHeading +
     '<span class="dt-hdr-end">' + cleanBtn +
-    (run ? '<button class="icon-btn" id="copyRun" type="button" ' +
-      'title="Copy text to clipboard">' + icon("clipboard-text") + "</button>" : "") + "</span></div>";
+    '<button class="icon-btn" id="copyRun" type="button" ' +
+      'title="Copy text to clipboard">' + icon("clipboard-text") + "</button></span></div>";
   // The same status, in the same words, as this job's row in History.
   const footer =
     '<div class="chat-foot">' + jobStatusHtml(jobStatus(job), "", "jobState") +
-    // A channel's chat has no end of its own, so this is where one is ended:
-    // the sender's next message starts a new conversation.
-    (showPromptBox && voiceTaskExists()
-      ? '<button class="chat-call' + (callOpen ? " on" : "") + '" id="chatCall">' + icon("phone") +
-        (callOpen ? "Hang up" : "Call") + "</button>"
-      : "") +
-    // Hang up ends the chat, so a call in progress has no need of this as well.
-    (ended || callOpen ? "" : '<button class="chat-end" id="chatEnd">' + icon("player-stop") +
-      (job?.channel === SCHEDULE_CHANNEL ? "Stop this run" : "End this chat") + "</button>") +
+    (ended ? "" : '<button class="chat-end" id="chatEnd">' + icon("player-stop") +
+      (job.channel === SCHEDULE_CHANNEL ? "Stop this run" : "End this chat") + "</button>") +
     '</div>';
 
   panel.innerHTML =
     header +
     '<div class="dt-body">' +
     '<div class="chat-wrap"><div class="chat-msgs" id="chatMsgs"></div>' +
-    '<div id="jobApproval" class="job-approval" aria-live="polite"></div>' +
-    promptInput +
     footer + '</div></div>';
 
   chat.msgs = el("chatMsgs");
   if (clean) chat.msgs.classList.add("conversation-only");
-  paintJobApproval(job);
 
   // Replay the client mirror of the server transcript after rebuilding the panel.
-  session.workflowView = new WorkflowView(job?.channel || "");
-  if (run) {
-    replaying(() => {
-      for (const frame of run.events || []) {
-        if (frame && frame.type === "event") session.workflowView.handle(frame.event || {});
-      }
-    });
-    // The failure that ended a run is not one of its events: a run refused
-    // before it starts — a graph whose required inputs are not all fed — never
-    // streams one, and a run that dies part-way stops streaming at that point.
-    // It is held on the run instead, and replayed last because that is when it
-    // happened.
-    if (run.error) say(run.error, "system bad");
-  }
-  chat.input = el("chatInput");
-  chat.send = el("chatSend");
-  if (chat.send && chat.input) {
-    chat.send.onclick = () => sendChatPrompt(jobId);
-    chat.input.oninput = () => resizeInput();
-    chat.input.onkeydown = (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        sendChatPrompt(jobId);
-      }
-    };
-    resizeInput();
-    // A voice workflow's box is for the middle of a call, so only a typed one
-    // is ready to take a prompt as soon as the page shows.
-    if (!promptReachesVoiceTask()) chat.input.focus();
-  }
+  session.workflowView = new WorkflowView(job.channel || "");
+  replaying(() => {
+    for (const frame of run.events) {
+      if (frame && frame.type === "event") session.workflowView.handle(frame.event || {});
+    }
+  });
+  if (run.error) say(run.error, "system bad");
+  chat.input = chat.send = null;
   const cleanToggle = el("cleanChat");
   // Ended jobs open at the beginning; open ones follow their latest message
   // after the browser lays out rendered markdown.
@@ -3274,8 +3028,6 @@ function renderWorkflowRun(panel, jobId) {
     view.panel = "jobs";
     render();
   };
-  const callBtn = el("chatCall");
-  if (callBtn) callBtn.onclick = () => toggleCall(jobId);
   const endBtn = el("chatEnd");
   if (endBtn) endBtn.onclick = async () => {
     if (session.conn) {
@@ -3286,14 +3038,27 @@ function renderWorkflowRun(panel, jobId) {
         return;
       }
     }
-    // A job root never took a prompt for has no record there to mark ended —
-    // Begin chat followed by End this chat leaves nothing behind. One that
-    // did is marked ended by root's own update.
-    const job = jobById(jobId);
-    if (job && !job.seq) session.jobs = session.jobs.filter((existing) => existing !== job);
     view.panel = "jobs";
     render();
   };
+}
+
+// A playbook can request Bash, but cannot carry the author's confirmation.
+const confirmedBash = new WeakMap();
+
+async function confirmBash(tasks) {
+  const names = tasks.map((task) => "<strong>" + esc(task.name || task.node) + "</strong>" +
+    (task.name && task.name !== task.node ? " (" + esc(task.node) + ")" : "")).join(", ");
+  const confirmed = await confirmByTyping({
+    title: "Allow shell commands?",
+    body: names + " can run arbitrary shell commands in the sandbox without asking again. " +
+      "Visitor messages can influence commands that change workspace files, read mounted data " +
+      "and contact allowed hosts.",
+    word: "Bash",
+    action: "Allow Bash",
+  });
+  if (confirmed) for (const task of tasks) confirmedBash.set(task, task.node);
+  return confirmed;
 }
 
 /** Save the workflow, then start its server on the configured channel. */
@@ -3316,6 +3081,12 @@ async function startServer() {
     setState("working", "saving workflow");
     await saveWorkflow(conn);
     saved = true;
+    const shell = workflow.tasks.filter((task) => task.agent.tools?.includes("Bash"));
+    const pending = shell.filter((task) => confirmedBash.get(task) !== task.node);
+    if (pending.length && !await confirmBash(pending)) {
+      setState("idle", "server not started");
+      return;
+    }
     // Already unlocked at attach in the ordinary case. Asked again because a
     // relay that restarted since then has its own copy of the store locked.
     if ((await conn.request("needs_unlock", {})).needed && (await unlockSecretsStore()) === null) {
@@ -3323,7 +3094,7 @@ async function startServer() {
       return;
     }
     setState("working", "starting server");
-    await conn.request("start_server", {});
+    await conn.request("start_server", shell.length ? {confirmed_bash: shell.map((task) => task.node)} : {});
     started = true;
     session.serverActive = true;
     if (CHANNELS[workflow.input]) await loadChannelSettings(workflow.input);
@@ -3367,87 +3138,6 @@ async function stopServer() {
   } finally {
     session.serverTransition = false;
     render();
-  }
-}
-
-async function sendChatPrompt(jobId) {
-  const job = jobById(jobId);
-  // A job takes a prompt in any state but ended. Root carries a suspended one
-  // on, and queues a prompt for a running one until its current pass is done.
-  if (!job || (job.run && job.run.status === "ended") || !session.conn) return;
-  const queued = Boolean(job.run && job.run.status === "running");
-  const typedPrompt = String((el("chatInput") || {}).value || "");
-  const isPromptInput = workflow.input === LOCAL_INPUT;
-  const runInputs = isPromptInput ? workflowPromptInputs() : {};
-
-  if (isPromptInput && !Object.keys(runInputs).length) {
-    say("type a message", "system bad");
-    return;
-  }
-
-  try {
-    setState("working", "saving workflow");
-    await saveWorkflow(session.conn);
-    const run = job.run || beginJobRun(job, typedPrompt);
-    run.status = "running";
-    // A failed run is one the user may fix and start again on the same record.
-    // What is left of the last attempt is its transcript; its error is not,
-    // or the transcript would end in a failure that is no longer the outcome.
-    run.error = null;
-    // A running job's panel is already showing its pass. Drawing it again
-    // would replay the whole transcript under the user's pointer.
-    if (!queued) {
-      session.workflowView = new WorkflowView();
-      render();
-    }
-    if (chat.input) {
-      chat.input.value = "";
-      resizeInput();
-    }
-
-    showServerState();
-    // Accepted is all this answers. The pass's events, and its end, arrive as
-    // updates to the job (`updateJob`).
-    const reply = await session.conn.runGraph(
-      { config: { permissions: workflow.permissions }, inputs: runInputs, job_id: jobId }
-    );
-    // During a call it has gone into the call instead of waiting.
-    if (queued && !(reply && reply.in_call)) say("Queued. It runs after the current work finishes.", "system");
-  } catch (e) {
-    // Refused before it ran, so the job is waiting for a prompt again. A job
-    // that was already running is still running its pass.
-    if (!queued && job.run && job.run.status === "running") {
-      job.run.status = "waiting_for_input";
-      job.run.error = errorText(e);
-    }
-    say(errorText(e), "system bad");
-    if (queued) showServerState();
-    else setState("error", "message failed");
-  } finally {
-    if (view.panel === "run" && view.jobId === jobId) {
-      paintJobState(job);
-      return;
-    }
-    render();
-  }
-}
-
-/** Send the workflow's permission mode to a session already running.
- *
- * Called by the Settings panel. A permission mode belongs to the run rather
- * than to a node's spec, so it travels as a config override — which is the
- * same thing `start_session` sends and the reason it is the only key there.
- */
-async function applyPermissions() {
-  if (!session.conn || !session.node) return;
-  if (session.status.permissions === workflow.permissions) return;
-  try {
-    session.status = await session.conn.request("set_config", {
-      config: { permissions: workflow.permissions },
-    });
-    if (view.panel === "settings") renderDetail();
-  } catch (e) {
-    console.warn("could not apply permissions:", e.message || e);
   }
 }
 

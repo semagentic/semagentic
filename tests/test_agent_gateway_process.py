@@ -93,8 +93,6 @@ def test_agent_websearch_uses_gateway_process_path():
             gateway_link=link,
             system="test",
             model="fake",
-            permissions="auto",
-            approver=lambda _rid, _n, _i: True,
         )
 
         try:

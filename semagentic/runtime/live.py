@@ -11,9 +11,7 @@ this is a path of its own rather than a mode of the agent loop:
   speaking or the user interrupted, and this says so with ``call_turn_done``, which
   is when the supervisor collects what the node emitted. An Emit made with no speech
   under way is a turn of its own, because nothing else would end one.
-* **The model has the node's tools on a call**, except any that would stop to ask a
-  person. Stdin carries the call's audio, and an approval reads
-  stdin for its one answer. So those are neither offered nor run.
+* **The model has the node's tools on a call.** Dispatch enforces the same grants as a typed turn.
 * **A tool never holds up the call.** Reading the model is what keeps its audio moving,
   so any tool but Emit runs on a thread of its own, one at a time in the order asked.
   Emit stays on the reading thread: it only writes a file, and a request for a worker
@@ -45,7 +43,7 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from ..graph.layout import write_history
-from ..graph.spec import EMIT_TOOL, NodeSpec
+from ..graph.spec import EMIT_TOOL, MEMORY_UPDATE_PROFILE_TOOL, NodeSpec
 from ..logger import log_message
 from .agent import Agent, Notice, ToolResultEvent, ToolCallEvent
 from .errors import EigenError, FatalError, ProviderError, error_code
@@ -85,12 +83,6 @@ _DUPLICATE_SECONDS = 10.0
 
 # How often to look for a turn that has gone quiet, for a model that does not mark its turns.
 _WATCH_SECONDS = 0.25
-
-# What a model is told when it calls a tool that would stop to ask a person.
-_NEEDS_APPROVAL = (
-    "This tool needs a person's approval, which cannot be asked for on a voice call. "
-    "To use it, set Tool's permission to Auto."
-)
 
 # WebSocket close codes that say the request itself was refused, such as a bad
 # key. A new connection would meet the same answer.
@@ -188,6 +180,7 @@ class LiveCall:
         self.provider = provider(self.spec.voice_model, self.spec.voice)
 
         self._channel = None
+        self._memory = ""
         # Audio is sent only once the model is ready for it. It is dropped until
         # then: nobody wants to hear what they said a moment ago, late.
         self._ready = threading.Event()
@@ -222,6 +215,9 @@ class LiveCall:
             threading.Thread(target=self._run_tools, name="live-tools", daemon=True),
         ]
         try:
+            # Redialling reuses a runtime. A reconnect within this call keeps
+            # the same prompt and the profile revision the model saw.
+            self._memory = self.runtime.memory_context(self.rid)
             self._channel = self.open_channel(self.rid, self.provider.name)
             self._send_opening()
             threads.append(threading.Thread(target=self._read_model, name="live-read", daemon=True))
@@ -307,28 +303,31 @@ class LiveCall:
 
     # -- the voice model ---------------------------------------------------
 
-    def _offered(self) -> List[ToolDef]:
-        """The tools the model is told of, which leaves out any that cannot run with nobody there to ask."""
-        return [tool for tool in self.agent._tool_defs() if self.agent.can_run_unattended(tool.name, {})]
-
     def _send_opening(self) -> None:
         tools = [
             ToolDef(tool.name, _emit_description(self.spec), tool.input_schema) if tool.name == EMIT_TOOL else tool
-            for tool in self._offered()
+            for tool in self.agent._tool_defs()
         ]
         for message in self.provider.opening(self._system(), tools, self.agent.history):
             self._to_model(message)
 
     def _system(self) -> str:
-        names = [tool.name for tool in self._offered()]
+        names = [tool.name for tool in self.agent._tool_defs()]
         has_tools = any(name != EMIT_TOOL for name in names)
         # Where its files are is of use only to a model with a tool that can open them.
         cfg = self.runtime.cfg
         files = {"published_dirs": cfg.published_dirs, "publish_dir": cfg.publish_dir} if has_tools else {}
         parts = [
-            build_system_prompt(self.spec.prompt, names, **files),
+            build_system_prompt(self.spec.prompt, names, memory=self._memory, **files),
             _call_instructions(self.spec, has_tools),
         ]
+        if self._memory:
+            parts.append(
+                "Use the caller's saved preferences when talking to them. If they introduce themselves "
+                "or tell you what to call them, treat that as a preferred name. When the memory instructions "
+                f"permit it, use {MEMORY_UPDATE_PROFILE_TOOL} right away, preserving the rest of the profile. "
+                "Clarify an uncertain name first. Only say something was saved after the tool succeeds."
+            )
         if self.spec.voice.prompt.strip():
             parts.append(self.spec.voice.prompt.strip())
         return "\n\n---\n\n".join(parts)
@@ -508,18 +507,10 @@ class LiveCall:
                 self._finish_unknown()
 
     def _run_tool(self, use: ToolUse) -> Tuple[str, bool]:
-        """Run one call and show it in the transcript. Returns its text, and whether it failed.
-
-        Checked here as well as left out of what the model was offered, because a model
-        can name a tool it was never offered. ``Agent._dispatch`` holds the node's grants.
-        """
+        """Dispatch through the agent and show the result in the transcript."""
         self._event(serialize_agent_event(ToolCallEvent(id=use.id, name=use.name, input=use.input)))
-        app = None
-        if self.agent.asks_approval(use.name, use.input):
-            text, is_error = _NEEDS_APPROVAL, True
-        else:
-            content, is_error = self.agent._dispatch(self.rid, use)
-            text, app = content.to_text(), content.app
+        content, is_error = self.agent._dispatch(self.rid, use)
+        text, app = content.to_text(), content.app
         self._event(serialize_agent_event(ToolResultEvent(id=use.id, name=use.name, output=text, is_error=is_error, app=app)))
         return text, is_error
 

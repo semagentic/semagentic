@@ -27,12 +27,12 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 from typing import Callable, Iterator, List, Optional
 
-from ..config import AgentConfig, validate_permissions
+from ..config import AgentConfig
 from ..egress import LIVE_HOSTS, effective_allowlist
 from ..graph.envelope import Envelope
 from ..graph.layout import delete_history, empty_inbox, empty_outbox, outbox_dir
 from ..graph.mailbox import Mailbox
-from ..graph.spec import COMM_IN, NodeKind, NodeSpec
+from ..graph.spec import COMM_IN, DOCUMENT_SEARCH_TOOL, EMIT_TOOL, NodeKind, NodeSpec
 from ..graph.workflow_settings import WorkflowSettings
 from ..runtime.context_manager import history_chars_for
 from ..runtime.errors import GraphError
@@ -157,7 +157,7 @@ class Session:
         # What this run asked for, on top of the files. Kept across the
         # session: each ``set_config`` names only what it changes, and a config
         # is rebuilt from the files every time, so a model chosen earlier would
-        # be lost by a later change of permissions if it were not held here.
+        # be lost by a later change to another setting if it were not held here.
         self._overrides: dict = {}
         self._workflow_defaults: dict = {}
         self._testing = False
@@ -170,14 +170,14 @@ class Session:
     # -- what a client asks of one node's session ---------------------------
 
     def start_node(
-        self, node: str, overrides: dict, rid: int, approver, test: bool = False
+        self, node: str, overrides: dict, rid: int, test: bool = False
     ) -> None:
         """Run ``node``, with ``overrides`` on top of what its files say.
 
         Naming nothing asks for a session with no graph behind it, which is a
         graph of one node — see :func:`interactive_node`.
         """
-        self._remember_overrides(overrides)
+        self._overrides.update(overrides)
         spec = self._node(node)
         graph = read_graph(self.graph_path) if node else None
         settings = graph.settings if graph else WorkflowSettings()
@@ -185,7 +185,7 @@ class Session:
         self._testing = test
         if test:
             delete_history(node_workspace(spec.name))
-        self._start_session(spec, rid, approver, settings)
+        self._start_session(spec, rid, settings)
 
     def forget(self) -> None:
         """End the conversation: every task drops what it remembers of it.
@@ -328,7 +328,7 @@ class Session:
         rather than patched: each call names only what it changes, and the
         chain below it may have moved.
         """
-        self._remember_overrides(overrides)
+        self._overrides.update(overrides)
         cfg = self._cfg_for(self._node(self.node_name or ""))
         cfg.working_dir = str(node_workspace(self.node_name or ""))
         self._refuse_during_call()
@@ -358,13 +358,7 @@ class Session:
             raise GraphError(f"this graph has no node called '{name}' (it has: {known})", code="supervisor.session.graph_no_node_called")
         return spec
 
-    def _remember_overrides(self, overrides: dict) -> None:
-        if "permissions" in overrides:
-            validate_permissions(overrides["permissions"])
-        self._overrides.update(overrides)
-
-    def _cfg_for(self, spec: NodeSpec, defaults: Optional[dict] = None, *,
-                 permissions: Optional[str] = None) -> AgentConfig:
+    def _cfg_for(self, spec: NodeSpec, defaults: Optional[dict] = None) -> AgentConfig:
         """Resolve a node's config: the files, then what this run asked for.
 
         The whole chain lives here rather than half here and half in the client,
@@ -378,9 +372,14 @@ class Session:
         cfg = AgentConfig()
         cfg.apply_overrides(defaults if defaults is not None else self._workflow_defaults)
         cfg.apply_overrides(spec.config)
-        if permissions is not None:
-            cfg.permissions = permissions
         cfg.apply_overrides(self._overrides)
+        if cfg.allowed_tools is None:
+            # Keep the default grant in sync with taskFromNode in the editor.
+            # Shell, file mutations and MCP tools require explicit selection.
+            cfg.allowed_tools = [
+                EMIT_TOOL, DOCUMENT_SEARCH_TOOL, "ReadFiles", "ListFiles", "Glob", "Grep",
+                "TodoWrite", "WebSearch", "WebFetch",
+            ]
         model = resolve_known_model(cfg.model)
         if model is None:
             cfg.model_capabilities = unlisted_model_capabilities(cfg.model)
@@ -392,7 +391,7 @@ class Session:
         return cfg
 
     def _start_session(
-        self, spec: NodeSpec, rid: int, approver, settings: WorkflowSettings
+        self, spec: NodeSpec, rid: int, settings: WorkflowSettings
     ) -> None:
         """Register the session, then start the runtime. In that order.
 
@@ -471,9 +470,7 @@ class Session:
             endpoint = GatewayEndpoint(
                 host, port, session_id, token, proxy=proxy_url, tunnel=network is not None
             )
-            self.backend.start_session(
-                cfg, lambda _rid, n, i: approver(_rid, n, i), endpoint, rid, network
-            )
+            self.backend.start_session(cfg, endpoint, rid, network)
             if live:
                 self.gateway.grant_voice(session_id, live.name, rid)
         except Exception:
@@ -503,7 +500,7 @@ class Session:
                 cfg = self._cfg_for(spec, graph.defaults)
                 self.proxy.allow_provider_url(build_provider(cfg.model, cfg).base_url)
 
-    def run_graph(self, rid: int, params: dict, send, approver) -> dict:
+    def run_graph(self, rid: int, params: dict, send) -> dict:
         """Run every node in the graph, in dependency order, and collect the result.
 
         The whole of this end's part in a run: start it, and be told when each
@@ -515,14 +512,12 @@ class Session:
         run has no single node to be the session of, and the nodes it starts get
         backends of their own from the factory. It is here because the two
         things a run needs — a way to make backends, and the config chain that
-        decides what each node runs with — are here, and nowhere else. ``send``
-        and ``approver`` come from the client seam for the same reason: who is
-        watching a run is not a session's business.
+        decides what each node runs with — are here, and nowhere else.
         """
-        # What the run named explicitly — a model, a permission mode — on top of
+        # What the run named explicitly — a model, for example — on top of
         # every node's own config. A run-wide flag is the outermost layer, so it
         # is applied to each node as its config is resolved.
-        self._remember_overrides(params.get("config") or {})
+        self._overrides.update(params.get("config") or {})
 
         graph = read_graph(params.get("graph") or self.graph_path)
         self._workflow_defaults = graph.defaults
@@ -572,9 +567,8 @@ class Session:
                 graph=graph,
                 backend_factory=self.backend_factory,
                 gateway=self.gateway,
-                config_for=lambda spec: self._cfg_for(spec, graph.defaults, permissions=graph.settings.permissions),
+                config_for=lambda spec: self._cfg_for(spec, graph.defaults),
                 send=send,
-                approver=approver,
                 max_parallel=max_parallel,
                 proxy=self.proxy,
                 tasks=tasks,
@@ -585,7 +579,6 @@ class Session:
             # over that request id, so keeping the first ones would stream later
             # node events under a stale id that the client correctly ignores.
             self._graph_runner.send = send
-            self._graph_runner.approver = approver
         # After the runner exists, because a cancel that arrived first found
         # none to stop and left only the flag.
         if self._cancelled:

@@ -66,6 +66,21 @@ _reviewed: Dict[str, Tuple[McpServerSpec, dict]] = {}
 _lock = threading.Lock()
 
 
+def approved_tool_names() -> set[str]:
+    """Tools covered by a local approval and no outstanding change in the last review."""
+    names = set()
+    for spec in read_servers():
+        approved = approved_tools(spec)
+        if approved is None:
+            continue
+        with _lock:
+            reviewed = _reviewed.get(spec.name)
+        if reviewed and reviewed[0] == spec and reviewed[1]["hash"] != approved["hash"]:
+            continue
+        names.update(tool_name(spec.name, tool["name"]) for tool in approved["tools"])
+    return names
+
+
 class McpAdmin:
     """Serves the MCP requests of a client attached to this root."""
 

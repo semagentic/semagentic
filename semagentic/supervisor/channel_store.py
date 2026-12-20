@@ -14,7 +14,6 @@ import re
 from typing import Optional
 
 from ..graph.rendering import RENDER_HTML, RENDER_STATIC, RENDERINGS
-from ..graph.workflow_settings import INPUT_LOCAL
 from ..relay.spec import (
     ADMISSIONS,
     DEFAULT_SECRET_KEYS,
@@ -214,8 +213,7 @@ def rendering_for_input(workflow_input: str) -> str:
     """How a workflow whose input is ``workflow_input`` shows visuals.
 
     A built-in channel answers with its stored setting, or its default when
-    nobody has configured it. Anything else is ``local``, the browser client's
-    own chat, which hosts read-only interactive Mapbox apps.
+    nobody has configured it. A standalone task test can render interactive maps.
     """
     if workflow_input not in DEFAULT_SECRET_KEYS:
         return RENDER_HTML
@@ -224,7 +222,7 @@ def rendering_for_input(workflow_input: str) -> str:
 
 def channel_problems(workflow_input: str) -> list[str]:
     """What keeps a workflow whose input is ``workflow_input`` from starting, one line each."""
-    if workflow_input != INPUT_LOCAL and workflow_input not in DEFAULT_SECRET_KEYS:
+    if workflow_input not in DEFAULT_SECRET_KEYS:
         # A channel this version does not have, such as one since renamed.
         return [f"the workflow's channel {workflow_input} is not one this version has: "
                 "choose its channel under Workflow > Settings > Channel"]

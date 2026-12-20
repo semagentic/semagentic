@@ -248,6 +248,11 @@ class ChatServer:
             raise HttpError(400, "the message is empty", "empty_text")
         if len(text) > MAX_MESSAGE_CHARS:
             raise HttpError(413, f"a message may be at most {MAX_MESSAGE_CHARS} characters", "text_too_long")
+        chat, headers = self._prepare_message(environ)
+        message_id = self.store.add_message(chat, text)
+        return _json(200, {"version": PROTOCOL_VERSION, "id": str(message_id)}, headers)
+
+    def _prepare_message(self, environ):
         identity = self._identity(environ)
         chat, headers = self._visitor_chat(environ, identity)
         if chat is None:
@@ -255,8 +260,7 @@ class ChatServer:
             cookie, chat = self.store.new_visitor(identity.account, identity.email)
             headers.append(("Set-Cookie", self._cookie(cookie)))
         self._allow_message(chat)
-        message_id = self.store.add_message(chat, text)
-        return _json(200, {"version": PROTOCOL_VERSION, "id": str(message_id)}, headers)
+        return chat, headers
 
     def _end_chat(self, environ: dict) -> _Answer:
         chat, headers = self._visitor_chat(environ, self._identity(environ))
@@ -363,7 +367,10 @@ class ChatServer:
                 raise HttpError(413, f"a reply may be at most {MAX_REPLY_CHARS} characters", "text_too_long")
         if not self.store.chat_exists(chat):
             raise HttpError(404, "the chat server has no such chat", "unknown_chat")
-        message_id = self.store.add_reply(reply_id, chat, text, image, content_id=content_id,
+        # A transcript of the visitor's speech is an outbound row. It must
+        # never reach the workflow again as typed input.
+        kind = "speech" if environ.get("semagentic.private") and body.get("visitor_speech") is True else ""
+        message_id = self.store.add_reply(reply_id, chat, text, image, content_id=content_id, kind=kind,
                                           in_reply_to=int(in_reply_to) if in_reply_to is not None else None)
         if message_id is None:
             raise HttpError(409, "this chat has ended", "chat_ended")
@@ -559,7 +566,7 @@ def _item(row: Row) -> dict:
         return {"id": str(row.id), "type": "end"}
     item = {
         "id": str(row.id),
-        "from": "visitor" if row.direction == "in" else "agent",
+        "from": "visitor" if row.direction == "in" or row.kind == "speech" else "agent",
         "text": row.text,
         "at": row.created_at,
     }
@@ -575,6 +582,7 @@ def _relay_item(row: Row) -> dict:
     if row.ended:
         return {"id": str(row.id), "chat": row.chat, "type": "end"}
     return {"id": str(row.id), "chat": row.chat, "name": row.name, "text": row.text,
+            **({"type": "call"} if row.kind == "call" else {}),
             "account": row.account, "email": row.email}
 
 

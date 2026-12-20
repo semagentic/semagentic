@@ -18,7 +18,6 @@ workflow:
     - '*.kiwi.com'
     - exp-app-mcp.prod.ep.viator.com
     - mcp.mapbox.com
-    permissions: ask
   nodes:
   - kind: agent
     description: Balanced Planner

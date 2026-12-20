@@ -1,6 +1,7 @@
 /* The built-in visitor page owns sessions, preferences and rich reply presentation. */
 import { preferences, settingsStyle } from "./settings.js";
 import { mapPanel, mapStyle } from "./maps.js";
+import { callControls } from "./call.js";
 
 const { mount, element, errorText } = window.chatClient;
 
@@ -44,6 +45,20 @@ const PAGE_STYLE = `
     color: var(--text-danger); background: var(--bg-danger); border: .5px solid transparent; }
   footer .end svg { font-size: 16px; }
   footer .end:hover:not(:disabled) { border-color: var(--text-danger); }
+  footer .call { display: flex; align-items: center; gap: 5px; padding: 5px 12px; cursor: pointer;
+    border-radius: var(--radius); border: .5px solid transparent; font: 500 14px var(--font-sans);
+    background: var(--accent); color: var(--on-accent); }
+  footer .call:not(.calling):hover:not(:disabled) { background: var(--accent-hover); }
+  footer .call:disabled { cursor: default; opacity: .6; }
+  footer .call.calling { background: var(--text-danger); color: var(--surface-2); }
+  footer .call.calling:hover { opacity: .9; }
+  footer .call.calling svg { transform: rotate(135deg); }
+  footer .call svg { font-size: 16px; }
+  footer:has(.call) .chat-state { margin-right: auto; }
+  @media (max-width: 420px) {
+    footer:has(.call) button { padding-inline: 7px; font-size: 13px; }
+    footer:has(.call) .chat-state { flex-basis: 100%; }
+  }
   @media (max-width: 540px) {
     .panel { width: calc(100% - 16px); }
   }
@@ -63,6 +78,7 @@ const panels = new Set();
 const sessions = typeof BroadcastChannel === "function" ? new BroadcastChannel(location.pathname) : null;
 
 function clear() {
+  page.call?.close();
   for (const close of panels) close();
   panels.clear();
 }
@@ -72,7 +88,8 @@ function reload() {
   location.reload();
 }
 
-async function start({ host, root, actions, header, request, say, resizeInput }) {
+async function start(client) {
+  const { host, root, actions, header, request, say, resizeInput } = client;
   window.addEventListener("hashchange", () => {
     if (new URLSearchParams(location.hash.slice(1)).get("signin")) reload();
   });
@@ -89,6 +106,7 @@ async function start({ host, root, actions, header, request, say, resizeInput })
     header.querySelector("h2").textContent = session.account;
     const logout = element("button", { type: "button", class: "end" }, "Sign out");
     logout.onclick = async () => {
+      page.call?.close();
       try {
         await request("POST", "/visitor/session", { code: "" });
         sessions?.postMessage("changed");
@@ -99,6 +117,7 @@ async function start({ host, root, actions, header, request, say, resizeInput })
   }
   maps = session.capabilities?.interactive_maps === true;
   settings = await preferences(host, root, actions, session.account, maps, resizeInput);
+  if (session.capabilities?.voice) page.call = callControls(client, session.capabilities.voice);
   fetchContent = (id, signal) => request("GET", "/visitor/content/" + id, null, signal);
   return session.task_name;
 }
@@ -109,8 +128,6 @@ function render(message, content, fresh) {
   else message.append(element("p", {}, "Interactive maps are off. Ask for a static map."));
 }
 
-mount({
-  api: new URL("api", document.baseURI).pathname, title: "Chat",
-  page: { start, render, clear, sendOnEnter: () => settings.enter === "send",
-    style: (base) => base + PAGE_STYLE + settingsStyle + mapStyle },
-});
+const page = { start, render, clear, sendOnEnter: () => settings.enter === "send",
+  style: (base) => base + PAGE_STYLE + settingsStyle + mapStyle };
+mount({ api: new URL("api", document.baseURI).pathname, title: "Chat", page });

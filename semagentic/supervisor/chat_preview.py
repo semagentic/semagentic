@@ -6,14 +6,16 @@ import hmac
 import http.client
 import re
 import secrets
+import select
+import socket
 from http import HTTPStatus
 from typing import IO
 
 from chat_serv.app import IMAGE_TYPES, MAX_BODY_BYTES, MAX_REPLY_BODY_BYTES, _cookie_value
 from chat_serv.assets import FILES, asset
 
-from ..relay.channel_http import ChatSocket
-from .httprequest import HttpRequest, http_response
+from ..relay.channel_http import ChatSocket, connect_chat_socket
+from .httprequest import HttpRequest, handshake_response, http_response
 
 
 _HEADERS = (
@@ -35,7 +37,7 @@ class ChatPreview:
         self.access = secrets.token_urlsafe(32)
         self.url = f"{self.prefix}/open/{self.access}"
 
-    def response(self, request: HttpRequest, reader: IO[bytes]) -> bytes:
+    def response(self, request: HttpRequest, reader: IO[bytes], connection=None):
         if not request.path.startswith(self.prefix + "/"):
             return http_response("404 Not Found", "Unknown chat.")
         if request.method == "GET" and hmac.compare_digest(request.path.encode(), self.url.encode()):
@@ -64,6 +66,13 @@ class ChatPreview:
             if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
                 pairs.append(f"{name}={value}")
         headers["Cookie"] = "; ".join(pairs)
+        if request.wants_upgrade():
+            key = request.header("sec-websocket-key")
+            if (route != "/api/visitor/call" or request.header("sec-websocket-version") != "13"
+                    or not re.fullmatch(r"[a-zA-Z0-9+/]{22}==", key)):
+                return http_response("403 Forbidden", "Invalid visitor call.")
+            self._call(connection, key, headers["Cookie"])
+            return None
         body = None
         if request.method == "POST":
             length = request.header("content-length") or "0"
@@ -84,6 +93,23 @@ class ChatPreview:
             return http_response("502 Bad Gateway", "Cannot reach the built-in chat server.")
         finally:
             connection.close()
+
+    def _call(self, visitor, key, cookie):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(15)
+            connect_chat_socket(peer, self.socket_path)
+            peer.sendall((f"GET {self.server_prefix}/api/visitor/call HTTP/1.1\r\n"
+                          f"Upgrade: websocket\r\nSec-WebSocket-Key: {key}\r\nCookie: {cookie}\r\n\r\n").encode("ascii"))
+            with peer.makefile("rb", buffering=0) as reader:
+                if reader.readline(3) != b"OK\n":
+                    return
+            visitor.sendall(handshake_response(key))
+            while ready := select.select([visitor, peer], [], [], 40)[0]:
+                for source in ready:
+                    data = source.recv(65536)
+                    if not data:
+                        return
+                    (peer if source is visitor else visitor).sendall(data)
 
     def _answer(self, response: http.client.HTTPResponse) -> bytes:
         # The container controls neither scripts nor arbitrary HTTP headers

@@ -4,7 +4,10 @@ How a message sent from a chat app — Telegram, Slack, and whatever comes after
 becomes a workflow pass, and how the answer gets back.
 
 This document describes the relay proposal. See [the design guide](designs.md#processes-and-containers)
-for the current process layout. The relay runs on the host. For
+for the current process layout. The editor monitors conversations and tests
+individual tasks. Workflow messages arrive through the selected channel,
+which defaults to Chat server.
+The relay runs on the host. For
 [built-in chat](chat-server.md#built-in-hosting) it polls a private socket
 in the project's chat server container. That connection needs no proxy
 grant. With external hosting the relay polls the website through the proxy.
@@ -28,14 +31,10 @@ The section numbers cited as §n.n are
 
 ## The shape
 
-A workflow already has exactly one opening onto the outside world: an
-interactive node's `input` and `output` ports. `graph/spec.py` says so in the
-comment above `COMM_IN`, and says the names are channel-neutral on purpose —
-"a prompt typed by a person is the channel bound to them today, but a schedule
-coming due or a message arriving from somewhere else is the same port and the same
-envelope."
+The interactive task receives messages on `input` and replies on
+`output`. The workflow chooses one channel for these conversations.
 
-The relay is that other channel. It is a process that runs channel plugins,
+The relay connects that channel to the workflow. It is a process that runs channel plugins,
 announces arrived messages to the supervisor, and sends replies back out. A
 plugin owns the network protocol for the service it speaks to: Telegram code is
 the only Semagentic code that opens Telegram's API, Slack code is the only code
@@ -130,7 +129,7 @@ concurrently, subject to install-wide limits.
 has delivered into its inbox, not work waiting to be scheduled. A channel
 conversation that goes quiet is frozen: its supervisor stops and
 `conv/<instance-id>/` is kept, so the chat's next message carries on in it. An
-ended browser conversation keeps its folder the same way. Only falling past the
+ended conversation keeps its folder the same way. Only falling past the
 workflow's `max_saved_conversations` removes `conv/<instance-id>/`. No audit log
 is written unless `audit_mode: true`; that setting retains both the run and its
 audit log after the conversation is gone. Project reset is refused while the server
@@ -591,13 +590,13 @@ It reaches execution through `ConversationSupervisors.submit(message, endpoint)`
 Root owns that registry. It keys a conversation by `(channel, conversation)`,
 creates a child supervisor with one opaque execution root when none exists, and
 otherwise queues the message behind the pass already running for that
-conversation. A browser prompt and a channel message call this same method.
+conversation.
 
 ### How a message becomes a pass
 
 **The server uses the channel declared in the workflow.**
-`WorkflowSettings.input` names exactly one input: `"local"` for the editor's
-chat box, or a channel such as `"telegram"`. A `ChannelSpec` describes how to
+`WorkflowSettings.input` names one channel, such as `"chat_server"`
+or `"telegram"`. A `ChannelSpec` describes how to
 reach a chat service and who may use it. Root configures the relay for the
 selected chat service when the server starts.
 
@@ -618,45 +617,15 @@ builds the child request:
  "params": {"inputs": {"assistant:input": ["…the message text…"]}}}
 ```
 
-Root sends the pass with no id on it. The child supervisor gives it one as it
-takes the request, numbering its own passes from 1. That id then travels with the
-pass through the child's dispatcher, graph events, gateway lifecycle calls and
-root-service frames, which is what groups the pass in the execution log.
+Root assigns the request ID for the pass. The registry uses the child
+supervisor and its pending message to route each output back to the
+originating chat. Concurrent conversations can finish in any order.
+The relay uses the channel's message and chat IDs for delivery.
 
-**A pass id is unique within its conversation, not across them.** Every child
-numbers from 1, so two conversations running at once use the same ids. Nothing is
-confused by that. The id appears only in the audit log its own conversation
-writes, and no routing decision reads it: a gateway entry is filed by the tag
-naming its conversation (designs.md, *Logging*).
-
-Root could not mint a better id in any case. A channel pass has no browser
-request to take one from, and a browser's ids restart at 1 on every reconnect.
-
-One hop pays for this. The `run_graph` frame is logged without an id at either
-end, because root does not yet know the id the child is about to give it.
-Everything the child does under that pass carries it.
-
-Two other ids travel nearby, and neither is the pass id. Root keeps the browser's
-request id where there is one and answers the browser under it, which is how a
-reply reaches the request that is waiting for it; a channel pass has no browser
-request to answer. A root-service frame carries an `id` of its own, which pairs
-one service call with its reply inside the pass.
-
-Root's registry pairs a running pass with its conversation by the child
-supervisor running it. So when `on_output` runs, the reply goes to the
-conversation whose message caused it rather than to whichever conversation spoke
-most recently.
-
-**What the editor shows when the server uses an external channel.** It watches. The
-editor renders no prompt box when the input is not `"local"` and sends no
-seeds, so an attached client sees the pass in the transcript — both the inbound
-text and the answer — without being able to drive it. That is the existing
-behaviour of the page, not something this design adds, and it is why "which door
-does the reply go to" has one answer rather than needing a rule.
-
-For the transcript to read correctly the driver marks the prompt event with its
-origin — the channel and the sender's label. Without it a watching
-browser shows a conversation that appears to be talking to itself.
+**Monitoring a conversation.** Root sends job updates to the editor.
+**History** shows the inbound message, the sender's label, the task's
+work and the answer. Closing the editor leaves the conversation running.
+The editor's **Test** tab runs an individual task in a separate session.
 
 ### Inviting participants
 
@@ -694,147 +663,44 @@ Channel state is split by lifecycle:
 
 ## Two chats, compared
 
-**The relay adds a door, not a path.** A chat session and a session driven from
-the chat box are not two kinds of session: they are one kind, reached two ways.
-Everything that makes a prompt into an answer — the queue, the worker thread,
-the workflow identity, the transcript, the graph pass, the node workspace, the
-sandbox, the gateway, the model — is one implementation, and it is the one that
-exists today.
+A visitor asking for directions on the built-in page and a person asking
+the same question on Telegram use the same workflow machinery. Which
+plugin handles the request depends on the workflow's selected channel.
 
-That is the whole architectural claim of this design, and the two traces below
-are here to show it rather than assert it.
-
-### Where the two paths join
-
-`ConversationSupervisors` is the join. Root normalizes a browser prompt into a
-`("browser", "operator")` conversation and a Telegram update into
-`("telegram", chat_id)`, then calls the same `submit()` method. The registry
-creates or reuses one child supervisor, whose own dispatcher queue is the one
-place the workflow executes.
-
-There is no browser graph-runner path and no channel graph-runner path. The
-root only identifies conversations, applies admission policy, and routes events
-between an attachment or relay and the child.
-
-**A workflow has one input source, and it is declared.** `WorkflowSettings.input`
-is that declaration — `"local"` for the chat box, a channel's name for a
-channel — and the two doors are alternatives rather than peers. The editor
-already behaves this way: with an input other than `"local"` it renders no
-prompt box and sends no seeds, so a workflow bound to a channel is one the
-browser watches rather than one it drives.
-
-That the two arrive at one queue is therefore a property of the implementation
-and not a mode anybody selects. Nothing would break if a request came from each
-— they would run one after the other, as two browser requests do — but no
-authored workflow can ask for that, and it is not a case the design sets out to
-serve.
-
-**What "received and recorded" means at that moment** is worth being exact
-about, because it is less than it sounds. When the relay announces a message it
-has done two things: checked it against the list the user authored, and noted
-its id so a redelivery is not answered twice. Nothing durable has been written.
-The recording that matters happens inside, on the existing path — the prompt
-into the dispatcher's transcript, and the envelope into the node's inbox on
-disk — and it happens identically for both doors.
-
-### What is new, and what is reused
-
-| Stage | Browser | Channel | Status |
-| --- | --- | --- | --- |
-| Carrying the text to this host | WebSocket frame | relay, poll, `admit()` | **new** |
-| Onto `ConversationSupervisors` | root browser handler | `ChannelDriver` | same registry |
-| Running the request in turn | child `Dispatcher._work` | same | unchanged |
-| Workflow identity and status | child `dispatch_request` | same | unchanged |
-| Transcript of the pass | child event forwarded through root | same | unchanged |
-| Seeding the graph | `Session.run_graph`, `_sow` | same | unchanged |
-| Giving nodes turns, one pass | `GraphRunner` | same | unchanged |
-| Node workspace and mailboxes | `prepare_node_workspace` | same | unchanged |
-| The sandbox and the agent loop | `runtime/` | same | unchanged |
-| Reaching the model | `proxy_http_stream` through squid | same | unchanged |
-| Collecting what was emitted | `_keep_outputs` | same | unchanged |
-| Consuming the output | the attached connection | an output sink | new consumer, existing event |
-| Carrying the text back off this host | WebSocket frame | relay, `sendMessage` | **new** |
-
-Two rows are new. Two rows gain a caller or a consumer. Everything else is the
-same code running in the same threads.
-
-### A browser chat
-
-1. The page sends `run_graph` with `inputs` over the WebSocket.
-2. `Dispatcher._read_from`, on a thread of its own, does one thing with it:
-   `_requests.put(msg)`. Nothing runs on the reading thread, which is what lets
-   the work outlive the tab.
-3. `Dispatcher._work` takes it and calls `dispatch_request`, which mints a
-   `workflow_run_id` on the first prompt and calls `Session.run_graph`.
-4. `GraphRunner._sow` turns the prompt into an envelope and queues it;
-   `_schedule` gives a turn to the node whose open input port now holds a message;
-   `_run_node` prepares the workspace and starts the container if this is the
-   workflow's first turn.
-5. The agent loop reads its inbox and asks its provider, which calls the
-   gateway's `proxy_http_stream`, which calls the model through squid as that
-   node's session.
-6. The node calls `Emit` on its `output` port.
-7. `_keep_outputs` sends an `output` event as it happens; `pass_complete` and
-   the `run_graph` result follow when no node can take another turn.
-
-### A Telegram chat
-
-1. The relay is already sitting in a `getUpdates` call it made itself. Telegram
-   answers it with the message.
-2. `admit()` runs. The relay writes one `message` line on stdout and returns
-   immediately to polling.
-3. `RelayEvents` hands it to `ChannelDriver`, which submits a `run_graph`
-   request through `Dispatcher.submit`.
-
-**Steps 3 to 7 of the browser chat then happen unchanged** — same worker
-thread, same `dispatch_request`, same `Session.run_graph`, same envelope in the
-same inbox, same container, same gateway, same model.
-
-4. The `output` event reaches the sink as well as the transcript. The driver
-   matches the `rid` to the conversation and calls `RelayProcess.send`.
-5. The relay's plugin calls `sendMessage` through the gateway, and announces
-   `sent`.
-
-### Where they differ
-
-| | Browser | Telegram |
+| Stage | Built-in Chat server | Telegram |
 | --- | --- | --- |
-| Transport in | WebSocket frame | a line on the relay's stdout |
-| Onto `_requests` | `Dispatcher._read_from` | `ChannelDriver` via `submit` |
-| **`_requests` through the `output` event** | **identical** | **identical** |
-| Consumer of the output | the attached connection | the output sink |
-| Transport out | WebSocket frame | a line on the relay's stdin |
+| Receiving a message | The visitor sends a message to the chat server. Its cookie identifies the chat. | The person sends a message to the bot. Telegram identifies the sender and chat. |
+| Relay input | The Chat server plugin polls over a project-private Unix socket. | The Telegram plugin calls `getUpdates` over HTTPS through the proxy. |
+| Conversation key | `("chat_server", visitor_chat_id)` | `("telegram", chat_id)` |
+| Reply | The plugin posts the reply to the chat server. The visitor page retrieves messages for that chat. | The plugin calls `sendMessage` for that chat. |
 
-The node sees an envelope on its `input` port with text in it and cannot tell
-which produced it. Nothing in `graph/` or `runtime/` changes to make this work.
+### How both channels run a pass
 
-A browser attached while a Telegram message runs sees the whole pass in its
-transcript, because the transcript belongs to the dispatcher rather than to
-whoever asked. Watching on the laptop what was asked from a phone is a
-consequence of that, not a feature built for it.
+1. The plugin produces an `InboundMessage`. Root's `ChannelDriver` checks
+   the selected channel, duplicate messages, admission and the open
+   conversation limit. Chat server starts with **Anyone who can message
+   it**. Telegram starts with **Invited users only**.
+2. The driver records the admitted chat and calls
+   `ConversationSupervisors.submit`. The registry creates or reuses a
+   child supervisor keyed by channel and conversation. Messages for a
+   busy conversation wait in its queue. Other conversations can proceed
+   independently.
+3. The child's dispatcher runs `Session.run_graph`. `GraphRunner` puts
+   the message on the open input and schedules the receiving task.
+   The task uses its own workspace and its configured tools. The runtime
+   contacts the model through the gateway.
+4. The task calls `Emit` on `output`. Root records the output in the
+   conversation transcript and sends the reply through `RelayProcess.send`.
+   When no task can take another turn, the runner reports `pass_complete`.
 
-### What the relay does not add
+### Scheduled announcements
 
-The list is worth stating, because each of these is a thing a messaging feature
-commonly grows and each would be a second implementation of something that
-already exists:
-
-- **No second scheduler.** One pass at a time per workflow, decided by the same
-  worker thread for both doors.
-- **No second transcript.** A channel pass is recorded where a browser pass is,
-  which is why a client attaching later is caught up on both.
-- **No second notion of a session or a workflow identity.** `workflow_run_id`
-  is minted on the first prompt whichever door it came through.
-- **No second route to the model.** The node reaches its provider through the
-  gateway exactly as it always has; the relay is not on that path at all.
-- **No second prompt path into a node.** A channel message becomes an envelope
-  on an open input port, which is the only way anything reaches a node.
-- **No second approval mechanism** — which is why approvals with nobody
-  attached is an open decision rather than something the relay quietly answers.
-
-The constraint that keeps it this way: **if the relay ever needs to know about
-a workflow, a graph, a session, a node or an approval, the boundary has
-slipped.** It admits, announces, and carries. It decides nothing.
+Root keeps admitted chats separately from their transcripts. A scheduled
+publisher runs once. Its event gives the listening task a separate turn
+in each admitted chat on the selected channel. The task sends its reply
+through the same plugin as a reply to a person's message. A visitor
+who chooses **End this chat** on the visitor page leaves the delivery
+list until they start another chat.
 
 ### One round trip, as a timeline
 
@@ -932,34 +798,16 @@ EOF on stdout is how the supervisor learns the relay is gone.
 - `_Sessions`, the token check, `egress_as`, and the shape of `GatewayRequest`.
 - `graph/`, `runtime/`, `proxy/`, `transport.py`, `Session`, `GraphRunner`.
 
-A node cannot tell a chat from a browser, and nothing in the sandbox or the
-graph package is asked to.
+Each node receives its messages on the same ports regardless of the
+channel. The relay handles transport and root manages conversation
+lifetime and admission.
 
 ## Decisions still open
 
-1. **Ending a conversation.** The browser has an *End this chat* button that
-   calls `end_workflow`. A chat has no button. A `/end` command handled in
-   `ChannelDriver` before the text becomes a seed is the smallest answer — it
-   is an instruction to the install, not something the agent should see — but
-   an idle timeout is defensible too.
-2. **Approvals with nobody watching.** A node asking for approval reaches the
-   attached browser and waits. With no browser open there is nobody to ask, and
-   a channel-driven pass would block on something that will never arrive. The
-   options are to refuse such a pass, to auto-deny and say so in the chat, or
-   to deliver the approval into the chat itself. Auto-deny with a clear message
-   is the smallest honest answer; chat-delivered approvals are a later step.
-3. **Several conversations on one channel.** A workflow receives from one
-  channel, which is settled. What is not is what happens when two chats on that
-  channel speak — today they would share the one workflow the
-   supervisor holds, its conversation history and its node workspaces, which is right for one
-   person's two devices and wrong for two people. `allow_from` bounds who may
-   speak; it is not multi-user support. A workflow per chat means making
-   `Dispatcher` hold several, which is a larger change worth doing on its own.
-  The shape to keep meanwhile is that `ChannelDriver` keys everything on the
-   conversation even while there is only one.
-4. **Where `channel_state` surfaces.** The log is enough to start. Showing it
-   in the editor means adding it to the `attach` payload, which is already
-   where a client learns install-wide facts.
+Messaging apps could support an `/end` command that `ChannelDriver`
+handles before submitting a message to the workflow. Today an operator
+can end a conversation from **History**, and the configured timeouts
+apply to idle conversations on all channels.
 
 ## Implementation plan
 
@@ -1020,10 +868,10 @@ Configuration a user writes, at `~/.semagentic/channels/telegram/config.json`:
 The workflow that receives from it sets `input: "telegram"` in its own settings.
 Nothing here names a workflow, a node or a port.
 
-**The editor's input picker gains an option.** `workflow.js` offers **Local**; a configured channel belongs beside it, which
-means the client has to learn which ones exist. `attach` is where it already
-learns install-wide facts, so the configured channels and their state go there
-alongside `home` and `system_settings`.
+**Choosing the channel.** The editor lists the supported services under
+**Workflow > Settings > Channel**. **Configure** opens the selected
+service's settings. The editor uses `get_channel` to display admission
+and connection status.
 
 ### Tests
 

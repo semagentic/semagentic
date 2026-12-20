@@ -40,7 +40,6 @@ class FakeProcess:
         self.on_event = on_event
         self.requests = []
         self.rids = []
-        self.approvals = []
         self.started = False
         self.closed = False
         self.forgot = None
@@ -65,10 +64,6 @@ class FakeProcess:
         self.stopped_rid = rid
         self.closed = True
 
-    def answer_approval(self, approval_id, approved):
-        self.approvals.append((approval_id, approved))
-        return True
-
 
 class FakeRelay:
     def __init__(self):
@@ -76,6 +71,9 @@ class FakeRelay:
 
     def send(self, message):
         self.sent.append(message)
+
+    def send_call(self, message, **frame):
+        self.sent.append((message, frame))
 
 
 def _message(conversation, text="hello"):
@@ -277,30 +275,6 @@ def _job_root(updates=None, **kwargs):
     FakeProcess.instances = []
     return ConversationSupervisors(service=lambda _method, _params: {}, relay=FakeRelay(), process_factory=FakeProcess,
                                    on_job_event=updates.append if updates is not None else None, **kwargs)
-
-
-def test_unattended_approvals_are_denied_and_attached_ones_clear_on_disconnect():
-    attached = True
-    root = _job_root(browser_attached=lambda: attached)
-    try:
-        root.submit(_browser_message("job-1"), "operator:input")
-        child = FakeProcess.instances[0]
-        event = {"type": "approval_request", "approval_id": 12, "node": "operator",
-                 "tool_name": "CodeTool__multiply", "input": {"a": 1, "b": 2}}
-        child.on_event({"type": "workflow_approval", "rid": child.rids[0], "event": event})
-        assert root.jobs()[0]["approval"] == event
-        assert "approval_request" not in [row["type"] for row in root.jobs()[0]["events"]]
-
-        attached = False
-        root.deny_unattended_approvals()
-        assert child.approvals == [(12, False)]
-        assert "approval" not in root.jobs()[0]
-
-        child.on_event({"type": "workflow_approval", "rid": child.rids[0],
-                        "event": {**event, "approval_id": 13}})
-        assert child.approvals == [(12, False), (13, False)]
-    finally:
-        root.close()
 
 
 def test_a_browser_job_is_recorded_like_a_channel_job():
@@ -1287,12 +1261,15 @@ def test_closing_the_registry_waits_for_the_teardowns_it_started():
 
 
 def _call_on(root):
-    """A browser conversation with a voice call open, and its child."""
-    message = InboundMessage("browser", "job-1", "operator", "browser-1", "", "operator")
+    """An admitted visitor call and its child."""
+    message = InboundMessage("chat_server", "~guest", "~guest", "call-1", "Voice call", starts_call=True)
     root.submit(message, "", 1, call="front")
     child = FakeProcess.instances[-1]
     child.frames = []
     child.call_frame = child.frames.append
+    child.on_event({"type": "workflow_event", "event": {"type": "event", "event": {
+        "type": "call_started", "node": "front",
+    }}})
     return child
 
 
@@ -1303,14 +1280,19 @@ def _voice_root():
 
 
 def _job(root):
-    return next(job for job in root.jobs() if job["job_id"] == "job-1")
+    job, = root.jobs()
+    return job
 
 
-def test_hanging_up_ends_the_call_and_the_conversation_only_when_its_pass_has_finished():
+def _hang_up(root):
+    root.visitor_call_frame({"type": "visitor_hangup", "conversation": "~guest", "message_id": "call-1"})
+
+
+def test_visitor_hangup_ends_audio_and_allows_the_pass_to_finish_before_redial():
     root = _voice_root()
     child = _call_on(root)
 
-    root.hang_up("job-1")
+    _hang_up(root)
 
     assert [frame["method"] for frame in child.frames] == ["call_end"]
     # Connected tasks may still be working, and they publish when the pass finishes.
@@ -1318,8 +1300,10 @@ def test_hanging_up_ends_the_call_and_the_conversation_only_when_its_pass_has_fi
     assert _job(root)["status"] != "ended"
 
     child.on_event({"type": "workflow_event", "event": {"type": "event", "event": {"type": "pass_complete"}}})
+    assert _job(root)["status"] == "waiting_for_input"
+    assert not root.typed_into_call(InboundMessage("chat_server", "~guest", "~guest", "m", "hi"))
+    root.end_job(_job(root)["job_id"])
     assert _job(root)["status"] == "ended"
-    assert not root.typed_into_call(InboundMessage("browser", "job-1", "operator", "m", "hi", "operator"))
 
 
 def test_a_call_that_ends_without_a_hang_up_leaves_the_conversation_open():
@@ -1332,17 +1316,17 @@ def test_a_call_that_ends_without_a_hang_up_leaves_the_conversation_open():
     assert not child.closed
 
 
-def test_hanging_up_with_no_pass_running_ends_the_conversation_at_once():
+def test_history_can_end_a_visitor_conversation_after_the_call():
     root = _voice_root()
     child = _call_on(root)
     child.on_event({"type": "workflow_event", "event": {"type": "event", "event": {"type": "pass_complete"}}})
 
-    root.hang_up("job-1")
+    root.end_job(_job(root)["job_id"])
 
     assert _job(root)["status"] == "ended"
 
 
 def test_hanging_up_a_call_that_never_started_does_nothing():
     root = _voice_root()
-    root.hang_up("job-1")
+    _hang_up(root)
     assert root.jobs() == []

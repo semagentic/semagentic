@@ -13,7 +13,6 @@ workflow:
     max_saved_conversations: 64
     egress_allowlist:
     - hangingcontext.com
-    permissions: ask
   nodes:
   - kind: agent
     description: Announcer

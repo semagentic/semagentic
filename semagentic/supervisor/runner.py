@@ -66,7 +66,7 @@ from ..graph.envelope import Envelope, read_envelope, write_envelope
 from ..graph.layout import outbox_dir
 from ..graph.mailbox import Mailbox
 from ..graph.spec import GraphSpec, NodeSpec
-from ..runtime.agent import MAX_TOKENS, SENT_NOTHING, Approver
+from ..runtime.agent import MAX_TOKENS, SENT_NOTHING
 from ..runtime.errors import EigenError, GraphError, error_code
 from ..runtime.providers import build_provider
 from ..runtime.socket_gateway_link import GatewayEndpoint
@@ -213,7 +213,6 @@ class GraphRunner:
         gateway,
         config_for: Callable[[NodeSpec], AgentConfig],
         send: Callable[[str, dict], None],
-        approver: Optional[Callable[[str], Approver]] = None,
         max_parallel: Optional[int] = None,
         proxy=None,
         tasks: Optional[Iterable[str]] = None,
@@ -235,7 +234,6 @@ class GraphRunner:
         self.proxy = proxy
         self.config_for = config_for
         self.send = send
-        self.approver = approver
         self.max_parallel = max(1, int(max_parallel or graph.settings.max_parallel))
         self.outcomes: Dict[str, NodeOutcome] = {}
         # Which nodes have taken a turn at all, which is the whole of what a node with
@@ -662,8 +660,7 @@ class GraphRunner:
             endpoint = GatewayEndpoint(
                 host, port, session_id, token, proxy=proxy_url, tunnel=network is not None
             )
-            approver = self.approver(spec.name) if self.approver else None
-            backend.start_session(cfg, approver, endpoint, rid, network)
+            backend.start_session(cfg, endpoint, rid, network)
         except EigenError:
             self.gateway.end_session(session_id, rid)
             if self.proxy is not None:

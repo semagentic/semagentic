@@ -352,12 +352,11 @@ def test_an_install_with_no_graph_yet_opens_an_empty_one():
         "edges": [],
         "name": "",
         "max_parallel": 4,
-        "input": "local",
+        "input": "chat_server",
         "idle_timeout_minutes": 5,
         "suspended_timeout_minutes": 90,
         "max_saved_conversations": 64,
         "egress_allowlist": [],
-        "permissions": "auto",
     }
 
 
@@ -504,7 +503,7 @@ def test_a_client_authors_a_graph_and_starts_a_session_on_a_node_of_it():
         assert client.read_json()["result"]["nodes"] == ["drafter"]
 
         client.send_json(
-            {"rid": 2, "method": "start_session", "params": {"node": "drafter", "config": {"permissions": "auto"}}}
+            {"rid": 2, "method": "start_session", "params": {"node": "drafter"}}
         )
         started = client.read_json()
         assert started["ok"] is True, started

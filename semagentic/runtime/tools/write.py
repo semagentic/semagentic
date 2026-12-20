@@ -1,7 +1,6 @@
 """WriteFiles tool.
 
-Creates or overwrites a file with the given content. Mutating, so it
-requires approval under ``ask`` mode. Parent directories are created as
+Creates or overwrites a file with the given content. Parent directories are created as
 needed. Paths are sandbox-checked for write (rejects the reserved control
 directory)."""
 
@@ -19,9 +18,6 @@ class WriteTool(Tool):
         "Parent directories are created automatically. Use Edit for in-place "
         "changes to an existing file."
     )
-
-    def requires_approval(self, input: dict) -> bool:
-        return True
 
     def input_schema(self) -> dict:
         return {

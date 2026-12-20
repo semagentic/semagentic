@@ -53,7 +53,6 @@ def describe(indexes: Dict[str, str]) -> dict:
             },
             "required": ["query"],
         },
-        "requires_approval": False,
         "parallelizable": True,
     }
 

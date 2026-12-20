@@ -13,7 +13,6 @@ workflow:
     max_saved_conversations: 64
     egress_allowlist:
     - mcp.mapbox.com
-    permissions: ask
   nodes:
   - kind: agent
     description: Navigator
@@ -48,7 +47,7 @@ workflow:
 channels:
   chat_server:
     builtin: true
-    admission: invited
+    admission: anyone
     rendering: html
 mcp_servers:
   mapbox:

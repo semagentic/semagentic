@@ -20,6 +20,7 @@ function editor() {
           get innerHTML() { return this.markup || ""; },
           set innerHTML(markup) { this.markup = markup; this.children = []; },
           append(child) { this.children.push(child); },
+          querySelector: () => null,
           querySelectorAll: () => [],
         });
         return elements.get(id);
@@ -55,6 +56,7 @@ test("the sidebar starts and stops the server", () => {
   const run = editor();
   run(`view.panel = "settings";
        globalThis.graphProblems = [];
+       channelInfo(MEMORY_CHANNEL).settings = { builtin: true };
        globalThis.startServer = () => { session.serverActive = true; };
        globalThis.stopServer = () => { session.serverActive = false; };
        renderSidebar();
@@ -69,8 +71,9 @@ test("the sidebar starts and stops the server", () => {
   assert.equal(run("button.disabled"), false);
   run("button.onclick(); renderSidebar();");
   assert.match(run("button.innerHTML"), /Stop server$/);
-  assert.equal(run('document.getElementById("chatLaunch").hidden'), true);
+  assert.equal(run('document.getElementById("chatLaunch").hidden'), false);
   run("button.onclick(); renderSidebar();");
+  assert.equal(run('document.getElementById("chatLaunch").hidden'), true);
   assert.match(run("button.innerHTML"), /Start server$/);
 });
 
@@ -157,6 +160,21 @@ test("the MCP review approval button uses the shared green action style", () => 
   assert.match(html, /<button class="btn success" id="mcpApprove" type="button">Approve these 2 tools<\/button>/);
 });
 
+test("MCP settings and review are locked during startup and while the server runs", () => {
+  const run = editor();
+  run(`mcp.servers = [{name: "maps", url: "https://maps.example.com", host: "maps.example.com", tools: []}];
+       mcp.reviews.maps = {tools: [{name: "route"}]};`);
+  for (const state of ["serverTransition", "serverActive"]) {
+    const html = run(`session = {${state}: true};
+                     renderMcpServerPanel(document.getElementById("panel"), "maps");
+                     document.getElementById("panel").innerHTML`);
+    assert.match(html, /Stop the server before/);
+    for (const id of ["mcpApprove", "mcpReview", "mcpSave"]) {
+      assert.match(html, new RegExp('id="' + id + '" type="button" disabled'));
+    }
+  }
+});
+
 test("Add task in the empty panel uses the next-step style and adds a task when clicked", () => {
   const run = editor();
   run("addTask = () => { workflow.tasks.push({ node: 'task-1' }); }; drawDetail();");
@@ -178,7 +196,7 @@ test("the next task starts at Task 1 after the last task is removed", () => {
   assert.equal(run("replacement.name"), "Task 1");
 });
 
-test("the channel menu lists Chat and the supported chat services", () => {
+test("the channel menu defaults to Chat server and lists only relay channels", () => {
   const run = editor();
   run(`renderSettingsPanel(document.getElementById("panel"));`);
   const html = run('document.getElementById("panel").innerHTML');
@@ -186,8 +204,10 @@ test("the channel menu lists Chat and the supported chat services", () => {
   // A chat service without its bot token is offered as a link to set it up.
   const inputs = [...menu.matchAll(/data-(?:workflow-input|channel-setup)="([^"]+)"/g)].map((match) => match[1]);
 
-  assert.deepEqual(inputs, ["local", "chat_server", "telegram", "discord", "slack"]);
-  assert.match(menu, /data-workflow-input="local">Chat<\/button>/);
+  assert.deepEqual(inputs, ["chat_server", "telegram", "discord", "slack"]);
+  assert.doesNotMatch(menu, /data-workflow-input="local"/);
+  assert.equal(run("workflow.input"), "chat_server");
+  assert.match(html, /<summary class="settings-input">Chat server/);
 });
 
 test("a configured channel can be chosen and still leads to its settings", () => {
@@ -203,7 +223,7 @@ test("a configured channel can be chosen and still leads to its settings", () =>
   assert.match(html, /data-channel-setup="telegram"/);
 });
 
-test("Configure opens the selected service's settings or the Channels list when Chat is selected", () => {
+test("Configure opens Chat server by default and follows the selected service", () => {
   const run = editor();
   run(`view.panel = "settings";
        globalThis.render = () => {};
@@ -213,7 +233,8 @@ test("Configure opens the selected service's settings or the Channels list when 
 
   assert.match(run("panel.innerHTML"), /<\/details><button[^>]+id="wfChannelConfigure"[^>]*>Configure<\/button>/);
   run("configure();");
-  assert.equal(run("view.panel"), "channels");
+  assert.equal(run("view.panel"), "channel");
+  assert.equal(run("view.channel"), "chat_server");
 
   run('workflow.input = "telegram"; renderSettingsPanel(panel); configure();');
   assert.equal(run("view.panel"), "channel");
@@ -223,7 +244,7 @@ test("Configure opens the selected service's settings or the Channels list when 
 
 test("each channel is shown by its label", () => {
   const run = editor();
-  assert.equal(run("inputLabel(LOCAL_INPUT)"), "Chat");
+  assert.equal(run('inputLabel("local")'), "Choose a channel");
   assert.equal(run('inputLabel("telegram")'), "Telegram");
   assert.equal(run('inputLabel("discord")'), "Discord");
   assert.equal(run('inputLabel("slack")'), "Slack");
@@ -239,23 +260,42 @@ test("Chat server uses the chat bubble in Channels and the input picker", () => 
   assert.match(run('inputChannelOption("chat_server")'), /href="#i-message-circle"/);
 });
 
-test("built-in channel settings keep hosting and admission separate from chat options", () => {
+test("Chat server starts open and respects an explicit invite-only setting", () => {
+  const run = editor();
+  const settings = () => run('renderChannelSettings("chat_server")');
+  assert.match(settings(), /<option value="anyone" selected>Anyone who can message it/);
+  assert.doesNotMatch(settings(), /Create invite/);
+  run('channelInfo("chat_server").settings = {builtin: true, admission: "invited", allow_from: []};');
+  assert.match(settings(), /<option value="invited" selected>Invited users only/);
+  assert.match(settings(), /Create invite/);
+});
+
+test("the built-in channel offers remote access and copy before and after startup", () => {
   const run = editor();
   run(`const panel = document.getElementById("panel");
        const settings = {builtin: true, running: false, sharing: null, admission: "anyone", allow_from: []};
        channelInfo("chat_server").settings = settings;`);
-  for (const sharing of [null, {}, {public_url: "https://test.trycloudflare.com/chat/"}]) {
+  for (const running of [false, true]) for (const sharing of [{}, {public_url: "https://test.trycloudflare.com/chat/"}]) {
     run(`settings.sharing = ${JSON.stringify(sharing)};
-         settings.running = Boolean(settings.sharing);
+         settings.running = ${running};
          renderChannelPanel(panel, "chat_server");`);
     const html = run("panel.innerHTML");
     assert.equal(run('channelReady("chat_server")'), true);
     assert.match(html, /Channels<\/button><div class="panel-hdr">Channel settings<\/div>/);
     assert.match(html, /chatHosting[\s\S]*channelRefresh[\s\S]*channelAdmission[\s\S]*channelMaxOpen/);
-    assert.equal(html.includes('id="chatHosting" disabled'), Boolean(sharing));
-    assert.doesNotMatch(html, /channel-guide|channelServiceUrl|channelSecrets|chat-sharing|trycloudflare/);
-    assert.doesNotMatch(html, /Remote access|Visitor sign-in|Start sharing|Stop sharing|Create sign-in link|Revoke sign-in/);
+    assert.equal(html.includes('id="chatHosting" disabled'), running);
+    assert.doesNotMatch(html, /channel-guide|channelServiceUrl|channelSecrets|Local only|Open chat|Visitor sign-in/);
+    assert.match(html, /Remote access/);
+    assert.equal(html.includes("Start sharing"), !sharing.public_url);
+    assert.equal(html.includes("once you start the server"), !running && Boolean(sharing.public_url));
+    assert.equal(html.includes("Stop sharing"), Boolean(sharing?.public_url));
+    assert.equal(html.includes("Copy link"), Boolean(sharing?.public_url));
+    if (sharing?.public_url) assert.ok(html.includes(sharing.public_url));
   }
+  run('settings.memory = {enabled: true};');
+  const personal = run('renderChannelSettings("chat_server")');
+  assert.match(personal, /Remote access[\s\S]*Stop sharing[\s\S]*Visitor sign-in[\s\S]*Create sign-in link[\s\S]*Copy link/);
+  assert.doesNotMatch(personal, /Open chat|Local only|trycloudflare|Shared chat URL/);
 });
 
 test("built-in chat options offer visitor sign-in only with memory enabled", () => {
@@ -278,10 +318,11 @@ test("built-in chat options offer visitor sign-in only with memory enabled", () 
   }
 });
 
-test("changing hosting clears the invite from the previous chat server", async () => {
+test("changing hosting clears the invite and rechecks which workflows can run", async () => {
   const run = editor();
   run(`const requests = [];
        globalThis.render = () => {};
+       globalThis.checkGraphProblems = conn => conn.request("check_graph", {});
        channelInvite = {channel: "chat_server", code: "sample"};
        session.conn = {request: async (method, params) => { requests.push([method, params]); return {builtin: false}; }};
        channelInfo("chat_server").settings = {builtin: true, running: false};
@@ -291,6 +332,7 @@ test("changing hosting clears the invite from the previous chat server", async (
   await run("hosting.onchange()");
   assert.deepEqual(JSON.parse(run("JSON.stringify(requests)")), [
     ["set_chat_hosting", {channel: "chat_server", builtin: false}],
+    ["check_graph", {}],
   ]);
   assert.equal(run('channelInfo("chat_server").settings.builtin'), false);
   assert.equal(run("channelInvite"), null);

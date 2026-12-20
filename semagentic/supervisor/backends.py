@@ -17,7 +17,6 @@ from typing import Callable, Iterator, Optional
 
 from ..config import AgentConfig
 from ..logger import log_message
-from ..runtime.agent import Approver
 from ..runtime.errors import EigenError, FatalError, ReportedError, reply_code
 from ..runtime.server import RuntimeServer, SessionStatus
 from ..runtime.socket_gateway_link import GatewayEndpoint, SocketGatewayLink
@@ -53,7 +52,6 @@ class SandboxBackend(ABC):
     def start_session(
         self,
         cfg: AgentConfig,
-        approver: Approver,
         endpoint: GatewayEndpoint,
         rid: int,
         network: Optional[str] = None,
@@ -126,7 +124,6 @@ class ContainerSandboxBackend(SandboxBackend):
     def __init__(self):
         self.launcher = ContainerLauncher()
         self._proc: Optional[subprocess.Popen] = None
-        self._approver: Optional[Approver] = None
         self._log_drain: Optional[LogDrain] = None
         # Whether the runtime has said it is leaving, or already gone. Set from
         # what it sent rather than from ``poll()``, which reports the process
@@ -140,12 +137,10 @@ class ContainerSandboxBackend(SandboxBackend):
     def start_session(
         self,
         cfg: AgentConfig,
-        approver: Approver,
         endpoint: GatewayEndpoint,
         rid: int,
         network: Optional[str] = None,
     ) -> None:
-        self._approver = approver
         self._runtime_ended = False
         self._proc = self.launcher.spawn(cfg, endpoint, network)
         self._log_drain = LogDrain(self._proc.stderr, name=_AGENT)
@@ -167,7 +162,6 @@ class ContainerSandboxBackend(SandboxBackend):
 
     def stop_session(self, rid: Optional[int]) -> None:
         proc, self._proc = self._proc, None
-        self._approver = None
         if proc is None:
             return
         try:
@@ -284,35 +278,12 @@ class ContainerSandboxBackend(SandboxBackend):
         return self._proc
 
     def _stream(self, rid, method: str, params: dict) -> Iterator[dict]:
-        """Send one request and yield its events until the result arrives.
-
-        Approval arrives interleaved with those events and is answered here
-        rather than surfacing to the caller, so the backend's contract stays
-        "yields events" whichever side of the boundary the runtime is on.
-        """
+        """Send one request and yield its events until the result arrives."""
         proc = self._proc_or_raise()
         self._write(proc, {"rid": rid, "method": method, "params": params})
 
         while True:
             frame = self._read(proc)
-
-            if frame.get("type") == "approval_request":
-                approved = bool(
-                    self._approver
-                    and self._approver(rid, frame.get("tool_name", ""), frame.get("input") or {})
-                )
-                self._write(
-                    proc,
-                    {
-                        "rid": rid,
-                        "method": "approval_decision",
-                        "params": {
-                            "approval_id": frame.get("approval_id"),
-                            "approved": approved,
-                        },
-                    },
-                )
-                continue
 
             if frame.get("type") == "event":
                 yield frame.get("event", {})

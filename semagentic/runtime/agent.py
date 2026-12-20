@@ -22,9 +22,9 @@ from __future__ import annotations
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Callable, Iterator, List, Optional
+from typing import Iterator, List, Optional
 
-from ..config import CONTEXT_COMPACTION, PERMISSION_AUTO, context_mode
+from ..config import CONTEXT_COMPACTION, context_mode
 from ..graph.spec import EMIT_TOOL
 from .context_manager import DEFAULT_HISTORY_CHARS, ContextManager
 from .errors import EigenError, GatewayClientError, GatewayLinkError, ProviderError
@@ -112,11 +112,6 @@ SENT_NOTHING = "sent_nothing"
 MAX_TOKENS = "max_tokens"
 
 
-# Approval callback: (request_id, tool_name, input_dict) -> bool.
-# Return False to deny.
-Approver = Callable[[int, str, dict], bool]
-
-
 @dataclass
 class Agent:
     provider: Provider
@@ -130,7 +125,6 @@ class Agent:
     temperature: Optional[float] = None
     max_iterations: int = 200
     stream_chunk_timeout_secs: int = 120
-    permissions: str = "ask"
     allowed_tools: Optional[List[str]] = None
     disallowed_tools: Optional[List[str]] = None
     # Credentialed tools, as descriptors only. The runtime advertises them and
@@ -140,7 +134,6 @@ class Agent:
     # process the model steers, so it gets a way to *call* the gateway and no
     # way to start, stop or reconfigure one.
     gateway_link: Optional[GatewayLink] = None
-    approver: Optional[Approver] = None
     context_management: str = CONTEXT_COMPACTION
     max_history_messages: int = 80
     # ``None`` until someone sets it: the budget then comes from the model's
@@ -173,7 +166,6 @@ class Agent:
         registry: ToolRegistry,
         gateway_catalog: GatewayToolCatalog,
         gateway_link: GatewayLink,
-        approver: Optional[Approver] = None,
     ) -> "Agent":
         # The catalog and link are required rather than defaulted: the caller
         # has to have talked to the gateway before it can build an agent, which
@@ -192,10 +184,8 @@ class Agent:
             temperature=cfg.temperature,
             max_iterations=cfg.max_iterations,
             stream_chunk_timeout_secs=getattr(cfg, "stream_chunk_timeout_secs", 120),
-            permissions=cfg.permissions,
             allowed_tools=cfg.allowed_tools,
             disallowed_tools=cfg.disallowed_tools,
-            approver=approver,
             context_management=context_mode(getattr(cfg, "context_management", None)),
             max_history_messages=getattr(cfg, "max_history_messages", 80),
             max_history_chars=getattr(cfg, "max_history_chars", None),
@@ -496,24 +486,14 @@ class Agent:
         return list(dict.fromkeys(names))
 
     def _runs_alongside(self, tu: ToolUse) -> bool:
-        """Whether this call may run at the same time as its neighbours.
-
-        Only a tool that declares itself safe to (read-only, no shared state),
-        and only when it will not stop to ask for approval: an approval is a
-        question put to a person, and they are asked one at a time.
-        """
+        """Only tools marked safe for concurrent use may run together."""
         if tu.name not in self.tool_names():
             return False
-        input_dict = tu.input if isinstance(tu.input, dict) else {}
         tool = self.registry.get(tu.name)
         if tool is not None:
-            return tool.parallelizable() and not tool.requires_approval(input_dict)
+            return tool.parallelizable()
         descriptor = self.gateway_catalog.get(tu.name) if self.gateway_catalog is not None else None
-        if descriptor is not None:
-            return descriptor.parallelizable and not self.gateway_catalog.requires_approval(
-                tu.name, input_dict
-            )
-        return False
+        return descriptor is not None and descriptor.parallelizable
 
     def _call_groups(self, tool_uses: List[ToolUse]) -> List[List[ToolUse]]:
         """The calls in the order asked, with each run of overlap-safe calls as one group.
@@ -537,24 +517,6 @@ class Agent:
         with ThreadPoolExecutor(max_workers=len(group), thread_name_prefix="tool") as pool:
             futures = [pool.submit(self._dispatch, rid, tu) for tu in group]
             return [future.result() for future in futures]
-
-    def asks_approval(self, name: str, input_dict: dict) -> bool:
-        """Whether calling ``name`` with this input would stop to ask a person."""
-        if self.permissions == PERMISSION_AUTO:
-            return False
-        tool = self.registry.get(name)
-        if tool is not None:
-            return tool.requires_approval(input_dict)
-        catalog = self.gateway_catalog
-        return (
-            catalog is not None
-            and catalog.requires_approval(name, input_dict)
-            and not catalog.preapproved(name)
-        )
-
-    def can_run_unattended(self, name: str, input_dict: dict) -> bool:
-        """Whether calling ``name`` with this input can run without asking a person."""
-        return not self.asks_approval(name, input_dict)
 
     def _dispatch(self, rid: int, tu: ToolUse):
         input_dict = tu.input if isinstance(tu.input, dict) else {}
@@ -587,11 +549,6 @@ class Agent:
         workspace_tool = self.registry.get(tu.name)
         if workspace_tool is None and (self.gateway_catalog is None or not self.gateway_catalog.has(tu.name)):
             return ToolResultContent.text(f"unknown tool: {tu.name}"), True
-
-        if self.asks_approval(tu.name, input_dict):
-            approved = self.approver(rid, tu.name, input_dict) if self.approver else False
-            if not approved:
-                return ToolResultContent.text(f"User denied running '{tu.name}'."), True
 
         try:
             if workspace_tool is not None:

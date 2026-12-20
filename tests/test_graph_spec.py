@@ -113,8 +113,9 @@ def test_a_workflow_name_that_is_not_a_string_is_refused():
     assert "'name'" in str(e.value)
 
 
-def test_a_graph_without_an_input_is_the_local_chat():
-    assert GraphSpec.from_authored({"nodes": []}).settings.input == "local"
+def test_a_graph_without_an_input_uses_chat_server():
+    assert GraphSpec.from_authored({"nodes": []}).settings.input == "chat_server"
+    assert WorkflowSettings().input == "chat_server"
 
 
 def test_a_channel_input_is_kept_as_it_is():
@@ -221,7 +222,6 @@ def _scheduled(tasks=None, edges=None, **settings) -> GraphSpec:
         "nodes": [{"name": name, "spec": spec, "prompt": "do the work"} for name, spec in nodes.items()],
         "edges": [{"name": "notes", "from": "research", "to": "summary"}] if edges is None else edges,
         "input": "discord",
-        "permissions": "ask",
     }
     authored.update(settings)
     return GraphSpec.from_authored(authored)
@@ -250,12 +250,11 @@ def test_each_problem_carries_the_code_of_its_kind_and_the_values_in_it():
     assert [d["code"] for d in graph.describe()["problem_details"]] == [p.code for p in problems]
 
 
-def test_a_graph_defaults_to_auto_permissions_and_preserves_explicit_ask():
+def test_tool_grants_belong_to_tasks_and_have_no_workflow_permission_mode():
     graph = GraphSpec.from_authored({"nodes": []})
-
     assert graph.schedules() == []
-    assert graph.settings.permissions == "auto"
-    assert GraphSpec.from_authored({"nodes": [], "permissions": "ask"}).settings.permissions == "ask"
+    assert "permissions" not in graph.to_authored()
+    assert "permissions" not in graph.describe()
 
 
 def test_a_schedule_round_trips_through_the_authored_form_and_names_its_task():
@@ -323,7 +322,7 @@ def test_two_schedules_on_one_task_with_one_name_are_refused():
 @pytest.mark.parametrize("spec, publishes", [
     ({"config": {"allowed_tools": ["PublishFiles"]}}, True),
     ({"config": {"allowed_tools": ["ReadFiles", "WriteFiles"]}}, False),
-    # An absent allowed_tools gives every other tool, but not this one.
+    # Publishing needs an explicit grant.
     ({}, False),
     ({"config": {"allowed_tools": ["PublishFiles"], "disallowed_tools": ["PublishFiles"]}}, False),
     ({"kind": "function", "config": {"allowed_tools": ["PublishFiles"]}}, False),
@@ -397,20 +396,9 @@ def test_schedules_in_the_workflow_s_settings_are_refused_unless_there_are_none(
     assert _scheduled(schedules=[]).problems() == []
 
 
-@pytest.mark.parametrize("authored", ["always", "", None, 1])
-def test_a_permission_mode_that_is_not_one_of_the_three_is_refused(authored):
-    with pytest.raises(GraphError):
-        GraphSpec.from_authored({"nodes": [], "permissions": authored})
-
-
-def test_a_scheduled_chain_beside_a_chat_on_any_channel_and_permission_mode_has_no_problems():
+def test_a_scheduled_chain_beside_a_chat_on_any_channel_has_no_problems():
     assert _scheduled().problems() == []
-    assert _scheduled(input="local", permissions="auto").problems() == []
-
-
-def test_workflow_permissions_reject_the_removed_mode():
-    with pytest.raises(GraphError, match="must be one of ask, auto"):
-        _scheduled(permissions="plan")
+    assert _scheduled(input="chat_server").problems() == []
 
 
 def test_a_scheduled_task_s_chain_is_everything_connected_to_it_and_the_rest_is_the_conversation():

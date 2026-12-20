@@ -56,11 +56,6 @@ const SUSPENDED_TIMEOUT_MINUTES_RANGE = [60, 300];
 const DEFAULT_MAX_SAVED_CONVERSATIONS = 64;
 const MAX_SAVED_CONVERSATIONS_CEILING = 256;
 
-// The workflow input that is this page's own chat. Every other input is a
-// chat channel, a key of CHANNELS.
-const LOCAL_INPUT = "local";
-const LOCAL_INPUT_LABEL = "Chat";
-
 // The channel root gives a run a schedule started. `conversations.SCHEDULE_CHANNEL`'s own value.
 const SCHEDULE_CHANNEL = "schedule";
 
@@ -238,7 +233,7 @@ const SOURCE_PROBLEM_CODES = ["source_missing", "source_index_not_built"];
 // knows the tool by and the one saved in `allowed_tools`; `label` is what the
 // editor shows instead.
 const TOOLS = {
-  Bash:         { label: "Run shell commands",      icon: "terminal-2",   bg: "#3c3489", fg: "#eeedfe", about: "Run a shell command in the task's workspace." },
+  Bash:         { label: "Run shell commands",      icon: "terminal-2",   bg: "#3c3489", fg: "#eeedfe", about: "Allow arbitrary commands in the sandbox without further approval." },
   ReadFiles:    { label: "Read files",              icon: "file-search",  bg: "#633806", fg: "#faeeda", about: "Read a file in the workspace." },
   WriteFiles:   { label: "Write files",             icon: "file-pencil",  bg: "#6b1c0f", fg: "#fbe7e4", about: "Create a file, or replace one entirely." },
   Edit:         { label: "Change files",            icon: "file-pencil",  bg: "#754229", fg: "#f2dcd2", about: "Replace an exact piece of text in a file." },
@@ -318,19 +313,12 @@ const STATUS = {
 
 /* -- the workflow -------------------------------------------------------- */
 
-const DEFAULT_WORKFLOW_PERMISSIONS = "auto";
-
 const workflow = {
   // Blank until someone names it. Saved blank rather than as the placeholder,
   // so "Untitled workflow" is only ever what the page shows.
   name: "",
-  // Applied to every task's session in a conversation. A permission mode is a
-  // property of the run rather than of one node's prompt, which is why it is
-  // here and not on the Agent tab. Tasks a schedule starts always run in auto.
-  permissions: DEFAULT_WORKFLOW_PERMISSIONS,
-  // The workflow's channel: LOCAL_INPUT, or a key of CHANNELS such as
-  // "discord".
-  input: LOCAL_INPUT,
+  // A channel key from CHANNELS.
+  input: MEMORY_CHANNEL,
   // When tasks start on their own, as `{name, task, repeat, every, on, at,
   // starting, timezone, message, enabled}`, every field kept whichever its
   // repeat uses. Each is saved under its task's spec by `scheduleForFile`.
@@ -344,7 +332,7 @@ const workflow = {
   // through a load and a save rather than authored here yet — dropping it
   // would answer a question this page never asked.
   maxParallel: 4,
-  // How many whole minutes a chat, browser or channel, waits for its user's next
+  // How many whole minutes a chat waits for its user's next
   // message before it is frozen. The user's next message carries it on from there.
   idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
   // How many whole minutes a frozen chat waits for its user before it is
@@ -974,17 +962,15 @@ function nodeSpec(task) {
   else if (task.agent.thinkingBudget > 0) config.thinking_budget = task.agent.thinkingBudget;
   // A level is how deeply to think, so it is saved only while thinking is on.
   if (task.agent.thinking && task.agent.thinkingLevel) config.thinking_level = task.agent.thinkingLevel;
-  // `Emit` is written in rather than left to the runtime to add, so the saved
-  // list is the whole truth about what this task may call. It is not in the
-  // picker, so an empty picker means this task can answer and do nothing else —
-  // which is a thing an author means, and is why the list is always sent: left
-  // out, it would save as unset, which is every tool there is.
-  // `DocumentSearch` is written in the same way, for a task with an index.
+  // Always write the list. An empty picker still lets the task answer with Emit.
   config.allowed_tools = [
     EMIT_TOOL, ...(task.agent.sources.some((source) => source.indexed) ? [DOCUMENT_SEARCH_TOOL] : []),
     ...(task.agent.code?.entrypoint ? [CODE_TOOL] : []),
     ...task.agent.tools,
   ];
+  // Keep file-authored exclusions, including individual registered functions.
+  const excluded = (task.agent.disallowedTools || []).filter(name => !task.agent.tools.includes(name));
+  if (excluded.length) config.disallowed_tools = excluded;
 
   return {
     kind: "agent",
@@ -1117,18 +1103,6 @@ function dropVoiceSchedules(task) {
   workflow.schedules = workflow.schedules.filter((schedule) => schedule.task !== task.node);
 }
 
-/** Whether the editor's Chat channel can start a voice call for this workflow. */
-function voiceTaskExists() {
-  return workflow.tasks.some((task) => task.agent && isVoiceModel(task.agent.model));
-}
-
-/** Whether a message from the editor's Chat channel would reach a voice-only task. */
-function promptReachesVoiceTask() {
-  const open = workflowOpenInputs()[0];
-  const task = open && taskByNode(open.endpoint.split(":")[0]);
-  return Boolean(task && task.agent && isVoiceModel(task.agent.model));
-}
-
 /** This workflow as one graph, in the shape `save_graph` takes.
  *
  * Only the tasks authored here. A task standing for a node this page does not
@@ -1163,7 +1137,6 @@ function workflowIntoGraph() {
     suspended_timeout_minutes: workflow.suspendedTimeoutMinutes,
     max_saved_conversations: workflow.maxSavedConversations,
     egress_allowlist: workflow.egressAllowlist.filter((host) => host.trim()),
-    permissions: workflow.permissions,
   };
 }
 
@@ -1171,6 +1144,10 @@ function workflowIntoGraph() {
 function taskFromNode(node, defaults = {}) {
   const spec = node.spec || {};
   const config = spec.config || {};
+  // Match Session._cfg_for when a task inherits or omits its tool list.
+  const allowed = config.allowed_tools ?? defaults.allowed_tools ??
+    ["ReadFiles", "ListFiles", "Glob", "Grep", "TodoWrite", "WebSearch", "WebFetch"];
+  const excluded = config.disallowed_tools ?? defaults.disallowed_tools ?? [];
   return {
     node: node.name,
     name: spec.description || node.name,
@@ -1195,20 +1172,11 @@ function taskFromNode(node, defaults = {}) {
       thinkingLevel: config.thinking_level || undefined,
       context: contextMode(config.context_management),
       prompt: node.prompt || "",
-      // `Emit` drops out here because it is not in TOOLS: the picker shows what
-      // an author chooses, and answering is not a choice. An absent
-      // `allowed_tools` is every tool there is, and an empty one is none, so the
-      // two must not both load as an empty picker — saving would then quietly
-      // strip every tool from a workflow authored before this field was written.
-      // An absent one is filled in with what the task actually has today, which
-      // puts the real grant in front of the author to prune. That is every tool
-      // but Publish files, which only a list that names it grants.
       // An MCP tool's name is kept whether or not its server is approved
       // here: the grant is the author's, and dropping the name on load would
       // delete it from the file on the next save.
-      tools: config.allowed_tools
-        ? config.allowed_tools.filter((name) => name in TOOLS || isMcpTool(name))
-        : Object.keys(TOOLS).filter((name) => name !== PUBLISH_TOOL),
+      tools: allowed.filter(name => (name in TOOLS || isMcpTool(name)) && !excluded.includes(name)),
+      disallowedTools: excluded,
       // Whether a counterpart may be bound to this task.
       canInteract: spec.can_interact === true,
       // The task's `voice` block, kept whole: how it talks when on a voice model.
@@ -1241,12 +1209,11 @@ function graphIntoWorkflow(graph) {
   workflow.tasks = (graph.nodes || []).map((node) => taskFromNode(node, graph.defaults));
   workflow.name = graph.name || "";
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
-  workflow.input = graph.input || workflow.input;
+  workflow.input = graph.input || MEMORY_CHANNEL;
   workflow.idleTimeoutMinutes = graph.idle_timeout_minutes || workflow.idleTimeoutMinutes;
   workflow.suspendedTimeoutMinutes = graph.suspended_timeout_minutes || workflow.suspendedTimeoutMinutes;
   workflow.maxSavedConversations = graph.max_saved_conversations || workflow.maxSavedConversations;
   workflow.egressAllowlist = (graph.egress_allowlist || []).slice();
-  workflow.permissions = graph.permissions || DEFAULT_WORKFLOW_PERMISSIONS;
   workflow.schedules = (graph.nodes || []).flatMap((node) =>
     ((node.spec || {}).schedules || []).map((schedule) => ({
       enabled: true, every: 1, on: null, at: "", starting: "", ...schedule, task: node.name,
@@ -1395,6 +1362,7 @@ function openDropdown(anchor, choices, chosen, remove, wide, alignEnd = false) {
     draw();
     if (choice.checked) ticks.push(draw);
     if (choice.title) item.title = choice.title;
+    if (choice.disabled) item.disabled = true;
     item.onclick = (e) => {
       e.stopPropagation();
       if (!choice.checked) closeDropdown();
@@ -1516,11 +1484,9 @@ function renderServerButtons() {
   const open = document.getElementById("chatOpen");
   const options = document.getElementById("chatOptions");
   launch.hidden = !running || workflow.input !== MEMORY_CHANNEL || !info.settings?.builtin;
-  if (launch.hidden) {
-    closeChatOptions();
-    delete info.chatOptions;
-  }
-  open.disabled = options.disabled = Boolean(session.serverTransition || !session.conn);
+  if (launch.hidden) closeChatOptions();
+  if (!info.settings?.builtin) delete info.chatOptions;
+  open.disabled = options.disabled = Boolean(session.serverTransition || !session.conn || info.chatOptions?.busy);
   open.onclick = openVisitorChat;
   options.onclick = openChatOptions;
 
@@ -2121,7 +2087,8 @@ function otherInteractiveTask(task) {
 /** Why the whole Interaction menu or a particular choice is unavailable. */
 function interactionLock(task, choice = "") {
   if (isScheduled(task)) return "A schedule starts this task with nobody there to reply";
-  if (isVoiceModel(task.agent.model)) return "A voice model takes calls from people";
+  if (isVoiceModel(task.agent.model) && (choice === "no" || workflow.input !== MEMORY_CHANNEL ||
+      !channelInfo(MEMORY_CHANNEL).settings?.builtin)) return "A voice model takes calls from people";
   if (workflow.input !== MEMORY_CHANNEL) return "";
   const other = otherInteractiveTask(task);
   if (other && (!task.agent.canInteract || (choice && choice !== "no"))) {
@@ -2168,7 +2135,12 @@ async function changeInteraction(task, mode) {
     const saved = await writeMemorySettings(change);
     memoryPage.savingInteraction = false;
     if (!saved) return render();
-    Object.assign(channelInfo(MEMORY_CHANNEL).settings.memory, change);
+    const info = channelInfo(MEMORY_CHANNEL);
+    Object.assign(info.settings.memory, change);
+    if (!enabled && info.settings.sharing?.public_url) {
+      delete info.chatOptions;
+      await loadChannelSettings(MEMORY_CHANNEL);
+    }
   }
   task.agent.canInteract = mode !== "no";
   const useDefault = enabled && !task.agent.memoryInstructions.trim();
@@ -2209,7 +2181,10 @@ function renderAgentTab(task) {
       '<div class="tool-list" id="mcpToolList">' + mcpTags +
       (servers.length ? "" : '<span class="empty">none</span>') +
       (mcpOffered.length || mcpUnapproved.length
-        ? '<button class="add-dep-btn" id="addMcpToolBtn" title="Add tools from an MCP server">+</button>'
+        ? '<button class="add-dep-btn" id="addMcpToolBtn" ' +
+          (session.serverActive || session.serverTransition
+            ? 'disabled title="Stop the server before granting MCP tools"'
+            : 'title="Add tools from an MCP server"') + '>+</button>'
         : "") +
       "</div></div>"
     : "";
@@ -2317,7 +2292,13 @@ function renderAgentTab(task) {
     (builtIn.length < Object.keys(TOOLS).length
       ? '<button class="add-dep-btn" id="addToolBtn" title="Add an action this task may take">+</button>'
       : "") +
-    "</div></div>" +
+    "</div>" +
+    (builtIn.includes("Bash")
+      ? '<p class="shell-warning" role="alert">' + icon("alert-triangle") +
+        " This task can run arbitrary shell commands without asking. Commands can change workspace files, " +
+        "read mounted data and contact allowed hosts.</p>"
+      : "") +
+    "</div>" +
     mcpField +
 
     filesField(task) +
@@ -2492,6 +2473,7 @@ function renderAgentTab(task) {
     const tag = e.target.closest("[data-tool], [data-mcp-server]");
     if (!tag) return;
     const server = tag.dataset.mcpServer;
+    if (tag.dataset.tool === "Bash") confirmedBash.delete(task);
     task.agent.tools = task.agent.tools.filter((t) =>
       server ? !(isMcpTool(t) && mcpToolServer(t) === server) : t !== tag.dataset.tool);
     renderAgentTab(task);
@@ -2512,8 +2494,15 @@ function renderAgentTab(task) {
       e.stopPropagation();
       const choices = Object.keys(TOOLS)
         .filter((name) => !task.agent.tools.includes(name))
-        .map((name) => ({ value: name, label: toolLabel(name), markup: icon(TOOLS[name].icon), title: toolDescription(name) }));
-      openDropdown(this, choices, (name) => {
+        .map((name) => {
+          const disabled = name === "Bash" && (session.serverActive || session.serverTransition);
+          return { value: name, label: toolLabel(name), markup: icon(TOOLS[name].icon), disabled,
+            title: disabled ? "Stop the server before granting Bash" : toolDescription(name) };
+        });
+      openDropdown(this, choices, async (name) => {
+        if (name === "Bash") {
+          if (!await confirmBash([task]) || session.serverActive || session.serverTransition) return;
+        }
         task.agent.tools.push(name);
         // A task publishes a file it made, so adding Publish files also grants
         // the file tools that takes. Removing it later leaves them, since the
@@ -3207,7 +3196,6 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val input-channel-controls"><details class="input-channel-picker" id="wfInput">' +
     '<summary class="settings-input">' + esc(inputLabel(workflow.input)) +
     icon("arrow-bar-right") + '</summary><div class="input-channel-options">' +
-    '<button type="button" data-workflow-input="' + LOCAL_INPUT + '">' + LOCAL_INPUT_LABEL + "</button>" +
     Object.keys(CHANNELS).map(inputChannelOption).join("") +
     '</div></details><button class="btn" type="button" id="wfChannelConfigure" aria-label="Configure channel">' +
     "Configure</button></span></div>" +
@@ -3228,19 +3216,8 @@ function renderSettingsPanel(panel) {
     SUSPENDED_TIMEOUT_MINUTES_RANGE[0] + '" max="' + SUSPENDED_TIMEOUT_MINUTES_RANGE[1] + '" step="1" value="' +
     esc(workflow.suspendedTimeoutMinutes) + '"> <span class="panel-note">minutes</span></label>' +
     "</span></div>" +
-    '<div class="settings-row"><label class="settings-key" for="wfPermissions">' + icon("hand-stop") + " Tool's permission</label>" +
-    '<span class="settings-val"><select class="settings-input" id="wfPermissions">' +
-    '<option value="ask">Ask — approval required</option>' +
-    '<option value="auto">Auto — automatically approve</option>' +
-    "</select></span></div>" +
-    (workflow.schedules.length
-      ? '<div class="panel-note">' + icon("clock") +
-        " Tasks that a schedule starts always approve automatically: nobody is there to " +
-        "approve a tool call.</div>"
-      : "") +
     "</div></div>";
 
-  document.getElementById("wfPermissions").value = workflow.permissions;
   document.getElementById("wfName").oninput = (e) => {
     workflow.name = e.target.value;
   };
@@ -3294,10 +3271,6 @@ function renderSettingsPanel(panel) {
     }
     maxSaved.value = workflow.maxSavedConversations;
   };
-  document.getElementById("wfPermissions").onchange = (e) => {
-    workflow.permissions = e.target.value;
-    applyPermissions();      // in app.js: a live session takes it now
-  };
   loadMissingChannelSettings();
 }
 
@@ -3311,7 +3284,7 @@ document.addEventListener("click", (event) => {
 
 /** What a workflow's input is called on screen. */
 function inputLabel(input) {
-  return CHANNELS[input] ? CHANNELS[input].label : LOCAL_INPUT_LABEL;
+  return CHANNELS[input]?.label || "Choose a channel";
 }
 
 /* -- schedules ----------------------------------------------------------- */
@@ -4093,6 +4066,8 @@ function renderChannelPanel(panel, channel) {
     '<div class="panel-card channel-settings">' + renderChannelSettings(channel) + "</div></div>";
   document.getElementById("backToChannels").onclick = () => selectPanel("channels");
   wireChannelSettings(channel);
+  const sharing = panel.querySelector("#channelSharing");
+  if (sharing) wireChannelSharing(sharing);
 }
 
 /** The setup steps above the channel's settings. */
@@ -4125,24 +4100,60 @@ function hostingHtml(settings) {
     '</span></label>';
 }
 
-function stopSharingHtml() {
-  return '<span class="chat-stop"><button type="button" class="btn" id="launchStopSharing">Stop sharing</button></span>';
+function stopSharingHtml(prefix) {
+  return `<span class="chat-stop"><button type="button" class="btn" id="${prefix}StopSharing">Stop sharing</button></span>`;
 }
 
-function chatLinkHtml(publicUrl = "") {
-  const input = publicUrl ? "launchPublicUrl" : "launchSigninLink";
+// The dialog and the channel page can be mounted at the same time.
+function chatLinkHtml(prefix, publicUrl = "") {
+  const input = publicUrl ? "PublicUrl" : "SigninLink";
   const label = publicUrl ? "Shared chat URL" : "Private sign-in link";
-  const open = publicUrl ? "launchOpenLink" : "launchOpenSignin";
-  return `<span class="chat-link" id="launchLink"${publicUrl ? "" : " hidden"}>` +
-    `<input type="url" class="settings-input mono" readonly id="${input}" aria-label="${label}" value="${esc(publicUrl)}">` +
+  const open = publicUrl ? "OpenLink" : "OpenSignin";
+  return `<span class="chat-link" id="${prefix}Link"${publicUrl ? "" : " hidden"}>` +
+    `<input type="url" class="settings-input mono" readonly id="${prefix}${input}" aria-label="${label}" value="${esc(publicUrl)}">` +
     '<span class="chat-link-actions">' +
-    `<button type="button" class="btn success" id="${open}">Open chat</button>` +
-    '<button type="button" class="btn" id="launchCopyLink" aria-label="Copy link">Copy link</button></span></span>';
+    (prefix === "launch" ? `<button type="button" class="btn success" id="launch${open}">Open chat</button>` : "") +
+    `<button type="button" class="btn" id="${prefix}CopyLink" aria-label="Copy link">Copy link</button></span></span>`;
 }
 
-function visitorTunnelHtml(settings) {
-  if (settings.sharing?.public_url) return '<span>Temporary Cloudflare tunnel active</span>' + stopSharingHtml();
+function visitorTunnelHtml(settings, prefix) {
+  if (settings.sharing?.public_url) {
+    return '<span>Temporary Cloudflare tunnel active</span>' + stopSharingHtml(prefix) + chatAvailabilityHtml(settings);
+  }
   return '<span class="panel-note">Creating a remote link starts a temporary Cloudflare tunnel. Requires cloudflared.</span>';
+}
+
+function chatAvailabilityHtml(settings) {
+  return settings.running ? "" : '<span class="panel-note">Visitors can chat once you start the server.</span>';
+}
+
+function remoteAccessHtml(settings, prefix) {
+  const sharing = settings.sharing;
+  const control = settings.memory?.enabled
+    ? visitorTunnelHtml(settings, prefix)
+    : sharing?.public_url
+      ? chatLinkHtml(prefix, sharing.public_url) + stopSharingHtml(prefix) + chatAvailabilityHtml(settings)
+      : `<button type="button" class="btn" id="${prefix}Publish"${sharing ? "" : " disabled"}>Start sharing</button>` +
+        '<span class="panel-note">Temporary Cloudflare tunnel for public testing. Requires cloudflared.</span>';
+  return `<div class="settings-row${sharing?.public_url ? "" : " chat-choice"}" role="group" aria-labelledby="${prefix}RemoteLabel">` +
+    `<span class="settings-key" id="${prefix}RemoteLabel">Remote access</span>` +
+    `<span class="settings-val chat-sharing" id="${prefix}Tunnel">${control}</span></div>`;
+}
+
+function channelSharingHtml(settings) {
+  return '<div class="secrets-error" role="alert"></div>' + remoteAccessHtml(settings, "share") +
+    (settings.memory?.enabled ? visitorSigninHtml(settings, "share") : "");
+}
+
+function wireChannelSharing(section) {
+  const info = channelInfo(MEMORY_CHANNEL);
+  wireChatOptions(section, info, "share");
+  if (info.settings.memory?.enabled && memoryPage.users === null && !memoryPage.loading) {
+    loadMemoryUsers().then(() => {
+      if (!section.isConnected || !memoryPage.users?.length || section.contains(document.activeElement)) return;
+      refreshChannelSharing();
+    });
+  }
 }
 
 function chatOptionsHtml(settings) {
@@ -4158,50 +4169,43 @@ function chatOptionsHtml(settings) {
       '<span class="settings-val chat-sharing"><span class="panel-note" id="launchLocalHint">Uses this editor’s address. No tunnel required.</span></span></div>' +
       '<div class="settings-row chat-choice">' +
       '<label class="settings-key"><input type="radio" name="launchConnection" value="remote" aria-describedby="launchTunnel">Remote access</label>' +
-      '<span class="settings-val chat-sharing" id="launchTunnel">' + visitorTunnelHtml(settings) + '</span></div></div>' +
+      '<span class="settings-val chat-sharing" id="launchTunnel">' + visitorTunnelHtml(settings, "launch") + '</span></div></div>' +
       visitorSigninHtml(settings);
   }
   const sharing = settings.running && settings.sharing;
   const disabled = sharing ? "" : ' disabled title="Start the built-in chat server first"';
-  const control = sharing?.public_url
-    ? chatLinkHtml(sharing.public_url) + stopSharingHtml()
-    : `<button type="button" class="btn" id="launchPublish"${disabled}>Start sharing</button>` +
-      '<span class="panel-note">Temporary Cloudflare tunnel for public testing. Requires cloudflared.</span>';
-  const remote = `<div class="settings-row${sharing?.public_url ? "" : " chat-choice"}" role="group" aria-labelledby="launchRemoteLabel">` +
-    '<span class="settings-key" id="launchRemoteLabel">Remote access</span>' +
-    '<span class="settings-val chat-sharing">' + control + '</span></div>';
   return invite + '<div class="settings-row chat-choice" role="group" aria-labelledby="launchLocalLabel">' +
     '<span class="settings-key" id="launchLocalLabel">Local only</span>' +
     `<span class="settings-val chat-sharing"><button type="button" class="btn success" id="launchLocal"${disabled}>Open chat</button></span></div>` +
-    remote;
+    remoteAccessHtml(settings, "launch");
 }
 
-function visitorSigninHtml(settings) {
-  const sharing = settings.running && settings.sharing;
-  const disabled = sharing ? "" : ' disabled title="Start the built-in chat server first"';
+function visitorSigninHtml(settings, prefix = "launch") {
+  const sharing = settings.sharing;
+  const disabled = sharing ? "" : ' disabled';
   const accounts = (memoryPage.users || []).filter(user => user.account_label);
   const picker = sharing && accounts.length > 0;
-  return '<div class="settings-row"><label class="settings-key" for="launchAccount">Visitor sign-in</label>' +
+  return `<div class="settings-row"><label class="settings-key" for="${prefix}Account">Visitor sign-in</label>` +
     '<span class="settings-val chat-sharing">' +
     (picker ? '<span class="account-picker">' : "") +
-    '<input class="settings-input chat-account" id="launchAccount" aria-label="Stable account ID" maxlength="120" autocomplete="off" ' +
+    `<input class="settings-input chat-account" id="${prefix}Account" aria-label="Stable account ID" maxlength="120" autocomplete="off" ` +
     'placeholder="Stable account ID" spellcheck="false"' + disabled +
-    (picker ? ' role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="launchAccounts">' +
-      '<button class="combobox-toggle" id="launchAccountToggle" type="button" tabindex="-1" ' +
-      'aria-label="Choose visitor account" aria-expanded="false" aria-controls="launchAccounts"></button>' +
-      '<span class="combobox-options" id="launchAccounts" role="listbox" aria-label="Visitor accounts" hidden>' +
-      accounts.map((user, i) => `<button type="button" class="combobox-option" id="launchAccountOption${i}"` +
+    (picker ? ` role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${prefix}Accounts">` +
+      `<button class="combobox-toggle" id="${prefix}AccountToggle" type="button" tabindex="-1" ` +
+      `aria-label="Choose visitor account" aria-expanded="false" aria-controls="${prefix}Accounts"></button>` +
+      `<span class="combobox-options" id="${prefix}Accounts" role="listbox" aria-label="Visitor accounts" hidden>` +
+      accounts.map((user, i) => `<button type="button" class="combobox-option" id="${prefix}AccountOption${i}"` +
         ' role="option" tabindex="-1">' + esc(user.account_label) + "</button>").join("") + "</span></span>" : ">") +
-    `<button type="button" class="btn" id="launchSignin"${disabled}>Create sign-in link</button>` +
-    `<button type="button" class="btn" id="launchRevokeSignin"${disabled}>Revoke sign-in</button>` +
+    `<button type="button" class="btn" id="${prefix}Signin"${disabled}>Create sign-in link</button>` +
+    `<button type="button" class="btn" id="${prefix}RevokeSignin"${disabled}>Revoke sign-in</button>` +
     '<span class="panel-note">' + (sharing
       ? 'The link is reusable for 24 hours. Anyone with it can access this account and its memory. A new link replaces the previous one.'
-      : 'Start the built-in chat server to manage sign-in links.') + '</span>' +
-    '<span id="launchSigninStatus" role="status"></span>' +
-    chatLinkHtml() + '</span></div>';
+      : 'Visitor sign-in is unavailable.') + '</span>' +
+    `<span id="${prefix}SigninStatus" role="status"></span>` +
+    chatLinkHtml(prefix) + '</span></div>';
 }
 
-function currentSignin(info) {
+function currentSignin(info, selected = info.chatOptions?.connection) {
   const link = info.chatOptions?.signin;
   if (!link) return null;
   if (link.expiresAt <= Date.now() || (link.publicUrl && link.publicUrl !== info.settings?.sharing?.public_url)) {
@@ -4210,29 +4214,42 @@ function currentSignin(info) {
   }
   // Choosing a different connection doesn't replace the visitor's code.
   const connection = link.publicUrl ? "remote" : "local";
-  return info.chatOptions.connection === connection ? link : null;
+  return selected === connection && link.account === info.chatOptions.account?.trim() ? link : null;
 }
 
-async function openVisitorChat() {
+function openVisitorChat() {
   const info = channelInfo(MEMORY_CHANNEL);
-  const personal = info.settings?.memory?.enabled;
-  const link = personal && currentSignin(info);
-  if (personal && !link) return openChatOptions();
+  if (info.settings?.memory?.enabled) {
+    const link = currentSignin(info);
+    if (link) return openChatPage(link);
+    if (chatOptionsDialog) return refreshChatSharing(info);
+    return openChatOptions();
+  }
+  return openChatPage(info.settings?.sharing?.public_url);
+}
+
+// No target means the explicit local preview. A remote URL or sign-in link
+// has already been created, so opening it must never issue another code.
+async function openChatPage(target) {
+  const info = channelInfo(MEMORY_CHANNEL);
   const conn = session.conn;
   const tab = window.open("about:blank", "_blank");
   if (tab) tab.opener = null;
   try {
     if (!tab) throw new Error("Allow pop-ups to open the chat page.");
-    if (link) {
-      // Check the local tunnel process before sending a visitor code to a shared address.
+    if (target) {
+      // Check the tunnel before sending a visitor code to a shared address.
       const settings = await conn.request("get_channel", { channel: MEMORY_CHANNEL });
       if (conn !== session.conn || !session.serverActive) return tab.close();
       info.settings = settings;
-      if (!settings.builtin || !settings.running || !settings.memory?.enabled || currentSignin(info) !== link) {
+      const personal = settings.memory?.enabled;
+      const current = personal ? currentSignin(info) : settings.sharing?.public_url;
+      if (!settings.builtin || !settings.running || current !== target) {
         tab.close();
+        refreshChatSharing(info);
         return openChatOptions();
       }
-      tab.location.replace(link.url);
+      tab.location.replace(personal ? target.url : target);
       return;
     }
     const result = await conn.request("open_chat", { channel: MEMORY_CHANNEL });
@@ -4255,6 +4272,7 @@ function closeChatOptions() {
   chatOptionsDialog.remove();
   chatOptionsDialog = null;
   document.getElementById("app").inert = false;
+  refreshChannelSharing();
   document.getElementById("chatOptions").focus();
 }
 
@@ -4319,7 +4337,7 @@ function renderChannelSettings(channel) {
   const about = CHANNELS[channel];
   const { settings, error } = channelInfo(channel);
   const invite = channelInvite && channelInvite.channel === channel ? channelInvite : null;
-  const open = Boolean(settings) && settings.admission === "anyone";
+  const open = settings ? settings.admission === "anyone" : channel === MEMORY_CHANNEL;
   const html = Boolean(settings) && settings.rendering === "html";
   const command = about.inviteCommand || "/start";
   const token = channelToken(channel);
@@ -4381,6 +4399,8 @@ function renderChannelSettings(channel) {
     '<option value="html"' + (html ? " selected" : "") + ">Interactive</option></select>" +
     (settings?.builtin ? '<span class="panel-note">Interactive maps use your Mapbox account for routes and tiles. The gateway keeps the key private. Stop the server to change this setting.</span>' : "") +
     "</span></div>") +
+    (channel === MEMORY_CHANNEL && settings?.builtin && settings.sharing
+      ? '<div id="channelSharing">' + channelSharingHtml(settings) + '</div>' : "") +
     (error ? '<p class="secrets-error">' + esc(error) + "</p>" : "");
 }
 
@@ -4389,7 +4409,9 @@ async function loadChannelSettings(channel) {
   if (info.loading || !session.conn) return;
   info.loading = true;
   try {
+    const wasRunning = info.settings?.running;
     info.settings = await session.conn.request("get_channel", { channel });
+    if (wasRunning && !info.settings.running) delete info.chatOptions;
     if (!info.settings.running) info.liveState = null;
     info.error = "";
   } catch (error) {
@@ -4484,152 +4506,183 @@ function wireAccountPicker(input, toggle, list, changed) {
   };
 }
 
-function wireVisitorSignin(dialog, info, startSharing) {
-  const node = (name) => dialog.querySelector("#launch" + name);
+function refreshChannelSharing() {
+  if (view.panel !== "channel" || view.channel !== MEMORY_CHANNEL) return;
+  const section = document.getElementById("channelSharing");
+  const info = channelInfo(MEMORY_CHANNEL);
+  if (!section || !info.settings?.builtin || !info.settings.sharing) return;
+  section.innerHTML = channelSharingHtml(info.settings);
+  wireChatOptions(section, info, "share");
+}
+
+function refreshChatSharing(info) {
+  refreshChannelSharing();
+  if (chatOptionsDialog) renderChatOptions(chatOptionsDialog, info);
+}
+
+function wireVisitorSignin(root, info, controls) {
+  const { node, prefix, setBusy, startSharing } = controls;
+  const onPage = prefix === "share";
   const account = node("Account");
   const create = node("Signin");
   const revoke = node("RevokeSignin");
   const field = node("SigninLink");
-  const action = node("OpenSignin");
-  const copy = node("CopyLink");
   const status = node("SigninStatus");
-  // The server keeps only a hash of the code. Keep the last link in this editor tab
-  // for the current server run, without putting it in browser storage.
-  const draft = info.chatOptions ??= {};
-  const connections = dialog.querySelectorAll('input[name="launchConnection"]');
-  function setLink(url = "") {
+  // The server keeps only a hash. This tab keeps the latest link for
+  // the selected account and connection, including links prepared before startup.
+  const draft = info.chatOptions;
+  draft.connection ??= "local";
+  const connection = () => onPage ? "remote" : draft.connection;
+  function showLink() {
+    const url = currentSignin(info, connection())?.url || "";
     field.value = url;
     node("Link").hidden = !url;
     create.classList.toggle("success", !url);
   }
-  draft.connection ??= "local";
-  for (const choice of connections) {
+  for (const choice of root.querySelectorAll('input[name="launchConnection"]')) {
     choice.checked = choice.value === draft.connection;
     choice.onchange = () => {
       draft.connection = choice.value;
       status.textContent = "";
-      showChatOptionsNote(dialog, choice.value === "remote");
-      setLink(currentSignin(info)?.url);
+      showChatOptionsNote(root, choice.value === "remote");
+      showLink();
     };
   }
   account.value = draft.account ?? "";
-  setLink(currentSignin(info)?.url);
-  function clear() {
-    setLink();
+  showLink();
+  function changed() {
     status.textContent = "";
     draft.account = account.value;
-    delete draft.signin;
+    if (onPage) draft.connection = "remote";
+    showLink();
   }
   async function change(revoking) {
     const id = account.value.trim();
     if (!id) return account.focus();
     if (revoking) {
-      dialog.inert = true;
+      root.inert = true;
       const confirmed = await confirmByTyping({
         title: "Revoke sign-in",
         body: "Disable the sign-in link for <b>" + esc(id) + "</b> and sign them out on all devices. Their saved memory stays intact.",
         word: "revoke", action: "Revoke sign-in",
       });
-      if (dialog !== chatOptionsDialog) return;
-      dialog.inert = false;
+      root.inert = false;
+      if (!root.isConnected) return;
       if (!confirmed) return revoke.focus();
     }
     const params = { channel: MEMORY_CHANNEL, account: id };
-    if (!revoking) params.connection = draft.connection;
+    if (!revoking) params.connection = connection();
     const share = params.connection === "remote" && !info.settings.sharing.public_url;
-    const stop = node("StopSharing");
     status.textContent = share ? "Starting remote access…" : "";
     status.className = "panel-note";
-    account.disabled = create.disabled = revoke.disabled = action.disabled = copy.disabled = true;
-    for (const choice of connections) choice.disabled = true;
-    if (stop) stop.disabled = true;
+    const conn = session.conn;
+    setBusy(true);
     try {
-      if (share && !(await startSharing())) return;
-      const result = await session.conn.request(revoking ? "revoke_chat_signin" : "chat_signin", params, true);
-      clear();
+      if (share) await startSharing();
+      if (conn !== session.conn || draft !== info.chatOptions) return;
+      const result = await conn.request(revoking ? "revoke_chat_signin" : "chat_signin", params, true);
+      if (conn !== session.conn || draft !== info.chatOptions) return;
+      draft.account = id;
       if (revoking) {
+        if (draft.signin?.account === id) delete draft.signin;
         status.textContent = "Sign-in revoked for " + id + ".";
       } else {
-        setLink(new URL(result.url, window.location.origin).href);
-        const publicUrl = result.url.startsWith("/") ? "" : result.url.split("#", 1)[0];
-        draft.account = id;
-        draft.signin = {url: field.value, publicUrl, expiresAt: Date.now() + 24 * 60 * 60 * 1000};
+        const url = new URL(result.url, window.location.origin).href;
+        const publicUrl = params.connection === "remote" ? url.split("#", 1)[0] : "";
+        draft.connection = params.connection;
+        draft.signin = { account: id, url, publicUrl, expiresAt: Date.now() + 24 * 60 * 60 * 1000 };
+        status.textContent = "";
       }
+      showLink();
     } catch (error) {
       status.className = "secrets-error";
       status.textContent = errorText(error);
     } finally {
-      account.disabled = create.disabled = revoke.disabled = action.disabled = copy.disabled = false;
-      for (const choice of connections) choice.disabled = false;
-      if (account.isConnected) {
-        const currentStop = node("StopSharing");
-        if (currentStop) currentStop.disabled = false;
-        (field.value ? action : account).focus();
-      }
+      setBusy(false);
+      if (!onPage) refreshChannelSharing();
+      if (account.isConnected) (field.value ? node("OpenSignin") || node("CopyLink") : account).focus();
     }
   }
   const options = node("Accounts");
-  if (options?.childElementCount) wireAccountPicker(account, node("AccountToggle"), options, clear);
-  else account.oninput = clear;
+  if (options?.childElementCount) wireAccountPicker(account, node("AccountToggle"), options, changed);
+  else account.oninput = changed;
   create.onclick = () => change(false);
   revoke.onclick = () => change(true);
 }
 
-function wireChatOptions(dialog, info) {
-  if (!info.settings.running || !info.settings.sharing) return;
-  const node = (name) => dialog.querySelector("#launch" + name);
+function wireChatOptions(root, info, prefix = "launch") {
+  if (!info.settings.sharing) return;
+  const onPage = prefix === "share";
+  const node = name => root.querySelector("#" + prefix + name);
+  const form = onPage ? root : root.querySelector(".channel-settings");
+  const draft = info.chatOptions ??= {};
   const personal = info.settings.memory?.enabled;
   const field = node(personal ? "SigninLink" : "PublicUrl");
   if (field) {
     field.onclick = () => field.select();
-    node(personal ? "OpenSignin" : "OpenLink").onclick = () => window.open(field.value, "_blank", "noopener,noreferrer");
+    const open = node(personal ? "OpenSignin" : "OpenLink");
+    if (open) open.onclick = openVisitorChat;
     const copy = node("CopyLink");
-    copy.onclick = () => copyText(field.value, copy);
+    copy.onclick = () => {
+      const url = personal ? currentSignin(info, onPage ? "remote" : draft.connection)?.url : info.settings.sharing?.public_url;
+      if (!url || url !== field.value) return refreshChatSharing(info);
+      copyText(url, copy);
+    };
   }
-  const shareParams = { mode: "temporary" };
-  async function update(method, params) {
-    info.settings = await session.conn.request(method, { channel: MEMORY_CHANNEL, ...params });
+  function setBusy(busy) {
+    draft.busy = busy;
+    for (const control of form.querySelectorAll("input, button")) control.disabled = busy;
+    renderServerButtons();
+    if (!busy && !form.isConnected) refreshChannelSharing();
+  }
+  async function update(method) {
+    const conn = session.conn;
+    const params = { channel: MEMORY_CHANNEL };
+    if (method === "publish_chat") params.mode = "temporary";
+    const settings = await conn.request(method, params);
+    if (conn !== session.conn || draft !== info.chatOptions) return;
+    info.settings = settings;
     currentSignin(info);
     info.error = "";
-    channelInvite = null;
+    if (channelInvite?.channel === MEMORY_CHANNEL) {
+      channelInvite = null;
+      if (view.panel === "channel" && view.channel === MEMORY_CHANNEL) renderDetail();
+    }
   }
   function wireStop() {
-    node("StopSharing").onclick = (e) => change(e.target, "unpublish_chat", {});
+    node("StopSharing").onclick = () => change("unpublish_chat");
   }
   async function startSharing() {
-    await update("publish_chat", shareParams);
-    if (view.panel === "channel" && view.channel === MEMORY_CHANNEL) render();
-    if (dialog !== chatOptionsDialog) return false;
+    await update("publish_chat");
     if (!info.settings.sharing?.public_url) throw new Error("Sharing stopped before the sign-in link was ready. Try again.");
-    node("Tunnel").innerHTML = visitorTunnelHtml(info.settings);
+    node("Tunnel").innerHTML = visitorTunnelHtml(info.settings, prefix);
     wireStop();
     node("StopSharing").disabled = true;
-    return true;
   }
-  async function change(button, method, params) {
-    const errorBox = dialog.querySelector('[role="alert"]');
+  async function change(method) {
+    const errorBox = root.querySelector('[role="alert"]');
     errorBox.textContent = "";
-    button.disabled = true;
+    setBusy(true);
     try {
-      await update(method, params);
-      if (dialog === chatOptionsDialog) {
-        renderChatOptions(dialog, info);
-        (node("OpenLink") || node("Publish") || node("Account"))?.focus();
-      }
+      await update(method);
     } catch (error) {
       errorBox.textContent = errorText(error);
+      return;
     } finally {
-      button.disabled = false;
+      setBusy(false);
     }
-    if (view.panel === "channel" && view.channel === MEMORY_CHANNEL) render();
+    if (draft !== info.chatOptions) return;
+    refreshChatSharing(info);
+    if (root.isConnected) (personal ? node("Account") : node("OpenLink") || node("CopyLink") || node("Publish"))?.focus();
   }
   if (info.settings.sharing.public_url) wireStop();
   if (personal) {
-    wireVisitorSignin(dialog, info, startSharing);
+    wireVisitorSignin(root, info, { node, prefix, setBusy, startSharing });
   } else {
-    node("Local").onclick = openVisitorChat;
-    if (!field) node("Publish").onclick = (e) => change(e.target, "publish_chat", shareParams);
+    if (!onPage) node("Local").onclick = () => openChatPage();
+    if (!field) node("Publish").onclick = () => change("publish_chat");
   }
+  if (draft.busy) setBusy(true);
 }
 
 function wireChannelSettings(channel) {
@@ -4644,6 +4697,7 @@ function wireChannelSettings(channel) {
         info.settings = await session.conn.request("set_chat_hosting", { channel, builtin: hosting.value === "builtin" });
         info.error = "";
         channelInvite = null;
+        await checkGraphProblems(session.conn);
       } catch (error) {
         info.error = errorText(error);
       }
@@ -4986,16 +5040,16 @@ function saveCompactionSchedule(change) {
   return saveCompactionSettings({ schedule: compactionScheduleForFile(schedule) });
 }
 
-/** Check the sidebar without fetching account identities or disturbing the open panel. */
+/** Fetch account details only when the operator is looking at Visitors. */
 async function refreshVisitorMemory() {
   const conn = session.conn;
   if (!conn) return;
+  if (view.panel === "users") return loadMemoryUsers(true);
   try {
     const { has_memory } = await conn.request("has_visitor_memory", {}, true);
     if (session.conn !== conn || memoryPage.hasMemory === has_memory) return;
     memoryPage.hasMemory = has_memory;
     renderSidebarPanels("sbSystem", SYSTEM_PANELS);
-    if (view.panel === "users") loadMemoryUsers(true);
   } catch (error) {
     if (session.conn === conn) console.warn("Could not check visitor memory", errorText(error));
   }
@@ -5485,8 +5539,11 @@ function renderMcpPanel(panel) {
     'placeholder="acme" style="max-width:240px">' +
     '<span class="panel-note" style="margin:0 0 0 8px">Letters, digits and -. Saved in lowercase.</span></span></div>' +
     '<div class="settings-row"><span class="settings-key"></span><span class="settings-val">' +
-    '<button class="btn success" id="mcpAdd" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
+    '<button class="btn success" id="mcpAdd" type="button"' +
+    (mcp.busy || session.serverActive || session.serverTransition ? " disabled" : "") + ">" +
     icon("plus") + " Add MCP server</button>" +
+    (session.serverActive || session.serverTransition
+      ? '<span class="panel-note">Stop the server before adding an MCP server.</span>' : "") +
     "</span></div>" +
     (mcp.problem ? '<p class="secrets-error">' + esc(friendlyError(mcp.problem)) + "</p>" : "") +
     "</div></div>";
@@ -5595,7 +5652,8 @@ function renderMcpReview(server) {
     '<div class="panel-card">' + (tools || '<div class="empty">This server offers no tools.</div>') + skipped + "</div>" +
     (review.approved
       ? '<p class="panel-note" style="margin-top:8px">These are the tools you approved.</p>'
-      : '<button class="btn success" id="mcpApprove" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
+      : '<button class="btn success" id="mcpApprove" type="button"' +
+        (mcp.busy || session.serverActive || session.serverTransition ? " disabled" : "") + ">" +
         "Approve these " + review.tools.length + " tool" + (review.tools.length === 1 ? "" : "s") + "</button>");
 }
 
@@ -5613,6 +5671,7 @@ function renderMcpServerPanel(panel, name) {
   }
   const local = server.host === "localhost" || server.host === "127.0.0.1" || server.host === "::1";
   const shown = mcp.drafts[server.name] || server;
+  const reviewLocked = session.serverActive || session.serverTransition;
   const secretState = !server.secret ? ""
     : server.secret_present ? "Stored in the keychain." : "Not stored yet. Add it under Custom in Manage secrets.";
   panel.innerHTML = panelHeader(MCP_ICON, server.name) +
@@ -5653,12 +5712,13 @@ function renderMcpServerPanel(panel, name) {
     '<span class="panel-note" style="display:block;margin:5px 0 0">For a server that takes its API key in the URL, ' +
     "the key is added as a URL query parameter.</span></span></div>" +
     '<div class="settings-row"><span class="settings-key"></span><span class="settings-val">' +
-    '<button class="btn" id="mcpSave" type="button"' + (mcp.busy ? " disabled" : "") + ">Save</button> " +
-    '<button class="btn success" id="mcpReview" type="button"' + (mcp.busy ? " disabled" : "") + ">" +
+    '<button class="btn" id="mcpSave" type="button"' + (mcp.busy || reviewLocked ? " disabled" : "") + ">Save</button> " +
+    '<button class="btn success" id="mcpReview" type="button"' + (mcp.busy || reviewLocked ? " disabled" : "") + ">" +
     (mcp.busy === "reviewing" ? "Reviewing…" : "Review tools") + "</button> " +
     '<button class="btn danger" id="mcpRemove" type="button"' + (mcp.busy ? " disabled" : "") + ">Remove server</button>" +
-    '<span class="panel-note" style="display:block;margin:5px 0 0">Changing the URL or the secret withdraws the ' +
-    "approval, and the server has to be reviewed again.</span>" +
+    '<span class="panel-note" style="display:block;margin:5px 0 0">' +
+    (reviewLocked ? "Stop the server before changing settings, reviewing or approving tools."
+      : "Changing the URL or the secret withdraws the approval, and the server has to be reviewed again.") + "</span>" +
     "</span></div>" +
     (mcp.problem ? '<p class="secrets-error">' + esc(friendlyError(mcp.problem)) + "</p>" : "") +
     "</div>" +

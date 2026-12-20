@@ -47,7 +47,7 @@ class Backend(SandboxBackend):
         self.node = ""
         self.cancelled = False
 
-    def start_session(self, cfg, approver, endpoint, rid, network=None):
+    def start_session(self, cfg, endpoint, rid, network=None):
         self.workspace = Path(cfg.working_dir)
         self.node = self.workspace.name
         self.world.sessions[self.node] = endpoint.session_id
@@ -144,7 +144,7 @@ def _graph(max_parallel=4) -> GraphSpec:
     return GraphSpec(
         nodes={"front": _spec("front", can_interact=True, config={"model": "gemini-3.8-live"}), "worker": _spec("worker")},
         edges=(Edge("job", "front", "worker"), Edge("result", "worker", "front")),
-        settings=WorkflowSettings(max_parallel=max_parallel, input="local"),
+        settings=WorkflowSettings(max_parallel=max_parallel, input="chat_server"),
     ).derive_ports()
 
 

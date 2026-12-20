@@ -2,8 +2,7 @@
 
 The ``Tool`` base class and the ``ToolRegistry`` that dispatches a model's
 ``tool_use`` by name. Each tool declares a name, description, and JSON-Schema
-input; ``requires_approval`` gates mutating tools under the ``ask`` permission
-mode, and ``parallelizable`` marks read-only tools that are safe to fan out.
+input. ``parallelizable`` marks read-only tools that are safe to fan out.
 
 Workspace tools stay in the runtime and are registered by ``ToolRegistry.default``.
 Credentialed tools live in ``semagentic.gateway`` and are registered there, by
@@ -43,13 +42,8 @@ class Tool:
         overrides this to return inline image blocks."""
         return ToolResultContent.text(self.call(input))
 
-    def requires_approval(self, input: dict) -> bool:
-        """Whether this tool needs user approval under ``ask`` mode. Default
-        ``False`` (read-only); mutating tools override to ``True``."""
-        return False
-
     def parallelizable(self) -> bool:
-        """Read-only, no-approval, no-shared-state → safe to run concurrently."""
+        """Whether the tool is safe to run concurrently."""
         return False
 
     def ends_turn(self, input: dict) -> bool:

@@ -84,8 +84,8 @@ and status rows.
   and **Stop server**. For a running built-in Chat server, place a full-width
   light green **Open chat …** split button with white text above **Stop server**.
   The ellipsis always opens the chat options. With
-  memory off, the main action opens anonymous local chat even during
-  sharing. Pair **Local only** with **Open chat** and **Remote access**
+  memory off, the main action opens the shared URL when available
+  and the local preview otherwise. Pair **Local only** with **Open chat** and **Remote access**
   with **Start sharing** in the dialog. With memory on, use the same two
   rows as radio choices above a single visitor sign-in form. Default to
   **Local only**. Show the delay notice only for **Remote access**. Keep
@@ -95,8 +95,13 @@ and status rows.
   that link or, if none is valid, the same dialog as the ellipsis. Pair
   **Open chat** with a neutral **Copy link** button. Give **Stop sharing**
   its own line under **Remote access**. For an anonymous shared link,
-  align its left edge with the URL field above it. Keep sharing and
-  sign-in controls in this dialog only.
+  align its left edge with the URL field above it.
+- **Chat server channel settings** offer **Remote access** whenever
+  **Built-in** hosting is selected. For a link prepared before startup,
+  show a note that visitors can chat once the server starts. With memory on, use the
+  same **Visitor sign-in** form for remote links. Pair the read-only URL
+  with **Copy link** alone. Keep **Open chat** and the local preview in
+  the sidebar and dialog. Both surfaces share the current remote link.
 - **Workflow settings, Channels, MCP servers, Allowed hosts and System
   settings** use labeled rows. The same input styles apply throughout.
   Stack the label above the value when the panel is narrower than 560px.
@@ -107,7 +112,10 @@ and status rows.
   Visitors shows editable profiles and read-only facts. Keep the trash icon
   for the entire visitor beside the fact count.
   Use keyboard-accessible list items for conversations and show error text
-  that wraps. For **sign-in and dialogs**, keep primary and destructive
+  that wraps. History shows transcripts with filtering, copy and controls
+  to end a chat or stop a run. Keep message entry and calls on the visitor
+  page and in each task's **Test** tab.
+  For **sign-in and dialogs**, keep primary and destructive
   actions distinct and allow buttons to wrap.
 - **Visitor chat and the demo page** ship independently of the editor.
   Match the editor's surfaces, message colors, spacing and font stacks
@@ -118,12 +126,22 @@ and status rows.
   On the standalone page, label replies with the interactive task's name
   as written in the workflow. Place **Chat settings** with the copy and
   sign-out actions. Use labelled selects in a native modal, with immediate preview,
-  **Reset settings** and **Done**. Keep map controls in the message, outside
+  **Reset settings** and **Done**. For a voice task, put **Call** next to
+  **End this chat** and change it to **Hang up** while the microphone is
+  open. Keep the call status visible and allow the footer to wrap.
+  Keep map controls in the message, outside
   the frame. Group **Fit map**, the map style selector and **Fullscreen**
   with **Expand**. Keep attribution visible under the map, including in
   fullscreen mode. Show the Mapbox connection notice before opening a map. Leave
   route text readable when the viewer closes or fails. Wrap actions at narrow
   widths and keep the input and **End this chat** reachable.
+
+## User guide illustrations
+
+Use the Excalidraw style for every screen drawing in the [user guide](../user/users.md).
+Match the [existing illustrations](../user/images/) with handwritten labels,
+hand-drawn outlines and lightly hatched highlights. Use screenshots as
+references and check the finished drawing against the current controls.
 
 ## Verify a change
 

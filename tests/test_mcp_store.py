@@ -355,6 +355,47 @@ def test_a_request_about_a_server_that_does_not_exist_says_so():
         _admin().handle("review_mcp_server", {"name": "nope"}, 1)
 
 
+def _editor_request(method, *, running=False):
+    transport = ScriptedTransport([{"rid": 1, "method": method, "params": {}}])
+    Root(FakeBackend(), transport=transport, gateway=FakeGateway(), owns_gateway=False,
+         backend_factory=FakeBackend, server_running=lambda: running).serve()
+    return transport.sent[0]
+
+
+def test_start_refuses_a_malformed_tool_list_before_granting_shell_access():
+    declare_graph({"planner": {"config": {"allowed_tools": "Bash"}}})
+    assert _editor_request("start_server")["code"] == "supervisor.workspace.invalid_tool_list"
+
+
+def test_server_start_requires_approval_for_each_effective_mcp_tool():
+    spec = _spec()
+    write_server(spec)
+    write_server(_spec(name="unused"))
+    declare_graph({"planner": {"config": {"allowed_tools": ["Emit", "mcp__acme__search", "mcp__acme__order"],
+                                         "disallowed_tools": ["mcp__acme__order"]}}})
+
+    problem = _editor_request("start_server")["problem_details"][0]
+    assert problem["code"] == "mcp_unapproved"
+    assert problem["params"] == {"task": "planner", "tool": "mcp__acme__search"}
+    approve_server(spec, [tool for tool in TOOLS if tool["name"] == "order"])
+    assert _editor_request("start_server")["ok"] is False
+    approve_server(spec, [tool for tool in TOOLS if tool["name"] == "search"])
+    assert _editor_request("start_server")["ok"] is True
+    review = _admin().handle("review_mcp_server", {"name": "acme"}, 1)
+    assert review["approved"] is False
+    assert _editor_request("start_server")["ok"] is False
+    _admin().handle("approve_mcp_server", {"name": "acme", "hash": review["hash"]}, 2)
+    assert _editor_request("start_server")["ok"] is True
+    write_server(_spec(url="https://other.acme.com/mcp"))
+    assert _editor_request("start_server")["ok"] is False
+
+
+def test_mcp_approval_is_locked_while_the_server_runs():
+    write_server(_spec())
+    for method in ("save_mcp_server", "review_mcp_server", "approve_mcp_server"):
+        assert _editor_request(method, running=True)["code"] == "root.server.mcp_review_locked"
+
+
 def test_a_client_reaches_these_through_root():
     transport = ScriptedTransport([
         {"rid": 1, "method": "save_mcp_server", "params": {"name": "acme", "url": "https://mcp.acme.com/mcp"}},

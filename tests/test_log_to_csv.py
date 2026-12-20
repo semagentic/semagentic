@@ -506,19 +506,15 @@ def test_a_send_never_pairs_with_the_next_sessions_identical_frame(tmp_path):
 
 
 def test_a_rid_that_dips_inside_a_session_is_not_a_new_session(tmp_path):
-    """An approval takes a fresh rid while its turn streams under an older one.
-
-    So "the rid went backwards" cannot be the signal for a new session, or a
-    session would be cut in half at every approval.
-    """
+    """A status request takes a fresh rid while the turn streams under an older one."""
     turn = {"rid": 4, "method": "run_turn", "params": {"prompt": "hi"}}
-    approval = {"rid": 5, "method": "approval_decision", "params": {"approved": True}}
+    status = {"rid": 5, "method": "status", "params": {}}
     event = {"rid": 4, "type": "event", "event": {"type": "text_chunk", "text": "ok"}}
 
     entries = (
         exchange("2026-08-05T04:01:01", "2026-08-05T04:01:01", "cli", "super", NEEDS_UNLOCK)
         + exchange("2026-08-05T04:01:05", "2026-08-05T04:01:05", "cli", "super", turn)
-        + exchange("2026-08-05T04:01:06", "2026-08-05T04:01:06", "cli", "super", approval)
+        + exchange("2026-08-05T04:01:06", "2026-08-05T04:01:06", "cli", "super", status)
         + exchange("2026-08-05T04:01:07", "2026-08-05T04:01:07", "super", "cli", event)
     )
 

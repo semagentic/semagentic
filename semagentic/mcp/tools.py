@@ -231,9 +231,8 @@ class SessionGrant:
                 # Nothing says whether a third party's tool changes something,
                 # so each one is treated as if it does.
                 "requires_approval": True,
-                # The operator approved this tool on its server's page before
-                # any session could be offered it, so ``ask`` mode does not ask
-                # again for each call.
+                # The operator reviewed the tool definition on its server's
+                # page before any session could be offered it.
                 "preapproved": True,
                 "parallelizable": False,
             }

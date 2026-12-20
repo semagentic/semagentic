@@ -68,13 +68,14 @@ including the token.
 3. Give the task a **System prompt**, for example *“Help plan a game-day
    get-together. Suggest a simple menu that fits the group size and budget.
    Ask for any missing details.”*
-4. Under **Workflow > Settings > Channel**, select **Chat**.
-5. Press **Start server** to start the server that runs the workflow.
-6. In **System > History**, click **Begin chat**. Try *“I’m hosting six people
+4. Leave **Workflow > Settings > Channel** on **Chat server** with
+   [built-in hosting](docs/user/users.md#built-in-hosting).
+5. Press **Start server**, then **Open chat** in the sidebar.
+6. On the visitor page, try *“I’m hosting six people
    with a $50 budget. What should I serve?”* and press **Enter**.
 
-To try the visitor page, select **Chat server** with [built-in hosting](docs/user/users.md#built-in-hosting),
-start the server and click **Open chat** above **Stop server** in the sidebar.
+The visitor page starts with local access only. Open **System > History**
+in the editor to inspect the conversation and the work each task did.
 
 For more on building workflows, using other channels, scheduling tasks,
 and importing or exporting projects, see the [user guide](docs/user/users.md).

@@ -105,10 +105,10 @@ The proxy, chat server and each task run in separate containers.*
 ### 1.1 Threat model
 
 The design trusts the **workflow designer** and the **operator** to set policy.
-The designer defines each node's capabilities and the paths between nodes.
-The operator chooses which workflows to run, supplies credentials and approves
-external tools. Visitors can request work but cannot change the workflow or
-approve actions.
+The designer defines each node's capabilities, reviews its tools in the
+editor and specifies the paths between nodes. The operator chooses which
+workflows to run and supplies credentials. Visitors can request work but
+cannot change the workflow or approve actions.
 
 The three main threats can arise independently or together.
 
@@ -136,7 +136,7 @@ They do not depend on the model detecting an attack.
 | **Access beyond the node's scope** | The supervisor selects the node's mounts. The gateway checks the session's grants for tools and data outside those mounts (§1.5, §7.3, §7.5). |
 | **Privilege escalation across nodes** | Each node runs in its own sandbox with its own network and session. A message cannot transfer the sender's grants (§1.5, §1.6). |
 | **Data exfiltration** | The egress proxy restricts which hosts a node can reach, directly or through the gateway. An allowed host can still receive sensitive data (§1.3, §7.6). |
-| **Destructive changes** | In `ask` mode the runtime requests operator approval for file writes, edits, shell commands and registered code tools. A compromised runtime can skip that check. Gateway-side approval and workspace rollback are *not built* (§5.2, §7.5, §9.1). |
+| **Destructive changes** | The author limits each node's tools and confirms Bash access before startup. Shell commands can change anything writable in the node's sandbox. The gateway checks grants for calls it handles. Workspace rollback is *not built* (§5.2, §7.5, §9.1). |
 
 **Review every path from private data to an external recipient.** Neither
 the gateway nor the proxy determines whether a tool needs each argument.
@@ -175,7 +175,7 @@ embedding key when the memory has an embedding model. The gateway confines each 
 to one user's folder and enforces the size caps.
 
 **MCP tool approval covers the tool definition.** The trusted MCP client runs
-in the gateway. It exposes only tools that the operator approved and the node
+in the gateway. It exposes only tools that the workflow author approved and the node
 has permission to use. Before a session's first call to a server, the gateway
 compares the live tool list with the approved definitions. A change to a name,
 description, schema or supported UI metadata blocks the call pending review.
@@ -347,15 +347,20 @@ escalation.
 
 ### 1.7 Channels: the outside world as an input
 
-A workflow handles conversations through the interactive node's `input`
-and `output` ports. Root delivers messages from the editor and from chat
-channels in the same format. Schedules and events start work separately
-(§1.9).
+A workflow receives messages through one channel, named by `settings.input`.
+New workflows default to `chat_server` with **Built-in** hosting. The
+interactive node receives messages on `input` and sends replies on `output`.
+Schedules and events start work separately (§1.9).
+
+In the editor, **Open chat** launches the built-in visitor page in a separate
+tab. **History** shows transcripts and lets the operator end a chat or
+stop a scheduled run. The **Test** tab runs a single task in isolation,
+including text and voice tests, even while the workflow server is stopped.
 
 A **channel** is one chat service, such as Telegram. The **relay** is the process that
 runs the channel plugins. It holds each channel's connection, decodes what arrives,
 announces it to root, and sends replies back out. [relay.md](relay.md) describes it in
-full. Five decisions in it are architectural.
+full.
 
 **The relay runs in a separate process.** It parses messages and identifiers
 supplied by visitors and third-party services. Keeping those parsers in the
@@ -384,16 +389,22 @@ invite to add a sender to that list. Root also drops duplicate messages.
 
 Admission gives a visitor permission to send messages. The relay decodes
 untrusted input, and each receiving node's grants limit what a hostile
-instruction can cause (§1.1). Root routes admitted messages through the same
-conversation registry and supervisors as messages from the editor.
+instruction can cause (§1.1). Root keys each conversation by channel and
+chat ID. It routes a message to that conversation's supervisor, starting
+one if needed.
 
-**A web chat is a channel too.** A visitor can send messages in a browser and
-receive replies with text and images. The [chat server](chat-server.md#built-in-hosting) can
-run in its own container on the Semagentic host or on the operator's website.
-In built-in mode the host forwards a loopback port to the visitor socket.
-The operator can share the visitor page over HTTPS. The editor and the private
-relay socket remain separate. Both hosting modes enforce channel admission.
-Visitors cannot approve tools or change the workflow.
+**Chat server separates reachability from admission.** The
+[chat server](chat-server.md#built-in-hosting) can run in its own container
+on the Semagentic host or on the operator's website. Built-in hosting starts
+with **Local only** access. The operator can explicitly share the visitor
+page over HTTPS. Sharing exposes the visitor page and its API while keeping
+the editor and relay endpoints private.
+
+Chat server defaults to **Anyone who can message it**. The operator can
+require invitations in either hosting mode. Both support text and images.
+Built-in hosting also supports voice calls through the same admitted chat.
+Hanging up ends the call and leaves the conversation open. Visitors cannot
+approve tools or change the workflow.
 
 ### 1.8 The project is the unit of deployment
 
@@ -476,7 +487,8 @@ a conversation would need to select a chat. An edge in the other direction
 would let a visitor steer shared background work. Tasks can share published
 files and subscribe to events through separate declarations (§1.6).
 
-**A chain runs with nobody there.** Root checks four things before any chain runs:
+**A chain can run unattended.** Root checks the workflow before arming
+its schedules.
 
 - No edge leads into the scheduled task. A run hands it the schedule's text and
   nothing else.
@@ -484,8 +496,8 @@ files and subscribe to events through separate declarations (§1.6).
 - A chain has one scheduled task. Each run starts fresh, so a task waiting on
   two scheduled tasks would wait in every run for the one whose schedule did not
   come due.
-- Every task in the chain runs in `auto`. A tool call waiting for approval would
-  wait for nobody.
+- Each task uses the grants the author reviewed before startup (§5.2).
+  Scheduled runs can proceed with the editor closed.
 
 **Root starts a supervisor for each scheduled run.** The run is a conversation with no
 counterpart: root gives it a folder of its own and a child supervisor, and ends it
@@ -535,11 +547,19 @@ the publisher's files, it must also name the publisher in `uses_files_from`.
 A task may read published files without subscribing to events. A scheduled
 task cannot subscribe to or read published files from its own chain.
 
-**Root delivers events to conversation tasks.** Each listener gets a turn
-with the event name, source task and time. On a chat channel, root delivers
-the event to every chat with an admitted message. It keeps the chat list
-separate from conversation history and starts a conversation if necessary.
-In the editor, root uses the most recent active conversation or starts one.
+**Root delivers events to conversation tasks.** A scheduled publisher
+runs once. Root delivers its event to every admitted chat on the active
+channel, including each built-in visitor chat. Each listening task that
+can take a text turn receives the event name, source task and time in
+that chat. It can use `Emit` on `output` to send an announcement without
+waiting for another message from the visitor. Voice tasks require a call
+and cannot take an event-triggered turn.
+
+Root keeps the delivery list separate from conversation history. It can
+resume a suspended conversation or start a fresh one for a listed chat.
+When a visitor selects **End this chat**, root removes that chat from the
+list until the visitor starts another chat. With no admitted chats, the
+publisher can still publish files and no listener turns start.
 
 Three rules keep this bounded:
 
@@ -563,8 +583,8 @@ Seven rules keep per-user memory inside Semagentic's boundaries:
 
 - **Chat server only, off until the operator turns it on.** Memory is available only
   on the Chat server channel. The interactive task's **Agent** tab has the switch,
-  which is off by default. The browser's Chat channel, other messaging apps, group chats and
-  scheduled chains never get it. Opening someone else's `workflow.yaml` never turns
+  which is off by default. Other messaging apps, group chats and scheduled
+  chains never get it. Opening someone else's `workflow.yaml` never turns
   it on. A project file carries the switch with the rest of the channel's settings,
   because it restores a whole project.
 - **Identity from a verified sign-in.** The built-in server verifies a one-time link
@@ -610,7 +630,7 @@ Seven rules keep per-user memory inside Semagentic's boundaries:
 
 | Process | Package | How many | Holds | Never holds |
 |---|---|---|---|---|
-| Browser client | `semagentic.web` | one per open tab | the workflow being edited; approval and passphrase prompts | a long-lived credential; Docker access |
+| Editor | `semagentic.web` | one per open editor tab | the workflow being edited, tool reviews, task tests, History and passphrase prompts | a long-lived credential or Docker access |
 | Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry, the schedules, the published folders, the search indexes it builds from source folders, the chats events are delivered in, and the per-user memory folders (§1.10) | model and tool-provider keys |
 | Supervisor | `semagentic.supervisor` | one per conversation, one per scheduled run (§1.9), and one per user's compaction run (§1.10) | one workflow execution: its graph runner, node workspaces, message queues and transcript | a secret value |
 | Tool gateway | `semagentic.gateway` | one per served project | model and tool-provider keys; the credentialed tools | channel tokens; Docker access |
@@ -692,8 +712,8 @@ project is being served, and every conversation of that project shares them. Tha
 tell callers apart by session rather than assume one caller.
 
 Root starts process 8 when the workflow starts with built-in hosting. It runs
-even while there are no visitors. The editor's **Chat** input and external
-chat hosting both work without it.
+even while there are no visitors. External hosting and other channels use
+their own services and skip this container.
 
 Two properties to read off Figures 1 and 2:
 
@@ -710,12 +730,12 @@ Everything runs on the user's machine.
 
 ```
 user's laptop (on Windows, inside a WSL2 distribution)
-├── browser                    the editor, opened from the URL root prints
+├── browser                    the editor and, for built-in chat, a separate visitor tab
 ├── root            :8080      loopback only; the project's remembered port, else a free one
 │   ├── supervisor             one per conversation, over pipes
 │   ├── tool gateway           on the Docker bridge address, ephemeral port
 │   └── relay                  proxy for external services, private socket for built-in chat
-├── built-in chat server       optional container, visitor port forwarded by the host
+├── built-in chat server       optional container with separate visitor and relay sockets
 ├── egress proxy               container; published on a loopback port of the project's own,
 │                              for the gateway and relay
 └── agent runtime              container per node per conversation, driven over stdin/stdout
@@ -796,7 +816,8 @@ lifetime, and root owns them.
 
 Keeping the lifetimes apart is what lets each one fail on its own. Ending a
 conversation costs only that conversation: the gateway, the proxy and the unlocked
-keychain stay up for the next one. Closing a browser tab costs nothing at all (§5.2).
+keychain stay up for the next one. Closing the editor leaves the workflow
+running (§5.2).
 
 **Why root manages the containers.** The gateway and relay need the host's OS
 keychain. Root starts the proxy once it knows the gateway's port and starts the
@@ -874,7 +895,8 @@ label.
 
 | What fails | Consequence | Recovery |
 |---|---|---|
-| Browser tab closes, or the tunnel drops | nothing — a conversation belongs to root and its supervisor, not to a connection | the next tab attaches and is caught up (§5.2) |
+| Editor disconnects | The server and conversations keep running | The editor reloads History when it reconnects (§5.2) |
+| Visitor tab closes | A live voice call ends. The chat remains open | The visitor can return to the same chat, subject to its session and timeouts (§5.2) |
 | A supervisor dies | its conversation is lost | its runtimes exit when their stdin closes; root starts a fresh supervisor on the next message |
 | Root dies | every child's pipe closes | supervisors, gateway, relay and runtimes exit on end-of-file; the project's labelled networks are removed on its next `serve` |
 | Gateway dies | in-flight tool and model calls fail | restarted on the next client connection, which is asked for the passphrase again, because the store really is locked again |
@@ -1058,7 +1080,7 @@ contract for the keychain, with one implementation per platform.
 ```python
 class SandboxBackend(ABC):
     @abstractmethod
-    def start_session(self, cfg, approver, endpoint, rid, network=None) -> None: ...
+    def start_session(self, cfg, endpoint, rid, network=None) -> None: ...
     @abstractmethod
     def run_turn(self, rid: int, prompt: str) -> Iterator[dict]: ...
     @abstractmethod
@@ -1072,17 +1094,20 @@ class SandboxBackend(ABC):
 A dropped connection can mean a closed tab, a sleeping laptop or a network
 failure. Root manages conversations independently of client connections.
 
-- **A conversation survives a disconnect.** A turn in progress can finish.
-  When the client reconnects, it can request all events since the last one
-  it received.
+- **A conversation survives a disconnect.** A turn in progress can finish
+  while the editor is closed. On reconnect, the editor requests the current
+  list of conversations and their transcripts. Closing the visitor page
+  ends a live voice call and leaves the conversation available.
 - **A conversation ends explicitly or by timeout.** The operator or visitor
   can end a chat where the channel supports it. Otherwise the workflow's
   timeouts govern its lifetime.
-- **Only the operator can approve a call.** For an editor conversation, root
-  denies a pending call if the operator disconnects. In a conversation over a
-  chat channel, root denies calls that require per-call approval. A visitor
-  cannot approve them (§1.1). Queuing requests for the operator or delivering
-  them to the operator over chat is *not built*.
+- **Tool reviews happen before startup.** The workflow author grants tools
+  to each task in the editor, reviews MCP tool definitions and confirms
+  Bash access by typing `Bash` after a warning. Root checks the saved grants
+  before accepting messages or starting schedules. An unattended restart
+  can reuse the previous start's Bash confirmations for the same tasks.
+  Tasks use their grants without waiting for an operator. Visitors have
+  no approval authority (§1.1, §7.5).
 
 ### 5.3 Deployment requirements
 
@@ -1223,7 +1248,7 @@ data. The table lists the fields that govern execution and access.
 |---|---|---|
 | Workflow | `format`, `version` | Identify the document format and schema version. |
 | Workflow | `defaults` | Set defaults for node configuration. |
-| Workflow | `settings` | Set the input channel, conversation timeouts, permission mode and network allowlist (§1.7, §7.6). |
+| Workflow | `settings` | Set the input channel, conversation timeouts, saved conversation limit and network allowlist (§1.7, §7.6). |
 | Workflow | `nodes` | Define each agent or function by name and kind. |
 | Workflow | `edges` | Name the directed message paths between nodes (§1.6). |
 | Node | `prompt` | Give the agent its instructions. |
@@ -1255,7 +1280,7 @@ def start_node(spec: NodeSpec, settings: WorkflowSettings) -> NodeRuntime:
 
     endpoint = GatewayEndpoint(host, port, session_id, token,
                                proxy=proxy_url(session_id, proxy_token))
-    backend.start_session(cfg, approver, endpoint, rid, network)   # §3.5: registration first
+    backend.start_session(cfg, endpoint, rid, network)   # §3.5: registration first
     return NodeRuntime(backend, session_id, proxy_token, network)
 ```
 
@@ -1368,11 +1393,12 @@ Root builds an index, and asks the gateway for the embeddings through a session 
 That session is registered with the embedding model and no tools. A node's session is
 registered with no model, so a sandbox cannot spend the key on embeddings of its choosing.
 
-**Per-call approval is a runtime check.** In `ask` mode the runtime requests
-approval through its supervisor for calls that require it (§5.2). Approved
-MCP tools run under the operator's existing approval (§1.2). A compromised
-runtime can skip a per-call check. The gateway enforces tool grants
-independently. Per-call approval at the gateway is *not built* (§9.1).
+**The gateway enforces the session's grants.** Root checks the author's
+reviews before startup (§5.2). A session receives a snapshot of its node's
+grants. The gateway checks requests against that snapshot and verifies
+the approved MCP tool definitions before the first call to each server
+(§1.2). While the workflow runs, root refuses new Bash and MCP grants,
+MCP configuration changes and tool reviews.
 
 ### 7.6 Egress proxy — configuration only
 
@@ -1462,13 +1488,13 @@ pixels. That needs a copy in the reviewer's inbox, so it is the exception: the e
 the consuming node, has to ask for it. The default carries the reference only, because
 most nodes on the path just pass an image along.
 
-**Leaving the graph.** An open output names its attachments in the `output` event, as
-`{id, content_type, size, alt}`. The browser asks for each one with a request on the
-WebSocket, `get_media`, naming the conversation and the id. Root answers only for an id
-that one of that conversation's outputs named, and the page turns the bytes into a
-`Blob` URL for an `<img>`. Two choices follow from what the page is:
+**Images in History.** An open output names its attachments in the `output`
+event as `{id, content_type, size, alt}`. The editor requests each one over
+its WebSocket with `get_media`, naming the conversation and the image ID.
+Root checks that an output in that conversation named the ID. The editor
+turns the bytes into a `Blob` URL for an `<img>`.
 
-- **No HTTP route serves media.** The page's static files are served without the token,
+- **The editor keeps media off its HTTP routes.** The page's static files are served without the token,
   because they carry no authority. A conversation's images do carry it. Putting the
   token in an image URL would leave it in the browser's history.
 - **The page draws only images the message listed.** The markdown renderer shows an
@@ -1477,9 +1503,11 @@ that one of that conversation's outputs named, and the page turns the bytes into
   carrying whatever the URL encodes. SVG is not accepted at all, because it can carry
   script.
 
-**Channels.** The relay sends an output's attachments as photos: `sendPhoto` on
-Telegram, a file upload on Discord. Root reads the bytes from the conversation's folder
-and hands them to the relay with the message, so the relay holds no conversation folder.
+**Images on the selected channel.** Root reads the bytes from the
+conversation's folder and hands them to the relay with the message.
+Telegram uses `sendPhoto` and Discord uses a file upload. Chat server
+stores the image with the reply. Its visitor API uses the chat cookie to
+check that an image belongs to the requesting visitor's chat.
 
 **Lifetime.** The media folder belongs to the conversation, so it is deleted when the
 conversation is, past the workflow's saved-conversations limit.
@@ -1611,7 +1639,7 @@ refactor. It widens a secret's blast radius by one process.
 | Piece | Where | Why it matters |
 |---|---|---|
 | Reversible workspace | §1.1 | lets the operator inspect and roll back a turn's changes |
-| Approval at the gateway | §7.5 | a subverted runtime can skip asking |
+| Per-call approval at the gateway | §7.5 | would allow additional checks for individual uses of a granted tool |
 | Per-node credential grants and minting | §4.2, §4.5 | needed before any SaaS tool |
 | Constrained edges, and approval on first use | §1.6 | narrows the confused-deputy channel |
 | Dynamic delegation | §1.6 | agents choosing collaborators at run time |
@@ -1620,7 +1648,7 @@ refactor. It widens a secret's blast radius by one process.
 | Docker socket proxy | §3.4 | narrows the most privileged access in the design |
 | TLS listener with a configured token | §3.3, §5.1 | remote access with neither an SSH tunnel nor a front end |
 | Configurable isolation runtime | §1.4, §5.1 | gVisor for users who want a kernel boundary |
-| Approvals delivered over chat | §5.2 | lets the operator review requests remotely while keeping approval authority separate from visitor access |
+| Approvals delivered over chat | §5.2 | would require an authenticated operator with authority separate from visitor access |
 | Listing served projects | §1.8 | one command shows every project running on the machine |
 | Installers and multi-arch images | §6.1, §6.2 | other people can install it without Docker Desktop |
 | Version handshake | §6.4 | a mismatch refuses clearly instead of failing subtly |

@@ -36,10 +36,6 @@ from semagentic.runtime.workspace_path import WorkspacePath  # noqa: E402
 from support import RunningGateway, SESSION_ID, TOKEN  # noqa: E402
 
 
-def _no_approval(rid, name, input_dict):
-    return False
-
-
 class _Granted:
     """Stands in for a node's agent where only its tool grants matter."""
 
@@ -62,8 +58,8 @@ def _prepare(tmp_path, name, **spec):
 def _run(workspace, gateway, prompt: str = ""):
     """Start a session on that workspace and run one turn, returning its events."""
     runtime = RuntimeServer()
-    cfg = AgentConfig(working_dir=str(workspace), permissions="auto")
-    runtime.start_session(cfg, _no_approval, gateway.link, rid=1)
+    cfg = AgentConfig(working_dir=str(workspace))
+    runtime.start_session(cfg, gateway.link, rid=1)
     try:
         return list(runtime.run_turn(1, prompt)), runtime
     finally:
@@ -426,7 +422,7 @@ def test_a_node_with_no_output_ports_is_given_no_emit_tool(tmp_path):
     try:
         runtime = RuntimeServer()
         runtime.start_session(
-            AgentConfig(working_dir=str(workspace), model="gpt-4o"), _no_approval, gw.link, rid=1
+            AgentConfig(working_dir=str(workspace), model="gpt-4o"), gw.link, rid=1
         )
         names = runtime.registry.names()
     finally:
@@ -446,7 +442,7 @@ def test_only_a_node_given_a_folder_to_publish_in_is_given_publishfiles(tmp_path
         runtime = RuntimeServer()
         runtime.start_session(
             AgentConfig(working_dir=str(workspace), model="gpt-4o", publish_dir=str(publishing) if publishes else ""),
-            _no_approval, gw.link, rid=1,
+            gw.link, rid=1,
         )
         names = runtime.registry.names()
     finally:
@@ -463,7 +459,7 @@ def test_a_node_with_output_ports_is_given_one(tmp_path):
     try:
         runtime = RuntimeServer()
         runtime.start_session(
-            AgentConfig(working_dir=str(workspace), model="gpt-4o"), _no_approval, gw.link, rid=1
+            AgentConfig(working_dir=str(workspace), model="gpt-4o"), gw.link, rid=1
         )
         names = runtime.registry.names()
         status = runtime.status()

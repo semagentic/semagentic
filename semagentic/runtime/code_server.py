@@ -72,7 +72,7 @@ class Server:
     def call(self, tool, arguments):
         try:
             _check(arguments, tool["inputSchema"], "arguments")
-            # Listing tools reads only the manifest. The first approved call
+            # Listing tools reads only the manifest. The first call
             # is the first time any author code executes, including imports.
             if self.module is None:
                 self.module = runpy.run_path(str(self.entrypoint))

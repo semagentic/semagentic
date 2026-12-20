@@ -1,12 +1,10 @@
 """Descriptors for the credentialed tools the gateway serves.
 
-The runtime has to advertise credentialed tools to the model and gate them
-under ``ask`` mode, but it must never execute one: those tools read the user's
-secrets, and the architecture puts that read in the gateway process alone
-(architecture §1.2, §4.2).
+The runtime advertises credentialed tools. Only the gateway reads the user's
+secrets and runs those tools (architecture §1.2, §4.2).
 
 So the runtime holds *descriptors* rather than ``Tool`` instances -- a name, a
-description, a JSON schema, and two flags. A descriptor has no ``call`` to
+description, a JSON schema, and a concurrency flag. A descriptor has no ``call`` to
 reach by accident, and this module gives ``semagentic.runtime`` no import path
 to ``semagentic.secrets``. The gateway worker is the authority on the catalog
 and serves it over the same JSON-lines protocol that carries tool invocations.
@@ -28,11 +26,7 @@ class GatewayToolDescriptor:
     name: str
     description: str
     input_schema: Dict[str, Any] = field(default_factory=dict)
-    requires_approval: bool = False
     parallelizable: bool = False
-    # Whether the operator approved this tool before any session was offered
-    # it, so ``ask`` mode runs it without asking again.
-    preapproved: bool = False
 
     @staticmethod
     def from_wire(row: Any) -> "GatewayToolDescriptor":
@@ -57,9 +51,7 @@ class GatewayToolDescriptor:
             name=name,
             description=description,
             input_schema=input_schema,
-            requires_approval=bool(row.get("requires_approval", False)),
             parallelizable=bool(row.get("parallelizable", False)),
-            preapproved=bool(row.get("preapproved", False)),
         )
 
     def to_def(self) -> ToolDef:
@@ -70,7 +62,7 @@ class GatewayToolCatalog:
     """The credentialed tools a session may call.
 
     Mirrors the slice of ``ToolRegistry`` the agent loop actually uses for
-    gateway tools -- ``names``, ``defs``, and the approval predicate -- and
+    gateway tools -- ``names`` and ``defs`` -- and
     deliberately stops there. There is no ``call``/``call_multimodal``, because
     in this process there is nothing to call.
     """
@@ -147,21 +139,3 @@ class GatewayToolCatalog:
                 continue
             out.append(descriptor.to_def())
         return out
-
-    def preapproved(self, name: str) -> bool:
-        """Whether ``name`` was approved before the session, so ``ask`` mode does not ask."""
-        descriptor = self._tools.get(name)
-        return bool(descriptor is not None and descriptor.preapproved)
-
-    def requires_approval(self, name: str, input: dict) -> bool:
-        """Whether ``name`` needs user approval under ``ask`` mode.
-
-        Descriptors carry a static flag where ``Tool.requires_approval`` is
-        input-dependent. Deciding per-input needs the tool's own logic, which
-        lives in the gateway; a credentialed tool that needs that belongs
-        behind the gateway's approval round-trip (architecture §7.5) rather
-        than behind a predicate re-implemented here. ``input`` is accepted so
-        the call shape matches the workspace-tool path.
-        """
-        descriptor = self._tools.get(name)
-        return bool(descriptor is not None and descriptor.requires_approval)
