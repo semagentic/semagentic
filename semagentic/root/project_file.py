@@ -21,8 +21,7 @@ YAML without task code bundles or document files. The manifest has these section
         secret: ACME_API_KEY
 
 **An export holds the one channel the workflow takes its input from**, the
-``input`` in the workflow's settings, and none when that is ``local``, the
-browser client's chat. A project that used another channel earlier still has that channel's
+``input`` in the workflow's settings. A project that used another channel earlier still has that channel's
 settings in its store, and they are not part of the project it is now.
 
 **A channel carries only what an operator sets in the editor.** The keychain

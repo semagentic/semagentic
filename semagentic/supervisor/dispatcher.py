@@ -89,8 +89,6 @@ class Dispatcher:
         mint_rid: Optional[Callable[[], int]] = None,
     ):
         self.session = session
-        # Given the params of each frame of a page's audio, on a server that takes voice calls.
-        self.call_audio: Optional[Callable[[dict], None]] = None
         # Gives each request a connection delivers its rid
         # (:mod:`semagentic.root.request_ids`). ``None`` where requests arrive
         # already numbered, which is how a child supervisor is handed its
@@ -400,8 +398,8 @@ class Dispatcher:
 
         What every task in it remembers ends with it -- a pairing that begins
         with the first thing said and ends when somebody says the exchange is
-        over, never at the end of a turn. ``job_id`` names the browser job this
-        came from, for callers that route several; this dispatcher's own single
+        over, never at the end of a turn. ``job_id`` identifies the conversation
+        for callers that route several. This dispatcher's own single
         direct graph pass (below) has no job id of its own, so it is the one
         that is actually reset here.
         """
@@ -610,11 +608,8 @@ class Dispatcher:
                 # is speech that arrives late.
                 params = msg.get("params") or {}
                 tested = self.sessions.get(str(params.get("node") or ""))
-                if tested is not None:
-                    if tested.test_call is not None:
-                        tested.test_call.spoken_audio(params.get("data"))
-                elif self.call_audio is not None:
-                    self.call_audio(params)
+                if tested is not None and tested.test_call is not None:
+                    tested.test_call.spoken_audio(params.get("data"))
                 continue
             self._requests.put(msg)
 

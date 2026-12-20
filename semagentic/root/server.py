@@ -83,9 +83,9 @@ from ..supervisor.workspace import (
 from ..home import semagentic_home
 from ..graph.problems import Problem
 from ..graph.spec import GraphSpec
-from ..graph.workflow_settings import INPUT_LOCAL, Schedule
+from ..graph.workflow_settings import Schedule
 from . import recurrence
-from .conversations import BROWSER_CHANNEL, ConversationSupervisors, new_browser_job_id, scheduled_message
+from .conversations import ConversationSupervisors, scheduled_message
 from .events import EventDelivery
 from .compaction import Compactor, compaction_schedule
 from .memory import (
@@ -115,7 +115,6 @@ from .unattended import (
     require_passphrase_store,
     unlock_with_file,
 )
-from ..relay.message import InboundMessage
 from ..relay.spec import ADMIT_ANYONE, CHAT_SERVER, DEFAULT_SECRET_KEYS, MemoryConfig, default_channel_spec
 from ..supervisor.transport import (
     SupervisorListener,
@@ -136,7 +135,6 @@ SCHEDULES_FILE = "schedules.json"
 SCHEDULED_RUN_LIMIT_SECONDS = 60 * 60.0
 # How many coming runs a schedule's preview lists.
 _PREVIEW_COUNT = 3
-CALL_METHODS = frozenset({"call_info", "start_call", "end_call"})
 SCHEDULE_METHODS = frozenset({"list_schedules", "preview_schedule", "time_zone_offsets", "run_schedule_now", "resume_schedule"})
 # The editor's requests about per-user memory: its settings, and the users it keeps.
 MEMORY_METHODS = frozenset({"set_channel_memory", "has_visitor_memory", "list_memory_users", "get_user_memory",
@@ -350,7 +348,6 @@ class _RelayKeychain:
 def _new_served_session(
     gateway: GatewayProcess,
     proxy: Optional[EgressProxy],
-    conversation_handler: Optional[Callable[[dict], None]] = None,
     conversation_ender: Optional[Callable[[str, Optional[int]], None]] = None,
     server_starter: Optional[Callable[[GraphSpec], Optional[str]]] = None,
     server_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
@@ -365,8 +362,6 @@ def _new_served_session(
     schedule_handler: Optional[Callable[[dict], None]] = None,
     server_running: Optional[Callable[[], bool]] = None,
     workflow_saved: Optional[Callable[[], None]] = None,
-    call_handler: Optional[Callable[[dict], None]] = None,
-    call_audio: Optional[Callable[[dict], None]] = None,
     memory_handler: Optional[Callable[[dict], None]] = None,
     builtin_chat: Optional[BuiltinChat] = None,
 ) -> Root:
@@ -379,7 +374,6 @@ def _new_served_session(
         # the means to make them rather than the one above, which serves this
         # session itself.
         backend_factory=lambda: build_backend(CONTAINER),
-        conversation_handler=conversation_handler,
         conversation_ender=conversation_ender,
         server_starter=server_starter,
         server_stopper=server_stopper,
@@ -394,8 +388,6 @@ def _new_served_session(
         schedule_handler=schedule_handler,
         server_running=server_running,
         workflow_saved=workflow_saved,
-        call_handler=call_handler,
-        call_audio=call_audio,
         memory_handler=memory_handler,
         builtin_chat=builtin_chat,
     )
@@ -433,7 +425,6 @@ class Root:
         backend_factory: Optional[Callable[[], SandboxBackend]] = None,
         graph_path: Optional[str] = None,
         proxy: Optional[EgressProxy] = None,
-        conversation_handler: Optional[Callable[[dict], None]] = None,
         conversation_ender: Optional[Callable[[str, Optional[int]], None]] = None,
         server_starter: Optional[Callable[[GraphSpec], Optional[str]]] = None,
         server_stopper: Optional[Callable[[Optional[int]], Optional[str]]] = None,
@@ -449,8 +440,6 @@ class Root:
         memory_handler: Optional[Callable[[dict], None]] = None,
         server_running: Optional[Callable[[], bool]] = None,
         workflow_saved: Optional[Callable[[], None]] = None,
-        call_handler: Optional[Callable[[dict], None]] = None,
-        call_audio: Optional[Callable[[dict], None]] = None,
         builtin_chat: Optional[BuiltinChat] = None,
     ):
         self.builtin_chat = builtin_chat
@@ -476,7 +465,6 @@ class Root:
         # covers the run of the process that writes it, and on a server that
         # run is the server's rather than one session's.
         self.owns_gateway = owns_gateway
-        self.conversation_handler = conversation_handler
         self.conversation_ender = conversation_ender
         # Each returns an error string to refuse the request with, or ``None``
         # to say it went through -- the same shape a client's own verbs answer
@@ -500,8 +488,6 @@ class Root:
         self.server_running = server_running or (lambda: self._server_active)
         # Root rearms schedules when their saved definitions change.
         self.workflow_saved = workflow_saved
-        # Answers the requests that start and end a voice call.
-        self.call_handler = call_handler
         # Told once a reset has emptied the project, which takes every saved
         # conversation's folder with it.
         self.project_reset_done = project_reset_done
@@ -529,8 +515,6 @@ class Root:
             # it is served; one of its own otherwise.
             mint_rid=mint_rid if mint_rid is not None else itertools.count(1).__next__,
         )
-        # Given each frame of a page's audio, on the thread reading the page.
-        self.dispatcher.call_audio = call_audio
 
     # -- what a client asks of this supervisor ------------------------------
 
@@ -591,8 +575,11 @@ class Root:
         if request.get("method") == "end_workflow":
             self._handle_end_conversation(request)
             return
-        if request.get("method") == "run_graph" and self.conversation_handler is not None:
-            self.conversation_handler(request)
+        if request.get("method") == "run_graph" and self.server_starter is not None:
+            # The standalone supervisor accepts graph passes. The editor can
+            # test a single task, but workflow input goes through the relay.
+            self.dispatcher.send_error(request.get("rid"), "Send messages through the workflow's channel.",
+                                       code="root.server.channel_input_required")
             return
         if request.get("method") in SCHEDULE_METHODS and self.schedule_handler is not None:
             self.schedule_handler(request)
@@ -600,12 +587,30 @@ class Root:
         if request.get("method") in MEMORY_METHODS and self.memory_handler is not None:
             self.memory_handler(request)
             return
-        if request.get("method") in CALL_METHODS and self.call_handler is not None:
-            self.call_handler(request)
+        if request.get("method") == "call_info":
+            self._handle_test_call_info(request)
             return
         self.dispatcher.dispatch_request(request, code_locked=self.server_running())
         if request.get("method") == "save_graph" and self.workflow_saved is not None:
             self.workflow_saved()
+
+    def _handle_test_call_info(self, request: dict) -> None:
+        """Audio rates for the voice task selected in the Test tab."""
+        rid = request.get("rid")
+        node = str((request.get("params") or {}).get("node") or "")
+        try:
+            spec = read_graph(self.dispatcher.graph_path).nodes.get(node)
+            provider = live_provider_class(spec.voice_model) if spec is not None else None
+        except EigenError as error:
+            self.dispatcher.send_error(rid, str(error), code=error_code(error))
+            return
+        if provider is None:
+            self.dispatcher.send_error(rid, "Select a task with a supported voice model to test a call.",
+                                       code="root.server.unknown_voice_model")
+            return
+        self.dispatcher.send_result(rid, {
+            "node": node, "input_rate": provider.input_rate, "output_rate": provider.output_rate,
+        })
 
     def _handle_app(self, request: dict) -> None:
         rid = request.get("rid")
@@ -1237,14 +1242,7 @@ def serve_clients(
         )
 
     def event_targets(channel: str) -> list:
-        """The chats an event is delivered in, for a server using ``channel``.
-
-        A chat service's are the chats it has admitted a message from, reached
-        only while its relay runs. The browser's is its most recently active
-        conversation, or a new one when it has none.
-        """
-        if channel == INPUT_LOCAL:
-            return [(BROWSER_CHANNEL, conversations.latest_browser_conversation() or new_browser_job_id())]
+        """Deliver to each admitted chat on the active relay channel."""
         if channel_running(channel):
             return [(channel, chat["conversation"]) for chat in read_chats(channel)]
         return []
@@ -1418,119 +1416,6 @@ def serve_clients(
         except EigenError as e:
             session.dispatcher.send_error(rid, str(e), code=error_code(e))
 
-    def route_browser_conversation(request: dict) -> None:
-        if session is None:
-            return
-        if not server_active:
-            session.dispatcher.send_error(request.get("rid"), "start the server before beginning a chat",
-                                          code="root.server.workflow_not_running")
-            return
-        params = request.get("params") or {}
-        # Names one browser conversation among possibly several -- the job
-        # queue's own identity for it, and this process's conversation key on
-        # ``conversations`` right alongside a real channel's.
-        job_id = str(params.get("job_id") or "operator")
-        inputs = params.get("inputs") or {}
-        endpoints = list(inputs)
-        if len(endpoints) > 1:
-            session.dispatcher.send_error(request.get("rid"), "a server conversation has one open input",
-                                          code="root.server.not_one_open_input")
-            return
-        if endpoints:
-            values = inputs[endpoints[0]]
-            values = values if isinstance(values, list) else [values]
-            text = "\n".join(str(value) for value in values)
-            endpoint = str(endpoints[0])
-        else:
-            open_inputs = read_graph().open_inputs()
-            if len(open_inputs) != 1:
-                session.dispatcher.send_error(request.get("rid"), "this workflow does not have exactly one open input",
-                                              code="root.server.not_one_open_input")
-                return
-            text = ""
-            endpoint = open_inputs[0]
-        rid = request.get("rid")
-        message = InboundMessage(
-            channel="browser",
-            conversation=job_id,
-            sender="operator",
-            message_id=f"browser-{rid}",
-            text=text,
-            sender_label="operator",
-        )
-        if conversations.typed_into_call(message):
-            session.dispatcher.send_result(rid, {"job_id": job_id, "in_call": True})
-            return
-        # Answered once the pass is accepted, not when it ends. What the pass
-        # does, its end included, reaches the page as updates to the job, the
-        # same way a channel job's do.
-        try:
-            task = read_graph().nodes.get(endpoint.partition(":")[0])
-            if task is not None and task.voice_model:
-                raise EigenError("this task works only on a call. Press Call to talk to it", code="root.server.voice_task_call_only")
-            conversations.submit(message, endpoint, rid)
-        except EigenError as e:
-            session.dispatcher.send_error(rid, str(e), code=error_code(e))
-            return
-        session.dispatcher.send_result(rid, {"job_id": job_id})
-
-    def call_info(rid, graph, node: str) -> None:
-        """What the page needs before it opens the microphone: the audio's rates."""
-        spec = graph.nodes.get(node)
-        provider = live_provider_class(spec.voice_model) if spec is not None else None
-        if provider is None:
-            session.dispatcher.send_error(rid, "this task's voice model is not one this build has", code="root.server.unknown_voice_model")
-            return
-        session.dispatcher.send_result(rid, {
-            "node": node,
-            "input_rate": provider.input_rate, "output_rate": provider.output_rate,
-        })
-
-    def handle_call(request: dict) -> None:
-        if session is None:
-            return
-        rid = request.get("rid")
-        job_id = str((request.get("params") or {}).get("job_id") or "")
-        if request.get("method") == "end_call":
-            conversations.hang_up(job_id, rid)
-            session.dispatcher.send_result(rid, {"job_id": job_id})
-            return
-        node = str((request.get("params") or {}).get("node") or "")
-        if request.get("method") == "call_info" and node:
-            # A Test session can place a call with the server stopped.
-            call_info(rid, read_graph(), node)
-            return
-        if not server_active:
-            session.dispatcher.send_error(rid, "start the server before starting a call", code="root.server.workflow_not_running")
-            return
-        graph = read_graph()
-        voice = sorted(graph.voice_tasks() & graph.conversation_tasks())
-        if not voice:
-            session.dispatcher.send_error(rid, "no task in this workflow takes voice calls", code="root.server.no_voice_task")
-            return
-        if request.get("method") == "call_info":
-            call_info(rid, graph, voice[0])
-            return
-        message = InboundMessage(
-            channel="browser",
-            conversation=job_id,
-            sender="operator",
-            message_id=f"browser-{rid}",
-            text="",
-            sender_label="operator",
-        )
-        # One call at a time per conversation. A call started during a pass waits
-        # for it, like a message would.
-        try:
-            conversations.submit(message, "", rid, call=voice[0])
-        except EigenError as e:
-            session.dispatcher.send_error(rid, str(e), code=error_code(e))
-            return
-        session.dispatcher.send_result(rid, {"job_id": job_id, "node": voice[0]})
-
-    def call_audio(params: dict) -> None:
-        conversations.call_audio(str(params.get("job_id") or ""), params.get("data"))
-
     def end_conversation(job_id: str, rid: Optional[int]) -> None:
         conversations.end_job(job_id, rid)
 
@@ -1616,7 +1501,6 @@ def serve_clients(
                 session = _new_served_session(
                     gateway,
                     proxy,
-                    route_browser_conversation,
                     end_conversation,
                     start_server,
                     stop_server,
@@ -1631,8 +1515,6 @@ def serve_clients(
                     schedule_handler=handle_schedule,
                     server_running=lambda: server_active,
                     workflow_saved=workflow_saved,
-                    call_handler=handle_call,
-                    call_audio=call_audio,
                     memory_handler=handle_memory,
                     builtin_chat=builtin_chat,
                 )
@@ -1695,8 +1577,7 @@ def serve_clients(
         compactor.stop()
         if channel_driver is not None:
             channel_driver.specs = {}
-        # Frozen rather than ended, browser and channel alike, so each carries
-        # on when its user next writes after the server restarts.
+        # Freeze chats so each carries on when its user next writes after restart.
         conversations.freeze_all(rid)
         configure_channels()
         return None
@@ -1730,10 +1611,10 @@ def serve_clients(
         try:
             graph = read_graph()
             _require_tool_reviews(graph, previous)
+            problems = chat_server_problems(graph) + channel_problems(graph.settings.input)
+            if problems:
+                raise WorkflowRefused(problems)
             if graph.settings.input == CHAT_SERVER:
-                problems = chat_server_problems(graph)
-                if problems:
-                    raise WorkflowRefused(problems)
                 chat = ensure_channel(CHAT_SERVER)
                 if chat.builtin:
                     start_builtin_chat(graph, chat)
@@ -1858,7 +1739,6 @@ def serve_clients(
                         session = _new_served_session(
                             gateway,
                             proxy,
-                            route_browser_conversation,
                             end_conversation,
                             start_server,
                             stop_server,
@@ -1873,8 +1753,6 @@ def serve_clients(
                             schedule_handler=handle_schedule,
                             server_running=lambda: server_active,
                             workflow_saved=workflow_saved,
-                            call_handler=handle_call,
-                            call_audio=call_audio,
                             memory_handler=handle_memory,
                             builtin_chat=builtin_chat,
                         )

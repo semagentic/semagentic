@@ -70,17 +70,17 @@ def test_a_function_task_is_never_a_voice_task():
     assert spec.voice_model == ""
 
 
-def test_a_voice_task_needs_editor_chat_or_builtin_hosting():
+def test_a_voice_task_needs_the_builtin_chat_server():
     from semagentic.supervisor.channel_store import set_channel_service_url
     from semagentic.supervisor.workspace import chat_server_problems
 
     spec = NodeSpec.from_dict("a", {"can_interact": True, "config": {"model": MODEL}})
     spec.prompt = "p"
-    local = GraphSpec(nodes={"a": spec}, edges=()).derive_ports()
-    assert "voice_not_local" not in _codes(local.problems())
-    service = GraphSpec(nodes={"a": spec}, edges=(), settings=WorkflowSettings(input="slack")).derive_ports()
-    assert "voice_not_local" in _codes(service.problems())
-    visitor = GraphSpec(nodes={"a": spec}, edges=(), settings=WorkflowSettings(input="chat_server")).derive_ports()
+    for channel in ("local", "slack"):
+        service = GraphSpec(nodes={"a": spec}, edges=(), settings=WorkflowSettings(input=channel)).derive_ports()
+        assert "voice_not_local" in _codes(service.problems())
+    visitor = GraphSpec(nodes={"a": spec}, edges=()).derive_ports()
+    assert visitor.settings.input == "chat_server"
     assert not visitor.problems() and not chat_server_problems(visitor)
     other = NodeSpec.from_dict("b", {"can_interact": True})
     multiple = GraphSpec(nodes={"a": spec, "b": other}, edges=(), settings=visitor.settings).derive_ports()
@@ -374,7 +374,7 @@ def test_voice_and_typed_tasks_accept_the_same_explicit_tools(model):
     tools = ["Emit", "WebSearch", "ReadFiles", "Bash", "WriteFiles", "Edit", "mcp__s__t"]
     task = NodeSpec(name="front", can_interact=True, prompt="Help the caller.",
                     config={"model": model, "allowed_tools": tools})
-    graph = GraphSpec(nodes={"front": task}, settings=WorkflowSettings(input="local")).derive_ports()
+    graph = GraphSpec(nodes={"front": task}, settings=WorkflowSettings(input="chat_server")).derive_ports()
     assert graph.problems() == []
 
 
@@ -463,14 +463,12 @@ def test_audio_named_by_node_goes_to_that_tests_call_and_no_further():
     assert _wait(lambda: "call" in rig.backend.asked)
     dispatcher = Dispatcher(rig.session)
     dispatcher.sessions["a"] = rig.session
-    to_conversations = []
-    dispatcher.call_audio = to_conversations.append
     dispatcher._read_from(Transport([
         {"method": "call_audio", "params": {"node": "a", "data": "SOUND"}},
         {"method": "call_audio", "params": {"job_id": "job-1", "data": "OTHER"}},
     ]))
     assert _wait(lambda: any(f.get("params", {}).get("data") == "SOUND" for f in rig.backend.written))
-    assert to_conversations == [{"job_id": "job-1", "data": "OTHER"}]
+    assert not any(f.get("params", {}).get("data") == "OTHER" for f in rig.backend.written)
     rig.session.test_call.hang_up()
     assert rig.ended.wait(5)
 

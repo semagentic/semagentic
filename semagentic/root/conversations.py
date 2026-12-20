@@ -3,8 +3,8 @@
 A conversation with no child supervisor behind it is *saved*, and is one of two
 kinds. A *frozen* one carries on when its user next writes: a conversation
 that waited too long for its user, or one running when the server stopped
-or the project shut down. An *ended* one takes no more messages: a browser
-conversation its user ended, or a frozen one whose user did not come back within the
+or the project shut down. An *ended* one takes no more messages. Its user
+ended the chat or did not come back within the
 workflow's ``suspended_timeout_minutes``. A channel user's next message after
 that starts a new conversation. Both keep their whole
 folder under ``conv/``, because what a conversation is includes whatever its
@@ -97,8 +97,7 @@ _STOP_WAIT_SECONDS = 30.0
 # not a chat service: nothing is sent back through the relay.
 SCHEDULE_CHANNEL = "schedule"
 
-# The channel of a conversation in the browser's chat. Its conversation key is
-# the job id the page gave it.
+# Saved editor transcripts keep their original job IDs and have no relay.
 BROWSER_CHANNEL = "browser"
 
 
@@ -119,8 +118,6 @@ class _Pending:
     call_started: bool = False
     disconnected: bool = False
     next_access_check: float = 0
-    # Whether the conversation ends when this pass does, because the user hung up.
-    end_when_done: bool = False
     maps: list[str] = field(default_factory=list)
     map_error: bool = False
 
@@ -528,18 +525,6 @@ class ConversationSupervisors:
             return None
         return user_for_message(message, wake=wake)
 
-    def _open_call(self, job_id: str) -> Optional[SupervisorProcess]:
-        """The child of the browser conversation ``job_id`` if it has a voice call open."""
-        child = self._children.get((BROWSER_CHANNEL, job_id))
-        pending = self._pending.get(child) if child is not None else None
-        return child if pending is not None and pending.call else None
-
-    def call_audio(self, job_id: str, data) -> None:
-        """Pass one frame of the page's audio to the call. With no call open it goes nowhere."""
-        child = self._open_call(job_id)
-        if child is not None:
-            child.call_frame({"method": "call_audio", "params": {"data": data}, "unlogged": True})
-
     def visitor_call_frame(self, event: dict) -> None:
         """Bind audio and disconnects to the exact admitted call, even across redials."""
         key = (CHAT_SERVER, event["conversation"])
@@ -574,33 +559,13 @@ class ConversationSupervisors:
         elif pending.call_started:
             child.call_frame({"method": "call_audio", "params": {"data": event["data"]}, "unlogged": True})
 
-    def hang_up(self, job_id: str, rid: Optional[int] = None) -> None:
-        """End the voice call of ``job_id``, and with it the conversation.
-
-        The conversation ends when the pass does, not now. Stopping the child now
-        would discard what the call's tasks are still working on and what they
-        publish when the pass finishes.
-        """
-        key = (BROWSER_CHANNEL, job_id)
-        queued = self._queues.get(key)
-        if queued:
-            self._queues[key] = deque(pending for pending in queued if not pending.call)
-        child = self._children.get(key)
-        pending = self._pending.get(child) if child is not None else None
-        if pending is None:
-            self.end(*key, rid=rid)
-            return
-        pending.end_when_done = True
-        if pending.call:
-            child.call_frame({"method": "call_end"})
-
     def typed_into_call(self, message: InboundMessage) -> bool:
         """Give a typed message to the conversation's open call. False if it has none."""
         child = self._children.get((message.channel, message.conversation))
         pending = self._pending.get(child)
         if not pending or not pending.call or pending.disconnected:
             return False
-        if message.channel != BROWSER_CHANNEL and (
+        if (
             not pending.call_started or not pending.message.starts_call or message.user_account != pending.message.user_account
         ):
             return False
@@ -608,16 +573,6 @@ class ConversationSupervisors:
                         "origin": {"channel": message.channel, "sender_label": message.sender_label}})
         child.call_frame({"method": "call_input", "params": {"text": message.text}})
         return True
-
-    def latest_browser_conversation(self) -> str:
-        """The browser conversation most recently active that has not ended, or "" when there is none."""
-        with self._jobs_lock:
-            found = [
-                (self._jobs[job_id]["last_active"], conversation)
-                for (channel, conversation), job_id in self._job_of.items()
-                if channel == "browser" and job_id in self._jobs
-            ]
-        return max(found)[1] if found else ""
 
     def _existing_folder(self, key: tuple[str, str], child: Optional[SupervisorProcess]) -> Optional[Path]:
         """The folder a conversation already has: a frozen one's, or that of a child that died."""
@@ -760,14 +715,11 @@ class ConversationSupervisors:
                 self.relay.send_call(pending.message, ended=True)
 
     def end_job(self, job_id: str, rid: Optional[int] = None) -> None:
-        """End the conversation ``job_id`` names, from the browser or a channel.
-
-        A browser job is named after its conversation. A channel job is named
-        after its folder, so its conversation is looked up.
-        """
+        """End the chat or scheduled run selected in History."""
         with self._jobs_lock:
-            key = next((key for key, held in self._job_of.items() if held == job_id), ("browser", job_id))
-        self.end(*key, rid=rid)
+            key = next((key for key, held in self._job_of.items() if held == job_id), None)
+        if key is not None:
+            self.end(*key, rid=rid)
 
     def _freeze(self, key: tuple[str, str], rid: Optional[int] = None) -> None:
         """Stop a channel conversation's child, and keep its folder for the user's next message.
@@ -823,8 +775,7 @@ class ConversationSupervisors:
         """Start the cutoff for a conversation now waiting for its user.
 
         Only when nothing is running or queued, which is why the callers are
-        the places a pass ends. Browser and channel conversations alike: the
-        cutoff freezes, which loses nothing.
+        the places a pass ends. The cutoff freezes the conversation.
         """
         seconds = self._idle_seconds.get(key)
         # None once the conversation has ended or frozen, which a pass
@@ -1132,9 +1083,6 @@ class ConversationSupervisors:
                         self._notice(message, "The voice call failed. Try again or ask the host to check the server.")
                 elif _is_chat(message.channel) and not pending.replied and not pending.wake:
                     self._notice(message, "This request finished without a reply. Please try again.")
-                if pending.end_when_done:
-                    self.end(*key, rid=pending.rid)
-                    return
                 queued = self._queues[key]
                 if queued:
                     self._run(child, queued.popleft())
@@ -1166,24 +1114,11 @@ class ConversationSupervisors:
             ))
 
     def _call_audio_out(self, child: SupervisorProcess, frame: dict) -> None:
-        """Pass what the call says to the page. Kept nowhere: the transcript is the record."""
+        """Relay audio only to the visitor who owns this call."""
         pending = self._pending.get(child)
-        if pending is None or not pending.call:
-            return
-        message = pending.message
-        audio = {key: frame[key] for key in ("data", "clear") if key in frame}
-        if message.starts_call:
-            if not pending.disconnected:
-                self.relay.send_call(message, **audio)
-            return
-        if self.on_job_event is None:
-            return
-        job_id = self._job_of.get((message.channel, message.conversation))
-        if job_id is not None:
-            self.on_job_event({
-                "type": "call_audio", "job_id": job_id, "unlogged": True,
-                **audio,
-            })
+        if pending and pending.call and pending.message.starts_call and not pending.disconnected:
+            audio = {key: frame[key] for key in ("data", "clear") if key in frame}
+            self.relay.send_call(pending.message, **audio)
 
     # -- scheduled runs -------------------------------------------------------
 
@@ -1421,11 +1356,6 @@ def _ran(result) -> frozenset:
         node["node"] for node in (nodes if isinstance(nodes, list) else [])
         if isinstance(node, dict) and node.get("status") == "ok" and isinstance(node.get("node"), str)
     )
-
-
-def new_browser_job_id() -> str:
-    """A job id for a browser conversation root starts itself, in the form the page gives its own."""
-    return f"job-{secrets.token_hex(6)}"
 
 
 def _is_chat(channel: str) -> bool:

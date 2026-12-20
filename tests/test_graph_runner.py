@@ -230,7 +230,7 @@ _SPECS = {
 }
 
 
-def _graph(max_parallel: int = 4, input: str = "local") -> GraphSpec:
+def _graph(max_parallel: int = 4, input: str = "chat_server") -> GraphSpec:
     return GraphSpec(
         nodes=dict(_SPECS),
         edges=(
@@ -295,7 +295,8 @@ _PIPELINE = {
 
 # -- how visuals are shown --------------------------------------------------
 
-def test_every_node_of_a_browser_workflow_is_told_to_show_html():
+def test_every_node_of_an_interactive_builtin_workflow_is_told_to_show_html():
+    set_channel_rendering("chat_server", "html")
     _, recorder, _ = _run(_PIPELINE)
 
     assert recorder.renderings == dict.fromkeys(_SPECS, "html")

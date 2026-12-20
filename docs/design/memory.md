@@ -24,9 +24,8 @@ preferences and past orders.
 Each served project runs one workflow (§1.8), so memory kept under a project
 is per user and per workflow. Seven rules bound the design:
 
-1. **Chat server channel only, and off until the operator turns it on.** The
-   browser's Chat channel, Telegram, Discord, Slack, group chats and scheduled
-   chains never get memory. The operator chooses **Yes — agent chats and remembers users**
+1. **Chat server channel only, and off until the operator turns it on.** Telegram,
+   Discord, Slack, group chats and scheduled chains never get memory. The operator chooses **Yes — agent chats and remembers users**
    under **Agent > Interaction**. The project stores that permission with the
    channel's settings in `.semagentic/channels/chat_server/config.json`.
    Opening someone else's `workflow.yaml` never turns memory on. A project file

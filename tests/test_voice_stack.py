@@ -38,7 +38,7 @@ def _front() -> NodeSpec:
             "worker": NodeSpec.from_dict("worker", {}),
         },
         edges=(Edge("job", "front", "worker"), Edge("result", "worker", "front")),
-        settings=WorkflowSettings(input="local"),
+        settings=WorkflowSettings(input="chat_server"),
     ).derive_ports()
     node = graph.nodes["front"]
     node.prompt = "you are the front desk"

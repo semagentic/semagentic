@@ -113,8 +113,9 @@ def test_a_workflow_name_that_is_not_a_string_is_refused():
     assert "'name'" in str(e.value)
 
 
-def test_a_graph_without_an_input_is_the_local_chat():
-    assert GraphSpec.from_authored({"nodes": []}).settings.input == "local"
+def test_a_graph_without_an_input_uses_chat_server():
+    assert GraphSpec.from_authored({"nodes": []}).settings.input == "chat_server"
+    assert WorkflowSettings().input == "chat_server"
 
 
 def test_a_channel_input_is_kept_as_it_is():
@@ -397,7 +398,7 @@ def test_schedules_in_the_workflow_s_settings_are_refused_unless_there_are_none(
 
 def test_a_scheduled_chain_beside_a_chat_on_any_channel_has_no_problems():
     assert _scheduled().problems() == []
-    assert _scheduled(input="local").problems() == []
+    assert _scheduled(input="chat_server").problems() == []
 
 
 def test_a_scheduled_task_s_chain_is_everything_connected_to_it_and_the_rest_is_the_conversation():

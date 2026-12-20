@@ -1,4 +1,4 @@
-/* A voice call, as far as the page goes: the microphone and the speaker.
+/* A Test tab voice call: the microphone and the speaker.
  *
  * The session with the model is held by the task's runtime, in its container.
  * VoiceCall handles the audio. The editor routes it through root to that runtime.
@@ -11,7 +11,7 @@ const MIC_NOT_ALLOWED =
   "The call did not start because the microphone was not allowed. Press Call to try again. If you are not " +
   "asked, allow the microphone in the browser's site settings, or open this page in another browser.";
 
-// What the id of a call in a Test session starts with. Any other is a job's.
+// Prefix used to identify the task whose test microphone is open.
 const TEST_CALL_PREFIX = "test:";
 
 /** The one call this page has open, or null. */
@@ -34,95 +34,6 @@ function callFailureText(error) {
   return error && error.name === "NotAllowedError"
     ? `${MIC_NOT_ALLOWED} The browser said: ${errorText(error)}`
     : errorText(error);
-}
-
-/** Back to History, saying why. A chat that never held anything leaves nothing behind. */
-function callDidNotStart(job, error) {
-  session.callFailure = callFailureText(error);
-  if (!job.run && !job.seq) session.jobs = session.jobs.filter((existing) => existing !== job);
-  view.panel = "jobs";
-  render();
-}
-
-/** Start a call on this job, or hang up the one it has, which ends the conversation.
- *
- * The chat opens only once the microphone is allowed. The browser is asked on every
- * attempt, and whether it asks the person again or repeats a saved answer is its own.
- */
-async function toggleCall(jobId) {
-  if (!session.conn || callStarting) return;
-  if (callOpenFor(jobId)) {
-    // Hanging up ends the conversation, so there is no chat left to stay on.
-    closeCall();
-    view.panel = "jobs";
-    render();
-    try {
-      await session.conn.request("end_call", { job_id: jobId });
-    } catch (e) {
-      session.callFailure = "could not end the call: " + errorText(e);
-      render();
-    }
-    return;
-  }
-  if (activeCall !== null) {
-    say("End the call in the other chat first.", "system bad");
-    return;
-  }
-  const job = jobById(jobId);
-  if (!job || (job.run && job.run.status === "ended")) return;
-
-  // Taken off the screen now, so a message showing while the browser asks is not the last attempt's.
-  if (session.callFailure) {
-    session.callFailure = "";
-    render();
-  }
-  callStarting = true;
-  try {
-    await saveWorkflow(session.conn);
-    const info = await session.conn.request("call_info", { job_id: jobId });
-    activeCall = new VoiceCall(jobId, (data) => session.conn.sendCallAudio(jobId, data), info);
-    await activeCall.open();
-  } catch (e) {
-    closeCall();
-    callDidNotStart(job, e);
-    return;
-  } finally {
-    callStarting = false;
-  }
-
-  if (!job.run) beginJobRun(job, "Voice call");
-  job.run.status = "running";
-  job.run.error = null;
-  session.workflowView = null;
-  view.panel = "run";
-  view.jobId = jobId;
-  render();
-  try {
-    await session.conn.request("start_call", { job_id: jobId });
-  } catch (e) {
-    closeCall();
-    job.run.status = "waiting_for_input";
-    render();
-    say(errorText(e), "system bad");
-  }
-}
-
-/** Start a new chat with a call in it. */
-async function beginCall() {
-  if (callStarting) return;
-  if (activeCall !== null && activeCall.jobId.startsWith(TEST_CALL_PREFIX)) {
-    session.callFailure = "End the call on the task's Test tab first.";
-    render();
-    return;
-  }
-  // One call per page, so the button leads to the call that is open.
-  if (activeCall !== null) {
-    view.panel = "run";
-    view.jobId = activeCall.jobId;
-    render();
-    return;
-  }
-  await toggleCall(newJob().jobId);
 }
 
 /** The id a call in `node`'s Test session is known by on this page. */
@@ -227,15 +138,8 @@ function typeIntoTestCall(text) {
     .catch((e) => say(errorText(e), "system bad"));
 }
 
-/** The call has ended on the server's side: hung up, failed, or the session is gone. */
-function endCallFor(jobId) {
-  if (!callOpenFor(jobId)) return;
-  closeCall();
-  if (view.panel === "run" && view.jobId === jobId) render();
-}
-
 function playCallAudio(frame) {
-  if (!callOpenFor(frame.node ? testCallId(frame.node) : frame.job_id)) return;
+  if (!frame.node || !callOpenFor(testCallId(frame.node))) return;
   if (frame.clear) activeCall.silence();
   else if (frame.data) activeCall.play(frame.data);
 }
@@ -245,11 +149,8 @@ function playCallAudio(frame) {
 window.addEventListener("pagehide", () => {
   if (activeCall && session.conn) {
     try {
-      const id = activeCall.jobId;
-      const ending = id.startsWith(TEST_CALL_PREFIX)
-        ? session.conn.request("end_test_call", { node: id.slice(TEST_CALL_PREFIX.length) })
-        : session.conn.request("end_call", { job_id: id });
-      ending.catch(() => {});
+      const node = activeCall.jobId.slice(TEST_CALL_PREFIX.length);
+      session.conn.request("end_test_call", { node }).catch(() => {});
     } catch (e) {
       // The connection is going too, and the server will notice.
     }

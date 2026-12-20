@@ -107,7 +107,10 @@ and status rows.
   Visitors shows editable profiles and read-only facts. Keep the trash icon
   for the entire visitor beside the fact count.
   Use keyboard-accessible list items for conversations and show error text
-  that wraps. For **sign-in and dialogs**, keep primary and destructive
+  that wraps. History shows transcripts with filtering, copy and controls
+  to end a chat or stop a run. Keep message entry and calls on the visitor
+  page and in each task's **Test** tab.
+  For **sign-in and dialogs**, keep primary and destructive
   actions distinct and allow buttons to wrap.
 - **Visitor chat and the demo page** ship independently of the editor.
   Match the editor's surfaces, message colors, spacing and font stacks

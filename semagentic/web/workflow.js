@@ -56,11 +56,6 @@ const SUSPENDED_TIMEOUT_MINUTES_RANGE = [60, 300];
 const DEFAULT_MAX_SAVED_CONVERSATIONS = 64;
 const MAX_SAVED_CONVERSATIONS_CEILING = 256;
 
-// The workflow input that is this page's own chat. Every other input is a
-// chat channel, a key of CHANNELS.
-const LOCAL_INPUT = "local";
-const LOCAL_INPUT_LABEL = "Chat";
-
 // The channel root gives a run a schedule started. `conversations.SCHEDULE_CHANNEL`'s own value.
 const SCHEDULE_CHANNEL = "schedule";
 
@@ -322,9 +317,8 @@ const workflow = {
   // Blank until someone names it. Saved blank rather than as the placeholder,
   // so "Untitled workflow" is only ever what the page shows.
   name: "",
-  // The workflow's channel: LOCAL_INPUT, or a key of CHANNELS such as
-  // "discord".
-  input: LOCAL_INPUT,
+  // A channel key from CHANNELS.
+  input: MEMORY_CHANNEL,
   // When tasks start on their own, as `{name, task, repeat, every, on, at,
   // starting, timezone, message, enabled}`, every field kept whichever its
   // repeat uses. Each is saved under its task's spec by `scheduleForFile`.
@@ -338,7 +332,7 @@ const workflow = {
   // through a load and a save rather than authored here yet — dropping it
   // would answer a question this page never asked.
   maxParallel: 4,
-  // How many whole minutes a chat, browser or channel, waits for its user's next
+  // How many whole minutes a chat waits for its user's next
   // message before it is frozen. The user's next message carries it on from there.
   idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
   // How many whole minutes a frozen chat waits for its user before it is
@@ -1109,18 +1103,6 @@ function dropVoiceSchedules(task) {
   workflow.schedules = workflow.schedules.filter((schedule) => schedule.task !== task.node);
 }
 
-/** Whether the editor's Chat channel can start a voice call for this workflow. */
-function voiceTaskExists() {
-  return workflow.tasks.some((task) => task.agent && isVoiceModel(task.agent.model));
-}
-
-/** Whether a message from the editor's Chat channel would reach a voice-only task. */
-function promptReachesVoiceTask() {
-  const open = workflowOpenInputs()[0];
-  const task = open && taskByNode(open.endpoint.split(":")[0]);
-  return Boolean(task && task.agent && isVoiceModel(task.agent.model));
-}
-
 /** This workflow as one graph, in the shape `save_graph` takes.
  *
  * Only the tasks authored here. A task standing for a node this page does not
@@ -1227,7 +1209,7 @@ function graphIntoWorkflow(graph) {
   workflow.tasks = (graph.nodes || []).map((node) => taskFromNode(node, graph.defaults));
   workflow.name = graph.name || "";
   workflow.maxParallel = graph.max_parallel || workflow.maxParallel;
-  workflow.input = graph.input || workflow.input;
+  workflow.input = graph.input || MEMORY_CHANNEL;
   workflow.idleTimeoutMinutes = graph.idle_timeout_minutes || workflow.idleTimeoutMinutes;
   workflow.suspendedTimeoutMinutes = graph.suspended_timeout_minutes || workflow.suspendedTimeoutMinutes;
   workflow.maxSavedConversations = graph.max_saved_conversations || workflow.maxSavedConversations;
@@ -3211,7 +3193,6 @@ function renderSettingsPanel(panel) {
     '<span class="settings-val input-channel-controls"><details class="input-channel-picker" id="wfInput">' +
     '<summary class="settings-input">' + esc(inputLabel(workflow.input)) +
     icon("arrow-bar-right") + '</summary><div class="input-channel-options">' +
-    '<button type="button" data-workflow-input="' + LOCAL_INPUT + '">' + LOCAL_INPUT_LABEL + "</button>" +
     Object.keys(CHANNELS).map(inputChannelOption).join("") +
     '</div></details><button class="btn" type="button" id="wfChannelConfigure" aria-label="Configure channel">' +
     "Configure</button></span></div>" +
@@ -3300,7 +3281,7 @@ document.addEventListener("click", (event) => {
 
 /** What a workflow's input is called on screen. */
 function inputLabel(input) {
-  return CHANNELS[input] ? CHANNELS[input].label : LOCAL_INPUT_LABEL;
+  return CHANNELS[input]?.label || "Choose a channel";
 }
 
 /* -- schedules ----------------------------------------------------------- */
@@ -4308,7 +4289,7 @@ function renderChannelSettings(channel) {
   const about = CHANNELS[channel];
   const { settings, error } = channelInfo(channel);
   const invite = channelInvite && channelInvite.channel === channel ? channelInvite : null;
-  const open = Boolean(settings) && settings.admission === "anyone";
+  const open = settings ? settings.admission === "anyone" : channel === MEMORY_CHANNEL;
   const html = Boolean(settings) && settings.rendering === "html";
   const command = about.inviteCommand || "/start";
   const token = channelToken(channel);

@@ -100,6 +100,7 @@ def test_the_editor_reads_and_sets_the_address_and_the_cap():
 
     root._handle_channel({"rid": 1, "method": "get_channel", "params": {"channel": "chat_server"}})
     assert (responses[-1]["service_url"], responses[-1]["max_open_chats"]) == ("", 100)
+    assert responses[-1]["builtin"] and responses[-1]["admission"] == "anyone"
     assert responses[-1]["credentials"] == {"CHAT_SERVER_TOKEN": "CHAT_SERVER_TOKEN"}
 
     root._handle_channel({"rid": 2, "method": "set_channel_service_url",
@@ -143,16 +144,16 @@ def test_only_an_external_chat_server_needs_an_address():
     set_chat_hosting(False)
     assert channel_problems("chat_server")
     assert channel_problems("telegram") == []
-    assert channel_problems("local") == []
     set_channel_service_url("chat_server", SERVICE)
     assert channel_problems("chat_server") == []
 
 
-def test_a_workflow_on_a_channel_this_version_does_not_have_is_refused_by_name():
+@pytest.mark.parametrize("unknown", ["webchat", "local"])
+def test_a_workflow_on_a_channel_this_version_does_not_have_is_refused_by_name(unknown):
     """Such as one saved before its channel was renamed."""
-    assert channel_problems("webchat")
-    assert "webchat" in channel_problems("webchat")[0]
-    for channel in ("local", "telegram", "discord", "slack"):
+    assert channel_problems(unknown)
+    assert unknown in channel_problems(unknown)[0]
+    for channel in ("chat_server", "telegram", "discord", "slack"):
         assert channel_problems(channel) == []
 
 

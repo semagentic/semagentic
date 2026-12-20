@@ -49,7 +49,7 @@ test("samples outside the range are clipped, not wrapped", () => {
   assert.equal(new Int16Array(posted[0])[10], 0x7fff);
 });
 
-function voicePage({ mic = true, startCall = true, refuseStart = false } = {}) {
+function voicePage({ mic = true, refuseStart = false } = {}) {
   let micAllowed = mic;
   let micAsks = 0;
   const handled = [];
@@ -82,7 +82,6 @@ function voicePage({ mic = true, startCall = true, refuseStart = false } = {}) {
   }
   const job = { jobId: "job-1", run: null };
   const conn = {
-    sendCallAudio: (id, data) => audioSent.push([id, data]),
     sendTestCallAudio: (node, data) => audioSent.push([node, data]),
     stream: (method, params, onEvent) => new Promise((resolve, reject) => {
       requests.push([method, params]);
@@ -90,14 +89,13 @@ function voicePage({ mic = true, startCall = true, refuseStart = false } = {}) {
     }),
     request: async (method, params) => {
       requests.push([method, params]);
-      if (method === "start_call" && !startCall) throw new Error("refused");
       if (method === "call_info") return { input_rate: 16000, output_rate: 24000 };
       return {};
     },
   };
   const context = vm.createContext({
     window: {
-      addEventListener() {},
+      addEventListener(name, fn) { this[name] = fn; },
     },
     navigator: { mediaDevices: { getUserMedia: async () => {
       micAsks += 1;
@@ -119,9 +117,6 @@ function voicePage({ mic = true, startCall = true, refuseStart = false } = {}) {
     resizeInput() {},
     endSession: async () => { ended.push(context.session.node); context.session.node = null; },
     view: { panel: "run", jobId: "job-1" },
-    newJob: () => { const made = { jobId: "job-2", run: null }; context.session.jobs.push(made); return made; },
-    jobById: (id) => context.session.jobs.find((existing) => existing.jobId === id),
-    beginJobRun: (j) => { j.run = { status: "", events: [] }; return j.run; },
     saveWorkflow: async () => {},
     render: () => {},
     say: (text, kind) => said.push([text, kind]),
@@ -137,88 +132,88 @@ function voicePage({ mic = true, startCall = true, refuseStart = false } = {}) {
   };
 }
 
-test("a call asks for the microphone, then starts", async () => {
+const TASK = '{node: "front", authored: true, agent: {prompt: "p"}}';
+
+test("the editor only exposes node-scoped test calling", () => {
   const page = voicePage();
-  await page.run('toggleCall("job-1")');
-  assert.deepEqual(page.requests.map((r) => r[0]), ["call_info", "start_call"]);
-  assert.equal(page.requests[1][1].job_id, "job-1");
-  assert.equal(page.micAsks(), 1);
-  assert.equal(page.run('callOpenFor("job-1")'), true);
+  assert.equal(page.run("typeof beginCall"), "undefined");
+  assert.equal(page.run("typeof toggleCall"), "undefined");
+  assert.equal(page.run("typeof startTestCall"), "function");
+  assert.equal(page.micAsks(), 0);
 });
 
-test("Call opens a new chat with the call in it", async () => {
+test("opening a test microphone never creates a History job", async () => {
   const page = voicePage();
-  await page.run("beginCall()");
-  assert.equal(page.run("view.panel"), "run");
-  assert.equal(page.run("view.jobId"), "job-2");
-  assert.equal(page.run('callOpenFor("job-2")'), true);
-  assert.equal(page.requests.at(-1)[1].job_id, "job-2");
+  const running = page.run(`startTestCall(${TASK})`);
+  await page.settle();
+  assert.equal(page.run("session.jobs.length"), 1);
+  assert.equal(page.run("testCallOpen()"), true);
+  assert.equal(page.requests[0][1].node, "front");
+  assert.ok(page.requests.every(([, params]) => !params.job_id));
+  page.streams[0].resolve({});
+  await running;
 });
 
-test("a refused microphone goes back to History, says why, and leaves no chat", async () => {
+test("a refused test microphone is reported without modifying History", async () => {
   const page = voicePage({ mic: false });
-  page.run('view.panel = "jobs"');
-  await page.run("beginCall()");
+  await page.run(`startTestCall(${TASK})`);
   assert.deepEqual(page.requests.map((r) => r[0]), ["call_info"]);
-  assert.equal(page.run("view.panel"), "jobs");
-  assert.ok(page.run("session.callFailure").includes("Permission denied by system."));
-  assert.deepEqual(Array.from(page.run("session.jobs.map((job) => job.jobId)")), ["job-1"]);
+  assert.match(page.problems[0], /Permission denied by system/);
+  assert.equal(page.run("session.jobs.length"), 1);
   assert.equal(page.run("activeCall"), null);
 });
 
-test("each Call after a refusal asks for the microphone again, and one allowed clears the failure", async () => {
+test("each Test call after a refusal asks for the microphone again", async () => {
   const page = voicePage({ mic: false });
-  await page.run("beginCall()");
-  await page.run("beginCall()");
+  await page.run(`startTestCall(${TASK})`);
+  await page.run(`startTestCall(${TASK})`);
   assert.equal(page.micAsks(), 2);
   page.allowMic();
-  await page.run("beginCall()");
+  const running = page.run(`startTestCall(${TASK})`);
+  await page.settle();
   assert.equal(page.micAsks(), 3);
-  assert.equal(page.run("view.panel"), "run");
-  assert.equal(page.run("session.callFailure"), "");
+  assert.equal(page.run("testCallOpen()"), true);
+  page.streams[0].resolve({});
+  await running;
 });
 
-test("the last failure leaves the screen before the browser is asked again", async () => {
+test("a failed test microphone request releases the pending state for retry", async () => {
   const page = voicePage({ mic: false });
-  await page.run("beginCall()");
-  page.run(`globalThis.shownWhileAsking = []; render = () => shownWhileAsking.push(session.callFailure);`);
-  await page.run("beginCall()");
-  assert.equal(page.run("shownWhileAsking[0]"), "");
-  assert.ok(page.run("session.callFailure"));
+  await page.run(`startTestCall(${TASK})`);
+  assert.equal(page.run("callStarting"), false);
+  assert.equal(page.run("session.node"), null);
 });
 
-test("a chat that already has a record is kept when the microphone is refused in it", async () => {
+test("a saved conversation is unaffected by a failed microphone request", async () => {
   const page = voicePage({ mic: false });
   page.job.run = { status: "waiting_for_input", events: [] };
-  await page.run('toggleCall("job-1")');
-  assert.equal(page.run("view.panel"), "jobs");
+  await page.run(`startTestCall(${TASK})`);
+  assert.equal(page.job.run.status, "waiting_for_input");
   assert.equal(page.run("session.jobs.length"), 1);
 });
 
-test("pressing Call while the browser is asking starts nothing more", async () => {
+test("pressing Call twice during microphone setup starts only one test", async () => {
   const page = voicePage();
-  const first = page.run("beginCall()");
-  const second = page.run("beginCall()");
-  const third = page.run('toggleCall("job-1")');
-  await Promise.all([first, second, third]);
-  assert.equal(page.run("session.jobs.length"), 2);
+  const first = page.run(`startTestCall(${TASK})`);
+  await page.run(`startTestCall(${TASK})`);
+  await page.settle();
   assert.equal(page.micAsks(), 1);
-  assert.equal(page.requests.filter((r) => r[0] === "start_call").length, 1);
+  assert.equal(page.requests.filter((r) => r[0] === "start_test_call").length, 1);
+  page.streams[0].resolve({});
+  await first;
 });
 
-test("Call with a call already open goes to that call and starts no other", async () => {
+test("a second task cannot take over a running microphone", async () => {
   const page = voicePage();
-  await page.run('toggleCall("job-1")');
-  page.run('view.panel = "jobs"');
-  const before = page.requests.length;
-  await page.run("beginCall()");
-  assert.equal(page.run("view.panel"), "run");
-  assert.equal(page.run("view.jobId"), "job-1");
-  assert.equal(page.requests.length, before);
-  assert.equal(page.run("session.jobs.length"), 1);
+  const running = page.run(`startTestCall(${TASK})`);
+  await page.settle();
+  await page.run('startTestCall({node: "other"})');
+  assert.equal(page.micAsks(), 1);
+  assert.equal(page.run("session.node"), "front");
+  assert.equal(page.problems.length, 1);
+  page.streams[0].resolve({});
+  await running;
 });
-
-const TASK = '{node: "front", authored: true, agent: {prompt: "p"}}';
 
 test("Call on the Test tab opens the microphone, then the session, then the call", async () => {
   const page = voicePage();
@@ -309,58 +304,63 @@ test("audio from a test call plays only on that call", async () => {
   await running;
 });
 
-test("Call in History does not start while a test call is open", async () => {
+test("History keeps a Test call isolated from workflow audio", async () => {
   const page = voicePage();
   const running = page.run(`startTestCall(${TASK})`);
   await page.settle();
-  page.run('view.panel = "jobs"');
-  await page.run("beginCall()");
-  assert.equal(page.run("view.panel"), "jobs");
-  assert.ok(page.run("session.callFailure"));
+  page.run('view.panel = "jobs"; playCallAudio({job_id: "test:front", data: "AAAA"})');
+  assert.equal(page.sources.length, 0);
+  assert.equal(page.run("testCallOpen()"), true);
   page.streams[0].resolve({});
   await running;
 });
 
-test("a call root refuses closes the microphone, says why in the chat, and leaves it waiting", async () => {
-  const page = voicePage({ startCall: false });
-  await page.run('toggleCall("job-1")');
-  assert.equal(page.run('callOpenFor("job-1")'), false);
-  assert.equal(page.said.length, 1);
-  assert.equal(page.job.run.status, "waiting_for_input");
+test("a refused test call closes the microphone and reports the failure", async () => {
+  const page = voicePage();
+  const running = page.run(`startTestCall(${TASK})`);
+  await page.settle();
+  page.streams[0].reject(new Error("refused"));
+  await running;
+  assert.equal(page.run("testCallOpen()"), false);
+  assert.equal(page.said.at(-1)[0], "refused");
+  assert.equal(page.run("session.busy"), false);
 });
 
-test("a call ended by the server stays on its chat, which can call again", async () => {
+test("a call ended by the server leaves its task session available", async () => {
   const page = voicePage();
-  await page.run('toggleCall("job-1")');
-  page.run('endCallFor("job-1")');
-  assert.equal(page.run('callOpenFor("job-1")'), false);
-  assert.equal(page.run("view.panel"), "run");
+  const running = page.run(`startTestCall(${TASK})`);
+  await page.settle();
+  page.streams[0].resolve({});
+  await running;
+  assert.equal(page.run("testCallOpen()"), false);
+  assert.equal(page.run("session.node"), "front");
 });
 
-test("clicking again hangs up", async () => {
+test("leaving the editor sends hangup only for the tested node", async () => {
   const page = voicePage();
-  await page.run('toggleCall("job-1")');
-  await page.run('toggleCall("job-1")');
-  assert.deepEqual(page.requests.map((r) => r[0]), ["call_info", "start_call", "end_call"]);
-  assert.equal(page.run('callOpenFor("job-1")'), false);
-  assert.equal(page.run("view.panel"), "jobs");
+  const running = page.run(`startTestCall(${TASK})`);
+  await page.settle();
+  page.run("window.pagehide()");
+  assert.equal(JSON.stringify(page.requests.at(-1)), JSON.stringify(["end_test_call", {node: "front"}]));
+  page.streams[0].resolve({});
+  await running;
 });
 
 test("chunks play one after another, and an interruption stops them", async () => {
   const page = voicePage();
-  await page.run('toggleCall("job-1")');
+  assert.equal(await page.run(`openTestMic(${TASK})`), true);
   const chunk = Buffer.alloc(4800).toString("base64"); // 100 ms at 24 kHz
   page.context.chunk = chunk;
-  page.run('playCallAudio({job_id: "job-1", data: chunk}); playCallAudio({job_id: "job-1", data: chunk});');
+  page.run('playCallAudio({node: "front", data: chunk}); playCallAudio({node: "front", data: chunk});');
   const [first, second] = page.sources;
   assert.ok(Math.abs(second.at - first.at - 0.1) < 1e-9);
-  page.run('playCallAudio({job_id: "job-1", clear: true})');
+  page.run('playCallAudio({node: "front", clear: true})');
   assert.ok(first.stopped && second.stopped);
 });
 
 test("audio for another chat is not played", async () => {
   const page = voicePage();
-  await page.run('toggleCall("job-1")');
+  assert.equal(await page.run(`openTestMic(${TASK})`), true);
   page.context.chunk = Buffer.alloc(100).toString("base64");
   page.run('playCallAudio({job_id: "job-2", data: chunk})');
   assert.equal(page.sources.length, 0);
@@ -368,9 +368,10 @@ test("audio for another chat is not played", async () => {
 
 test("the call ending on the server's side closes the microphone", async () => {
   const page = voicePage();
-  await page.run('toggleCall("job-1")');
-  page.run('endCallFor("job-1")');
-  assert.equal(page.run('callOpenFor("job-1")'), false);
+  assert.equal(await page.run(`openTestMic(${TASK})`), true);
+  assert.equal(page.run('callOpenFor(testCallId("front"))'), true);
+  page.run("closeCall()");
+  assert.equal(page.run("activeCall"), null);
 });
 
 test("samples decode as signed 16-bit", () => {
@@ -387,7 +388,6 @@ function appPage() {
   const context = vm.createContext({
     window: { addEventListener() {} },
     document: { getElementById: () => null },
-    LOCAL_INPUT: "local",
     console,
     workflow: { recentModels: [], input: "local" },
     view: { panel: "run", jobId: "job-1" },

@@ -226,19 +226,29 @@ def test_a_scheduled_run_that_failed_raises_nothing():
     assert registry.raised == []
 
 
-def test_the_browser_s_latest_conversation_is_the_one_last_active():
+def test_visitor_events_target_both_chats_regardless_of_last_activity():
     registry = _Registry()
     for job in ("job-a", "job-b"):
-        registry.root.submit(InboundMessage(channel="browser", conversation=job, sender="operator",
+        record_chat("chat_server", job)
+        registry.root.submit(InboundMessage(channel="chat_server", conversation=job, sender=job,
                                             message_id=job, text="hi"), "operator:input")
-    registry.root._jobs["job-a"]["last_active"] += 100
-
-    assert registry.root.latest_browser_conversation() == "job-a"
+    next(iter(registry.root._jobs.values()))["last_active"] += 100
+    delivery = _visitor_delivery(registry.root)
+    delivery.deliver([Event("scout", "finish_turn", AT)])
+    assert [len(queue) for queue in registry.root._queues.values()] == [1, 1]
     registry.root.close()
 
 
-def test_the_browser_has_no_latest_conversation_before_its_first():
-    assert _Registry().root.latest_browser_conversation() == ""
+def _visitor_delivery(root):
+    return EventDelivery(root, graph=_workflow, active=lambda: True,
+                         targets=lambda channel: [(channel, item["conversation"]) for item in read_chats(channel)])
+
+
+def test_an_event_before_the_first_visitor_creates_no_conversation():
+    registry = _Registry()
+    _visitor_delivery(registry.root).deliver([Event("scout", "finish_turn", AT)])
+    assert registry.root.jobs() == []
+    registry.root.close()
 
 
 # -- delivering an event -----------------------------------------------------

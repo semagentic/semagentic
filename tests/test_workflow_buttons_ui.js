@@ -55,6 +55,7 @@ test("the sidebar starts and stops the server", () => {
   const run = editor();
   run(`view.panel = "settings";
        globalThis.graphProblems = [];
+       channelInfo(MEMORY_CHANNEL).settings = { builtin: true };
        globalThis.startServer = () => { session.serverActive = true; };
        globalThis.stopServer = () => { session.serverActive = false; };
        renderSidebar();
@@ -69,8 +70,9 @@ test("the sidebar starts and stops the server", () => {
   assert.equal(run("button.disabled"), false);
   run("button.onclick(); renderSidebar();");
   assert.match(run("button.innerHTML"), /Stop server$/);
-  assert.equal(run('document.getElementById("chatLaunch").hidden'), true);
+  assert.equal(run('document.getElementById("chatLaunch").hidden'), false);
   run("button.onclick(); renderSidebar();");
+  assert.equal(run('document.getElementById("chatLaunch").hidden'), true);
   assert.match(run("button.innerHTML"), /Start server$/);
 });
 
@@ -193,7 +195,7 @@ test("the next task starts at Task 1 after the last task is removed", () => {
   assert.equal(run("replacement.name"), "Task 1");
 });
 
-test("the channel menu lists Chat and the supported chat services", () => {
+test("the channel menu defaults to Chat server and lists only relay channels", () => {
   const run = editor();
   run(`renderSettingsPanel(document.getElementById("panel"));`);
   const html = run('document.getElementById("panel").innerHTML');
@@ -201,8 +203,10 @@ test("the channel menu lists Chat and the supported chat services", () => {
   // A chat service without its bot token is offered as a link to set it up.
   const inputs = [...menu.matchAll(/data-(?:workflow-input|channel-setup)="([^"]+)"/g)].map((match) => match[1]);
 
-  assert.deepEqual(inputs, ["local", "chat_server", "telegram", "discord", "slack"]);
-  assert.match(menu, /data-workflow-input="local">Chat<\/button>/);
+  assert.deepEqual(inputs, ["chat_server", "telegram", "discord", "slack"]);
+  assert.doesNotMatch(menu, /data-workflow-input="local"/);
+  assert.equal(run("workflow.input"), "chat_server");
+  assert.match(html, /<summary class="settings-input">Chat server/);
 });
 
 test("a configured channel can be chosen and still leads to its settings", () => {
@@ -218,7 +222,7 @@ test("a configured channel can be chosen and still leads to its settings", () =>
   assert.match(html, /data-channel-setup="telegram"/);
 });
 
-test("Configure opens the selected service's settings or the Channels list when Chat is selected", () => {
+test("Configure opens Chat server by default and follows the selected service", () => {
   const run = editor();
   run(`view.panel = "settings";
        globalThis.render = () => {};
@@ -228,7 +232,8 @@ test("Configure opens the selected service's settings or the Channels list when 
 
   assert.match(run("panel.innerHTML"), /<\/details><button[^>]+id="wfChannelConfigure"[^>]*>Configure<\/button>/);
   run("configure();");
-  assert.equal(run("view.panel"), "channels");
+  assert.equal(run("view.panel"), "channel");
+  assert.equal(run("view.channel"), "chat_server");
 
   run('workflow.input = "telegram"; renderSettingsPanel(panel); configure();');
   assert.equal(run("view.panel"), "channel");
@@ -238,7 +243,7 @@ test("Configure opens the selected service's settings or the Channels list when 
 
 test("each channel is shown by its label", () => {
   const run = editor();
-  assert.equal(run("inputLabel(LOCAL_INPUT)"), "Chat");
+  assert.equal(run('inputLabel("local")'), "Choose a channel");
   assert.equal(run('inputLabel("telegram")'), "Telegram");
   assert.equal(run('inputLabel("discord")'), "Discord");
   assert.equal(run('inputLabel("slack")'), "Slack");
@@ -252,6 +257,16 @@ test("Chat server uses the chat bubble in Channels and the input picker", () => 
   assert.match(run("ICON_SYMBOLS"), /id="i-message-circle"/);
   assert.match(run("panel.innerHTML"), /href="#i-message-circle"\/><\/svg><span>Chat server<\/span>/);
   assert.match(run('inputChannelOption("chat_server")'), /href="#i-message-circle"/);
+});
+
+test("Chat server starts open and respects an explicit invite-only setting", () => {
+  const run = editor();
+  const settings = () => run('renderChannelSettings("chat_server")');
+  assert.match(settings(), /<option value="anyone" selected>Anyone who can message it/);
+  assert.doesNotMatch(settings(), /Create invite/);
+  run('channelInfo("chat_server").settings = {builtin: true, admission: "invited", allow_from: []};');
+  assert.match(settings(), /<option value="invited" selected>Invited users only/);
+  assert.match(settings(), /Create invite/);
 });
 
 test("built-in channel settings keep hosting and admission separate from chat options", () => {

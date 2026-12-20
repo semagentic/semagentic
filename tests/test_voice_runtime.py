@@ -96,7 +96,7 @@ def _spec(model="gemini-3.8-live", **voice) -> NodeSpec:
             "worker": NodeSpec.from_dict("worker", {}),
         },
         edges=(Edge("job", "front", "worker"), Edge("result", "worker", "front")),
-        settings=WorkflowSettings(input="local"),
+        settings=WorkflowSettings(input="chat_server"),
     ).derive_ports()
     node = graph.nodes["front"]
     node.prompt = "you are the front desk"
@@ -464,7 +464,7 @@ def test_what_a_model_is_told_depends_on_whether_it_has_tools():
     alone = GraphSpec(
         nodes={"front": NodeSpec.from_dict("front", {"can_interact": True, "config": {"model": "gemini-3.8-live"}})},
         edges=(),
-        settings=WorkflowSettings(input="local"),
+        settings=WorkflowSettings(input="chat_server"),
     ).derive_ports().nodes["front"]
     assert _call_instructions(alone, True) != _call_instructions(alone, False)
 
@@ -509,7 +509,7 @@ def test_a_task_with_no_connection_is_not_told_it_can_hand_work_off():
             "worker": NodeSpec.from_dict("worker", {}),
         },
         edges=(),
-        settings=WorkflowSettings(input="local"),
+        settings=WorkflowSettings(input="chat_server"),
     ).derive_ports()
     alone = _call_instructions(graph.nodes["front"])
     connected = _call_instructions(_spec())
@@ -526,7 +526,7 @@ def test_the_model_is_told_whether_its_port_gets_a_reply(edge_back):
             "worker": NodeSpec.from_dict("worker", {}),
         },
         edges=tuple(edges),
-        settings=WorkflowSettings(input="local"),
+        settings=WorkflowSettings(input="chat_server"),
     ).derive_ports()
     lines = _call_instructions(graph.nodes["front"]).splitlines()
     job = next(line for line in lines if line.startswith("- `job`"))

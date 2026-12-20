@@ -47,7 +47,7 @@ workflow:
 channels:
   chat_server:
     builtin: true
-    admission: invited
+    admission: anyone
     rendering: html
 mcp_servers:
   mapbox:

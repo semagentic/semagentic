@@ -183,13 +183,18 @@ def test_standalone_runtime_config_excludes_host_documents():
     assert str(docs) not in repr(backend.started)
 
 
-def test_a_browser_session_is_told_to_show_html():
+@pytest.mark.parametrize("rendering", ["static", "html"])
+def test_default_workflow_sessions_use_the_chat_servers_rendering(rendering):
+    from semagentic.supervisor.channel_store import set_channel_rendering
+
     declare_one_node()
+    if rendering == "html":
+        set_channel_rendering("chat_server", rendering)
 
     backend = CapturingBackend()
     _serve(backend, [_start()])
 
-    assert backend.started.rendering == "html"
+    assert backend.started.rendering == rendering
 
 
 def test_a_session_of_a_channel_workflow_is_told_the_channels_rendering():

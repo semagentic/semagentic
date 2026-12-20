@@ -265,9 +265,8 @@ writes its settings into that node's `spec/workflow.json`; the runtime reads its
 own copy rather than reaching back across the process boundary. New workflow
 settings therefore gain one authored source and one sandbox-local transport.
 
-A workflow's `input` is `local`, the chat in the browser client, or the name of
-a built-in channel. Selecting a channel is a workflow input binding; channel setup and
-admission remain install-owned. The built-in channels are the keys of
+A workflow's `input` names its channel and defaults to `chat_server`.
+Channel setup and admission remain install-owned. The built-in channels are the keys of
 `DEFAULT_SECRET_KEYS` in `relay/spec.py`: Telegram, Discord, Slack and the web
 chat. That table names each channel's keychain secret, and
 `DEFAULT_PROVIDER_HOSTS` beside it names the hosts its proxy identity may
@@ -287,9 +286,8 @@ editor puts each channel's configuration under **Workflow > Channels**.
 The **Configure** button beside the workflow's channel picker opens those
 settings. Root creates the channel
 spec when the first invite is issued or a workflow bound to that channel starts, and
-keeps hashed invites and allowed senders in the channel store. A stored config
-does not start the relay for a local workflow. The channel spec has no manual
-enable switch.
+keeps hashed invites and allowed senders in the channel store. Only the selected channel receives
+messages when the workflow starts. Other channels keep their settings.
 
 **Who a channel admits is the operator's choice, stored with the channel.**
 `ChannelSpec.admission` is `invited` or `anyone`. With `invited`, `admit()`
@@ -313,9 +311,8 @@ the chat server channel below.
 through the system prompt.** Some tools return the same map or chart two ways:
 an interactive HTML view, or a static image. `ChannelSpec.rendering` is
 `html` or `static`, and starts at
-`static`. The browser, a workflow whose input is `local`, is always `html` and
-has no setting. Its read-only MCP Apps host supports Mapbox; other visuals use
-static images. `rendering_for_input()` in `supervisor/channel_store.py` answers for
+`static`. Built-in Chat server can also render interactive maps.
+`rendering_for_input()` in `supervisor/channel_store.py` answers for
 a workflow's input. Both node start paths, `GraphRunner._start_runtime` and the
 interactive session, put that answer in `AgentConfig.rendering`, which is
 supervisor-owned like `working_dir`. The runtime turns it into a *Showing
@@ -462,7 +459,7 @@ The server is the running instance of the authored workflow. The root process
 serves the editor and owns the server lifecycle. Root starts the relay process
 with the project, like the gateway, and calls its idempotent `start` again on
 every accept. `start_server` configures the relay to use the channel selected
-in the workflow. With the **Chat** channel selected or after `stop_server`, root sends an empty
+in the workflow. On `stop_server`, root sends an empty
 channel configuration and revokes the relay's per-channel proxy grants. The
 relay process and its unlocked store stay up while root serves the project. The relay's first frame is
 `{"type": "keychain", "locked": ...}`, and `RelayProcess.start` reads it before
@@ -472,8 +469,8 @@ instead of invoking an interactive prompt on its protocol stdin, and
 `start_server` refuses while either store is locked.
 Stopping the server or shutting down root suspends every running conversation,
 including those with passes in flight. Root suspends the conversations before
-disconnecting the relay. `ConversationSupervisors` also freezes any conversation, browser or
-channel, that has waited the workflow's `idle_timeout_minutes` for its user. The
+disconnecting the relay. `ConversationSupervisors` also freezes any conversation
+that has waited the workflow's `idle_timeout_minutes` for its user. The
 timeout is read from the
 workflow snapshot the conversation's child runs, when the child starts, so a
 workflow edited during a conversation changes neither the graph it runs nor
@@ -493,7 +490,7 @@ arms a second timer, for the workflow's
 and held to whole minutes from 60 to 300 the same way.
 When it expires, the conversation is ended as *End this chat* ends one: its
 folder is kept, and a channel user's next message starts a new conversation in
-a new folder. The editor offers *End this chat* on channel conversations too.
+a new folder. History offers *End this chat* for each open conversation.
 It sends `end_workflow` with
 the job id, and `ConversationSupervisors.end_job` looks up the channel and chat
 that id names, since a channel job is named after its folder rather than its
@@ -506,7 +503,7 @@ server is stopped and counts the stopped time when it restarts.
 
 **A saved conversation is its whole folder.** A conversation with no child is
 *saved*, either `frozen` (it carries on when its user next writes) or `ended`
-(a browser conversation its user ended, which takes no more messages). The page
+(a closed conversation that takes no more messages). The page
 and the user guide call `frozen` *suspended*. Both are stored the same way:
 freezing and ending each stop the child and keep `conv/<id>/` whole, because a
 conversation is everything its nodes made, files included, not only what was
@@ -770,13 +767,13 @@ the events to `on_events` on a thread of its own. `root/events.py`'s
 whose source is no longer in the authored workflow at delivery reaches nobody.
 `GraphSpec.listeners(task, event)` gives the conversation tasks listening to
 it; a background task that listens is not woken, because it runs only on its
-schedule. The chats are the workflow input's, from root's `event_targets`. A
-chat service's are its list in `channels/<channel>/chats.json`, which
-`ChannelDriver` adds a chat to when it admits a message from it, and which is
-kept apart from the conversations, so a chat whose conversation was trimmed is
-still reached. The browser's is its most recently active conversation that has
-not ended, or a new one. To each, delivery submits `event_message` with
-`wake`: the pass sends no seeds and names the tasks in `wake`, and the runner
+schedule. Root's `event_targets` reads the active channel's
+`channels/<channel>/chats.json`. `ChannelDriver` records each chat on
+admission, including each built-in visitor chat. This list survives
+conversation trimming. A visitor's explicit **End this chat** removes
+that chat from delivery until it is admitted again. An empty list means
+no listener runs. Delivery submits `event_message` with `wake` once for
+each chat. The pass sends no seeds. It names the tasks in `wake`, and the runner
 gives each a turn of its own (`openings`) whatever waits on its ports. The
 turn's text names the event, its source and its time, and says what the event
 means. Submitting thaws a frozen conversation and starts one for a chat that
@@ -925,8 +922,8 @@ nothing the model wrote can notify anyone. The pattern is that narrow so
 
 **The chat server can run with the project or on the owner's site.**
 [Built-in hosting](chat-server.md#built-in-hosting) starts a restricted
-container with the workflow. The editor's Chat input remains available
-independently. The relay polls both hosts through `ChannelContext.http`.
+container with the workflow. **Open chat** launches the visitor page.
+The relay polls either host through `ChannelContext.http`.
 A built-in server receives HTTP over a project-private Unix socket with no
 egress grant. The external server receives HTTPS through the channel proxy.
 `relay/plugins/chat_server.py` validates both responses. The built-in chat
@@ -1056,42 +1053,36 @@ version header, because an `<img>` cannot send one. It only reads, and only
 an image in the cookie's own chat, and the cookie is `SameSite=Lax`, so
 another site's page cannot load it as the visitor.
 
-**The conversation list is root's, for every channel, the browser included.**
+**Root maintains History for every channel and scheduled run.**
 `ConversationSupervisors` keeps one record per conversation, called a job in
 the code and the protocol, with its transcript, status, times and
-`last_active`. A browser job is listed by the message that started it; later
-messages are passes within it. A channel job is listed by its latest message,
-with that message's sender and the name the plugin gave the conversation.
-Browser jobs and channel jobs follow one path. Every
+`last_active`. History lists a chat by its latest message, the sender
+and the name the plugin gave the conversation. Every
 change is sent as a `job` frame through `Dispatcher.send_job_event`, with a
 per-job `seq` the client uses to drop anything older than what it has, and a
 list-wide `revision` it compares against a `list_jobs` snapshot. Updates leave
 under `_jobs_lock`, so a job's frames go out in the order they were made. A
-job's id names it for its whole life. A browser job is named by the page, and
-that name is its conversation key, so `submit` refuses to run an ended one
-again. A channel job is named `<channel>:<folder>`, after the folder it keeps
+job's id names it for its whole life. Root names each channel job
+`<channel>:<folder>` after the folder it keeps
 through every freeze and thaw. Its audit log is named after the same folder.
 Ending a conversation marks its job `ended`; freezing one marks it `frozen`.
 Either stays as a saved conversation until `_trim` removes it, which is sent as
 a `removed` frame, and either comes back from its folder after a restart.
 
 **The page keeps no copy.** Root is the one record of every conversation, so
-every browser at every address sees the same list. On connect the page asks for
-`list_jobs`, and `restoreJobs` takes it up. The only jobs the page holds that
-root has not listed are one it began and has not sent a prompt yet, and one it
-heard of after the snapshot was taken. `seq` and `revision` number root's
+each attached editor sees the same list. On connect the editor asks for
+`list_jobs`, and `restoreJobs` takes it up. The page retains updates that arrived after
+the snapshot was taken. `seq` and `revision` number root's
 updates since it started, and a restarted root counts again from zero, so the
 page clears what it knew of them on every connect. It also removes the
 localStorage key `semagentic.workflowJobs`, which it does not write: whatever a
 browser holds there is a copy of conversations root keeps itself.
 
-A browser's `run_graph` is answered once root accepts the pass, not when the
-pass ends. Its events and its `pass_complete` reach the page as job updates.
-The request is therefore answered as soon as the pass is accepted. That keeps
-the connection's one streamed turn free for a Test session, and lets several
-browser jobs run passes at once. The pass runs under the rid root gave the
-page's request, so root's log and the conversation's find it by the same
-number.
+The editor receives transcript updates through job frames, including
+`pass_complete`. The served editor refuses direct `run_graph` requests
+so that workflow input goes through the configured channel's admission
+checks. The standalone supervisor still accepts graph passes. The editor
+can run a single task in **Test** independently of the workflow server.
 
 Root acknowledges admitted channel input
 or queueing immediately and sends a no-reply notice only when a pass completes
@@ -1340,39 +1331,13 @@ are *derived* from the node name rather than stored: a look is not something the
 user authors, so hashing the name is what makes a task recognisable across a
 reload without inventing a key in the spec to keep in step.
 
-**Naming a dependency is the whole of wiring two nodes.** An edge needs ports at
-both ends and the page asks for none: `addDep` gives the upstream an `out` port
-if it has none — through `syncOutPort`, below — gives the downstream one named
-after the upstream, and records both on the dependency. Settled once, when the dependency is made, rather than
-derived again at save time — a graph loaded from disk brings its own port names,
-and re-deriving would rename somebody else's edges into whatever this page would
-have called them. It is also why a dependency is `{node, from, to}` and not a
-name: the name alone cannot say which ports the edge it stands for used.
-
-The same act settles the `prompt` port a local workflow's run seeds. A node
-nothing feeds needs somewhere for the run's input to arrive, so `addDep`'s
-counterpart `syncSeedPort` gives it one and takes it away as soon as anything
-feeds the node — which is why it is also applied to every node after a load,
-where it is what makes the entry node the one nothing feeds. Kept alongside an
-incoming edge, that port would be a required input no edge fills and no run
-supplies, and `problems(seeded=…)` refuses the whole run over it.
-
-**Every node gets the port it produces on, whether or not anything listens.**
-`syncOutPort` gives a node `out` if it has none, at creation and again for every
-node after a load. A run's result is `sink_outputs()` — the output ports no edge
-carries away — so the node nothing depends on is both the last in the chain and
-the one whose answer the run is for, and without a port it cannot be part of the
-result at all. The same ports decide what the runtime asks of it: `AgentNode`
-offers the `Emit` tool only to a node that has one, and its turn names the ports
-to produce on. A node without one is therefore handed its inbox and no work, and
-restating what arrived is the only thing left to answer with — which is why this
-is a fact about the node rather than something `addDep` settles for an upstream
-when a consumer happens to appear.
-
-Its counterpart on the runtime side is that `_turn` always asks for work.
-A graph run passes every node an empty prompt, so the turn is the whole of what
-a node is told; a node authored elsewhere with no output ports still gets "Do
-the work this node is for", rather than an inbox and silence.
+**The wiring determines a task's ports.** The editor records a dependency
+as the upstream task and the connection label. `GraphSpec.derive_ports`
+combines the ports implied by these edges with each task's open ports.
+The interactive task exposes `input` and `output` to the selected channel.
+`ChannelDriver` routes a message to the open input, and the relay delivers
+what the task emits on its open output. A scheduled run starts with its
+scheduled task and needs no message from a visitor.
 
 **A node the graph does not hold is never written.** The load brings back every
 node in the graph, prompt and config included, so all of those are the page's to
@@ -3442,10 +3407,9 @@ outside" a question with one answer rather than a rule about which dangling port
 counts, and it is why a pass's result and what a caller is told are the same
 thing rather than two categories to keep apart.
 
-**They are communication ports, not chat ports.** What arrives on `input` may be
-a person typing in the browser or a message from a chat service, and the names
-are channel-neutral on purpose.
-The node cannot tell which, and nothing in the runtime depends on knowing.
+**Communication ports are channel-neutral.** The relay and root handle
+the differences between a visitor page and a messaging app. In either
+case the node receives the message on `input` and replies on `output`.
 
 **Cycles are allowed.** Feedback is ordinary — a reviewer sending work back is an
 edge like any other — and refusing one was a consequence of scheduling by
@@ -3638,16 +3602,12 @@ reaches the agent. The file sits beside the mailboxes rather than in `scratch/`
 because it has a lifetime of its own: `scratch/` is the task's and stays as long as
 the workspace does, the mailboxes are one turn, and this is one conversation.
 
-**A conversation is not a pass.** A pass is one `run_graph` — seed, run turns until
-no node can take one, return — which for a chat is one message. The conversation is the
-identity minted on the first prompt and dropped by `end_workflow`, which is what
-the *End this chat* button calls; `Dispatcher.close_workflow` forgets it, and
-`Session.forget` clears every task's conversation history with it. Every task, not only the one
-holding the counterpart: a workflow whose front door started clean while its back
-room still held the last caller's case would be worse than one that forgot
-nothing. A dropped connection is deliberately not an ending — a session outlives
-the clients watching it, so a closed tab must not hand the next caller an
-amnesiac.
+**One conversation can span many passes.** Each `run_graph` request
+starts one pass. For a chat this can be a message, a voice call or a
+turn triggered by an event. Closing the editor leaves the conversation
+running. **End this chat** in History sends `end_workflow` with the job
+ID. Root ends that conversation and keeps its transcript. A later
+message opens a fresh folder for every task in the conversation.
 
 **A settled interactive pass waits; it does not complete the conversation.** A
 successful pass in a workflow with an open input port reports
@@ -3779,7 +3739,7 @@ cannot forge one, and no token ever reaches a browser. The channel model of §1.
 unchanged: a voice task is an interactive task.
 
 ```
-page ⇄ root ⇄ child supervisor ⇄ runtime ⇄ (egress proxy) ⇄ gateway ⇄ (egress proxy) ⇄ voice model
+visitor page ⇄ built-in chat server ⇄ relay ⇄ root ⇄ child supervisor ⇄ runtime ⇄ (egress proxy) ⇄ gateway ⇄ (egress proxy) ⇄ voice model
 ```
 
 **A task chooses its voice model, and no shared code knows which it chose.** A task is a
@@ -3806,10 +3766,9 @@ where to connect with which key is what a sandbox must not choose.
 **A voice task works only during a call.** A voice model cannot take a typed turn, and a
 task has one model. `VoiceEnabledRunner._ready` never offers a voice task a typed turn, so
 what reaches its ports between calls stays queued until `Call.feed` passes it into the next
-call. Each place typing could start from refuses: root's `run_graph` handler
-(`root.server.voice_task_call_only`), `Session.run_turn` for a Test session
-(`supervisor.session.voice_task_call_only`), and `ChannelDriver` for visitors outside
-a call. `GraphSpec._voice_problems` limits voice to Chat and Chat server.
+call. `Session.run_turn` refuses typed tests on a voice task, and
+`ChannelDriver` refuses typed messages from visitors outside a call.
+`GraphSpec._voice_problems` requires Chat server for workflow calls.
 `chat_server_problems` checks built-in hosting and the single interactive task
 against project settings. The agent still builds a typed
 provider it never calls, and `_allow_model_host` keeps that provider's address out of the
@@ -3821,14 +3780,9 @@ thread, unlike a typed test turn on the dispatcher's worker, because a call last
 request that hangs up has to get through. While it is open the runtime is reading its stdin for
 call frames, and a request sent to it would never be answered, so `Session._refuse_during_call`
 turns them away and `status` answers from what it held when the call started. Ending the session
-hangs up first. Audio comes in through `Dispatcher._read_from`, named by `node` rather than `job_id`.
-Nothing answers what the task emits, so each spoken turn's Emits are only shown.
-
-**Hanging up in the editor ends the conversation once its pass has finished.** `hang_up` marks the pending
-pass, and `_event` ends the conversation at `pass_complete`, after publishing. Ending it at
-once would stop the child, and discard what connected tasks are still working on and what
-they publish. A call that ends any other way (no audio, or the provider closing it) leaves
-the conversation open, so a person can call again. Only then can a message wait for a next call.
+hangs up first. The editor requests the selected node's audio rates with
+`call_info` and sends its audio through `Dispatcher._read_from` by node.
+The Test transcript shows the task's Emits without running connected tasks.
 
 **Visitor calls use the admitted chat.** The [built-in server](chat-server.md#built-in-hosting)
 pairs the visitor's socket with a private relay connection. `ChannelDriver`
@@ -4434,7 +4388,7 @@ page asked for carries the rid of that request, into the child's teardown.
 
 The numbers come from `RequestIds`, one count for the project, saved to
 `.semagentic/request_id` before each is handed out. A count per log would
-restart at 1 whenever a conversation thawed, and give one browser job two
+restart at 1 whenever a conversation thawed, and give one conversation two
 numbers, one in root's log and one in the conversation's. A count per client or
 per child is worse: every reconnect and every thaw starts again.
 
@@ -4502,14 +4456,14 @@ asserted in prose:
 | `tests/test_secret_process_boundary.py` | Only `gateway/search.py` and `gateway/worker.py` may reach the secret store — checked statically, by import graph in live client/supervisor/runtime processes, and behaviourally by driving a real credentialed tool call and proving the keychain was untouched in the runtime. A positive control asserts the gateway *does* load it, so the suite cannot pass by the capability having disappeared. |
 | `tests/test_process_boundaries.py` | The runtime package imports nothing from outside itself, never names the gateway implementation, and cannot construct a gateway of its own; the gateway outlives the session and is closed even on a fatal one; every session gets its own identity, registered before the runtime starts; and a terminal's interrupt is the supervisor's to act on — three real processes and one real group signal, asserting the shutdown handshake completed and nothing died of the signal itself. |
 | `tests/test_secrets.py` | The per-platform store selection, the env escape hatch, lazy resolution, and the passphrase flow — including that nothing reads `keyring_key`. That the encrypted file's entries are read at the same time, a locked file is not read, and one unreadable entry leaves the others read. |
-| `tests/test_builtin_chat.py` | Built-in and external chat isolation, visitor sign-in, sharing and the round trip from a browser through the container and relay to a workflow. |
+| `tests/test_builtin_chat.py` | Built-in and external chat isolation, visitor sign-in, sharing, the round trip through the container and relay, and scheduled announcements on two separate visitor pages. |
 | `tests/test_container_launcher.py` | The `docker run` argv, and the errors for a missing image or a missing container runtime. Also that a node run gets its own network rather than a name for this machine, and that the proxy credential never reaches the command line, which is the same property the session token has and for the same reason. |
 | `tests/test_agent_workspace.py` | That a node works in its own folder rather than the user's directory, that no config payload can move it, that the folder exists before the runtime starts, that a node is told what it is inside its own workspace and finds no other node's prompt there, and that the spec it can rewrite is a copy. |
 | `tests/test_supervisor_settings.py` | That a setting in `settings.yaml` reaches the code reading its variable, that the environment still wins over it, that unknown keys survive a rewrite, and that nothing in the file says which node runs. |
 | `tests/test_graph_spec.py` | Every refusal the validator owes the user, one per rule: a bad name, an edge to a port no node has, a cycle, a duplicate edge, an agent node with no prompt, a function node with no callable — plus the topology a run depends on, the report a client draws the graph from, and that a node authored whole is the node its two files read back as. |
 | `tests/test_scheduled_runs.py` | That a scheduled run runs its chain from the schedule's text, starts in a folder of its own with only what its chain published, publishes every task's files when it succeeds and none when a task fails or it times out, that two runs of one chain never overlap while two chains may, and that a run the server died in is ended. |
 | `tests/test_published.py` | That a version is staged as a copy, goes out by switching `current` only when it changed, keeps the one before it, and follows no link a task left; that a publishing folder is refilled in place and the later of two conversations wins; that readers get each folder read-only and publishers theirs read-write; that a conversation's runner runs no chain task and a chain's runs only its own; that a woken listener takes a turn with nothing on its ports; that the node is told the folders and when each was published; and that a rename moves the folder and its listeners. |
-| `tests/test_conversation_publishing.py` | That a conversation task that publishes is staged before its child starts, publishes and raises `publish` after a pass that succeeds, changed or not, raises nothing for a publisher that did not run, and is put back after one that fails; that a conversation starts from another's publish; that an event's message wakes its listeners with no notices for a person and raises no event; that a scheduled run raises `publish` whether or not it changed anything, and a failed one raises nothing; that delivery wakes an event's listeners in every chat and reaches nobody for an undeclared event, an event nobody listens to, or a stopped workflow; and the chat list and the browser's latest conversation. |
+| `tests/test_conversation_publishing.py` | That a conversation task that publishes is staged before its child starts, publishes and raises `publish` after a pass that succeeds, changed or not, raises nothing for a publisher that did not run, and is put back after one that fails; that a conversation starts from another's publish; that an event's message wakes its listeners with no notices for a person and raises no event; that a scheduled run raises `publish` whether or not it changed anything, and a failed one raises nothing; that delivery wakes an event's listeners in every chat and reaches nobody for an undeclared event, an event nobody listens to, or a stopped workflow; and that each admitted visitor chat receives its own listener turn. |
 | `tests/test_mailbox.py` | That delivery copies rather than moves, that fan-out gives each consumer its own, that nothing half-written is ever visible, that a payload name cannot climb out of the mailbox, and that a file left in an outbox counts as output. |
 | `tests/test_workspace_links.py` | That the supervisor follows no link a node leaves in its mount: a linked file, envelope, payload or port in the outbox carries nothing; a FIFO does not block; a linked spec file or spec folder is replaced rather than written through; and emptying a mailbox removes links without following them. A positive control checks that regular files are still read and written. |
 | `tests/test_graph_runner.py` | That the edges are the schedule, that independent nodes really do run at once, that every node run holds its own session and token, that a failed node fails its descendants and not the run, that the outcome is the sink outputs, and that a tool result's interactive app is sent on as the gateway holds it for that node's session. |

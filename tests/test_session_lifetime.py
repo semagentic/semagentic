@@ -119,7 +119,7 @@ class FakeRelayProcess:
     def locked(self) -> bool:
         return self.is_running() and self.locked_store
 
-    def configure(self, specs, *, cursors, proxies) -> bool:
+    def configure(self, specs, *, cursors, proxies, chat_socket="") -> bool:
         self.configured.append((specs, cursors, proxies))
         return True
 
@@ -393,7 +393,7 @@ def test_unattended_start_and_stop_are_reflected_in_the_status_file(monkeypatch,
     from semagentic.root.unattended import remember_running
     from support import declare_graph
 
-    declare_graph({"solo": {"can_interact": True}}, input="local")
+    declare_graph({"solo": {"can_interact": True}})
     remember_running(True)
     path = tmp_path / "status.json"
     writers = []
@@ -412,7 +412,7 @@ def test_unattended_start_and_stop_are_reflected_in_the_status_file(monkeypatch,
         assert _reply(tab, 1)["result"]["active"] is True
         status = json.loads(path.read_text(encoding="utf-8"))
         assert status["server_running"] is status["workflow_running"] is True
-        assert status["input"] == "local"
+        assert status["input"] == "chat_server"
 
         tab.send_json({"id": 2, "method": "stop_server", "params": {}})
         assert _reply(tab, 2)["result"]["active"] is False
@@ -426,7 +426,7 @@ def test_unattended_start_and_stop_are_reflected_in_the_status_file(monkeypatch,
     assert not path.exists()
 
 
-def test_direct_chat_server_does_not_start_configured_telegram_channel(monkeypatch):
+def test_default_input_starts_builtin_chat_and_leaves_configured_telegram_off(monkeypatch):
     FakeRelayProcess.instances = []
     monkeypatch.setattr(server, "RelayProcess", FakeRelayProcess)
     write_channel_config(ChannelSpec.from_dict({"channel": "telegram", "secret_key": "TELEGRAM_BOT_TOKEN"}))
@@ -435,7 +435,8 @@ def test_direct_chat_server_does_not_start_configured_telegram_channel(monkeypat
         tab = srv.tab()
         tab.send_json({"id": 1, "method": "start_server", "params": {}})
         assert tab.read_json()["ok"] is True
-        assert all(specs == [] for specs, _cursors, _proxies in FakeRelayProcess.instances[0].configured)
+        specs, _, _ = FakeRelayProcess.instances[0].configured[-1]
+        assert [(s.channel, s.builtin) for s in specs] == [("chat_server", True)]
         tab.send_json({"id": 2, "method": "get_channel", "params": {"channel": "telegram"}})
         assert tab.read_json()["result"]["running"] is False
         _close(tab)
@@ -712,8 +713,30 @@ def test_browser_can_watch_and_reattach_to_a_telegram_job(monkeypatch):
         srv.stop()
 
 
-def test_a_browser_job_is_accepted_at_once_and_streams_as_job_updates(monkeypatch):
+def test_test_tab_can_get_voice_rates_before_starting_the_server(monkeypatch):
     from support import declare_graph
+    from semagentic.runtime.live_providers import live_provider_class
+
+    model = "gemini-3.8-live"
+    declare_graph({"solo": {"can_interact": True, "config": {"model": model}}})
+    srv = _Server(monkeypatch)
+    try:
+        tab = srv.tab()
+        tab.send_json({"id": 1, "method": "call_info", "params": {"node": "solo"}})
+        provider = live_provider_class(model)
+        assert _reply(tab, 1)["result"] == {
+            "node": "solo", "input_rate": provider.input_rate, "output_rate": provider.output_rate,
+        }
+        tab.send_json({"id": 2, "method": "call_info", "params": {}})
+        assert _reply(tab, 2)["code"] == "root.server.unknown_voice_model"
+        _close(tab)
+    finally:
+        srv.stop()
+
+
+def test_only_channel_messages_start_workflow_jobs_and_stream_updates_to_the_editor(monkeypatch):
+    from support import declare_graph
+    from semagentic.relay.message import InboundMessage
     from semagentic.root.conversations import ConversationSupervisors
     from test_root_conversations import FakeProcess
 
@@ -730,16 +753,26 @@ def test_a_browser_job_is_accepted_at_once_and_streams_as_job_updates(monkeypatc
         assert tab.read_json()["ok"] is True
         tab.send_json({"id": 2, "method": "run_graph",
                        "params": {"job_id": "job-a", "inputs": {"solo:input": "hello"}}})
+        refused = _reply(tab, 2)
+        assert not refused["ok"] and refused["code"] == "root.server.channel_input_required"
+        for i, method in enumerate(("start_call", "end_call", "call_info"), 5):
+            tab.send_json({"id": i, "method": method, "params": {"job_id": "job-a"}})
+            assert not _reply(tab, i)["ok"]
+        assert not FakeProcess.instances
+        FakeRelayProcess.instances[-1].on_event(InboundMessage("chat_server", "guest", "guest", "1", "hello").to_wire())
         prompt = tab.read_json()
         assert prompt["type"] == "job"
-        assert prompt["job_id"] == "job-a"
-        assert prompt["channel"] == "browser"
+        assert prompt["job_id"].startswith("chat_server:")
+        assert prompt["channel"] == "chat_server"
         assert prompt["event"]["type"] == "workflow_prompt"
-        accepted = tab.read_json()
-        assert accepted["id"] == 2
-        assert accepted["result"] == {"job_id": "job-a"}
-        # The pass runs under the rid root gave the page's request.
-        assert FakeProcess.instances[0].rids == [accepted["rid"]]
+        assert FakeProcess.instances[0].requests[0]["params"]["inputs"] == {"solo:input": ["hello"]}
+        assert len(FakeProcess.instances[0].rids) == 1
+        assert tab.read_json()["event"]["type"] == "channel_notice"
+        FakeProcess.instances[0].on_event({"type": "workflow_event", "event": {
+            "type": "event", "event": {"type": "output", "output": {"text": "Welcome"}},
+        }})
+        assert tab.read_json()["event"]["output"]["text"] == "Welcome"
+        assert FakeRelayProcess.instances[-1].sent[-1].text == "Welcome"
 
         FakeProcess.instances[0].on_event({"type": "workflow_event", "event": {
             "type": "event", "event": {"type": "pass_complete", "result": {"nodes": []}},
@@ -748,7 +781,7 @@ def test_a_browser_job_is_accepted_at_once_and_streams_as_job_updates(monkeypatc
         assert done["event"]["type"] == "pass_complete"
         assert done["status"] == "waiting_for_input"
 
-        tab.send_json({"id": 3, "method": "end_workflow", "params": {"job_id": "job-a"}})
+        tab.send_json({"id": 3, "method": "end_workflow", "params": {"job_id": prompt["job_id"]}})
         frames = [tab.read_json(), tab.read_json()]
         assert any(frame.get("type") == "job" and frame.get("status") == "ended" for frame in frames)
 
@@ -807,6 +840,7 @@ def test_time_zone_offsets_reject_an_invalid_name_list(monkeypatch, names):
 
 def test_a_scheduled_task_runs_on_its_schedule_beside_a_chat(monkeypatch):
     from support import declare_graph
+    from semagentic.relay.message import InboundMessage
     from semagentic.root.conversations import ConversationSupervisors
     from test_root_conversations import FakeProcess
 
@@ -814,7 +848,7 @@ def test_a_scheduled_task_runs_on_its_schedule_beside_a_chat(monkeypatch):
         "solo": {"can_interact": True, "uses_files_from": ["digest"], "listens_to": ["digest:finish_turn"]},
         "digest": {"config": {"allowed_tools": ["PublishFiles"]},
                    "schedules": [{"name": "daily", "repeat": "day", "at": "07:00", "timezone": "UTC"}]},
-    }, input="local")
+    }, input="chat_server")
     FakeProcess.instances = []
     monkeypatch.setattr(
         server, "ConversationSupervisors",
@@ -839,8 +873,8 @@ def test_a_scheduled_task_runs_on_its_schedule_beside_a_chat(monkeypatch):
         assert "config" not in params
         assert params["origin"]["channel"] == "schedule"
 
-        tab.send_json({"id": 4, "method": "run_graph", "params": {"job_id": "chat", "inputs": {"solo:input": "hi"}}})
-        assert _reply(tab, 4)["ok"] is True
+        FakeRelayProcess.instances[-1].on_event(InboundMessage("chat_server", "guest", "guest", "1", "hi").to_wire())
+        assert FakeProcess.instances[1].requests[0]["params"]["inputs"] == {"solo:input": ["hi"]}
         assert len(FakeProcess.instances) == 2
         assert FakeProcess.instances[1].execution_root != FakeProcess.instances[0].execution_root
 
@@ -858,7 +892,7 @@ def test_a_workflow_whose_scheduled_task_cannot_run_on_its_own_is_not_started(mo
 
     declare_graph({"solo": {"can_interact": True,
                             "schedules": [{"name": "digest", "repeat": "day", "at": "07:00", "timezone": "UTC"}]}},
-                  input="local")
+                  input="chat_server")
     srv = _Server(monkeypatch)
     try:
         tab = srv.tab()

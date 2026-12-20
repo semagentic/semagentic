@@ -82,7 +82,7 @@ const PROBLEM_MESSAGES = {
     `${problemTaskName(p.task)} takes voice calls, so it can send to one task through one connection. It connects to ` +
     `${p.workers.split(",").map(problemTaskName).join(", ")}. Connect it to one task, which can pass the work on.`,
   voice_not_local: (p) =>
-    `${problemTaskName(p.task)} takes voice calls. Choose Chat or the built-in Chat server, or change the model.`,
+    `${problemTaskName(p.task)} takes voice calls. Choose Chat server with built-in hosting, or change the model.`,
   voice_external: () =>
     "Voice calls need built-in hosting. Choose Built-in under Channels > Chat server or use a text model.",
   voice_input: () =>
@@ -118,7 +118,7 @@ const PROBLEM_MESSAGES = {
 const ERROR_MESSAGES = {
   "memory.files.profile_changed": () => "The profile changed. Merge the saved changes into your draft before saving again.",
   "root.server.keychain_locked": () => "Unlock the keychain before starting the server.",
-  "root.server.workflow_not_running": () => "Start the server to use chats or calls.",
+  "root.server.channel_input_required": () => "Send messages through the workflow's channel.",
   "root.server.mcp_review_locked": () => "Stop the server before changing MCP settings, reviewing or approving tools.",
   "supervisor.workspace.review_required": () => "Stop the server before granting Bash or MCP tools.",
   "supervisor.workspace.invalid_tool_list": () => "Use lists of tool names for allowed_tools and disallowed_tools in workflow.yaml.",

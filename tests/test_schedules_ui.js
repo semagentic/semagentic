@@ -89,7 +89,7 @@ function scheduleEditor(when = {}, overrides = {}) {
   const schedule = {
     name: "daily", task: "research", ...DAILY, ...when, timezone: "UTC", message: "", enabled: true, ...overrides,
   };
-  result.run(`workflow.input = LOCAL_INPUT;
+  result.run(`workflow.input = "chat_server";
               workflow.schedules = [${JSON.stringify(schedule)}];
               renderSchedulesTab(taskByNode("research"));`);
   return result;
@@ -476,16 +476,16 @@ test("the graph marks an interactive task with a microphone when it is on a voic
   assert.doesNotMatch(block(), /#i-message-chatbot/);
 });
 
-test("typing reaches a voice task only when the workflow's way in is on a voice model", () => {
+test("a voice task keeps its model and channel when the graph is saved", () => {
   const { run } = editor();
   run(`graphIntoWorkflow(${JSON.stringify(CHAIN_GRAPH)});
        workflow.voiceModelPrefixes = ["voice-"];
-       workflowOpenInputs = () => [{ endpoint: "operator:input" }];`);
-  assert.equal(run(`promptReachesVoiceTask()`), false);
+       workflow.input = "chat_server";`);
+  assert.equal(run(`isVoiceModel(taskByNode("operator").agent.model)`), false);
   run(`taskByNode("operator").agent.model = "voice-1";`);
-  assert.equal(run(`promptReachesVoiceTask()`), true);
-  run(`workflowOpenInputs = () => [];`);
-  assert.equal(run(`promptReachesVoiceTask()`), false);
+  assert.equal(run(`isVoiceModel(taskByNode("operator").agent.model)`), true);
+  assert.equal(run("workflowIntoGraph().input"), "chat_server");
+  assert.equal(run('workflowIntoGraph().nodes.find(n => n.name === "operator").spec.config.model'), "voice-1");
 });
 
 test("the graph draws a dashed line with a bolt from each task that raises an event to each task listening to it", () => {
@@ -848,7 +848,7 @@ test("saved schedules that omit enabled use the server's enabled-by-default beha
   const { run } = editor();
   run(`graphIntoWorkflow({
     nodes: [{name: "research", spec: {schedules: [{name: "daily", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC"}]}, prompt: "r"}],
-    edges: [], input: "local",
+    edges: [], input: "chat_server",
   });`);
 
   assert.equal(run("workflow.schedules[0].enabled"), true);
@@ -860,7 +860,7 @@ test("a saved schedule that is explicitly paused remains paused when loaded", ()
   run(`graphIntoWorkflow({
     nodes: [{name: "research", spec: {schedules: [{name: "daily", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", enabled: false}]},
              prompt: "r"}],
-    edges: [], input: "local",
+    edges: [], input: "chat_server",
   });`);
 
   assert.equal(run("workflow.schedules[0].enabled"), false);
@@ -886,7 +886,7 @@ test("a task that has a schedule is offered no second one", () => {
 
 test("a schedule added from the panel has a name no other schedule has", () => {
   const { run, element } = editor();
-  run(`workflow.input = LOCAL_INPUT;
+  run(`workflow.input = "chat_server";
        workflow.tasks.push(taskFromNode({name: "watch", spec: {description: "Watch"}, prompt: "w"}));
        workflow.schedules = [{name: "schedule-2", task: "watch", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", message: "", enabled: true}];
        renderSchedulesTab(taskByNode("research"));`);
@@ -900,7 +900,7 @@ test("a schedule added from the panel has a name no other schedule has", () => {
 
 test("renaming a schedule to a name another one has keeps the name it had", () => {
   const { run, element } = editor();
-  run(`workflow.input = LOCAL_INPUT;
+  run(`workflow.input = "chat_server";
        workflow.schedules = [
          {name: "daily", task: "research", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", message: "", enabled: true},
          {name: "weekly", task: "research", repeat: "week", every: 1, on: "monday", at: "09:00", starting: "", timezone: "UTC", message: "", enabled: true}];
@@ -1526,7 +1526,7 @@ test("a saved message is sized when its expanded section is first rendered", () 
   const { run, element } = editor();
   element("schMessageSection0").open = true;
   element("schMessage0").scrollHeight = 420;
-  run(`workflow.input = LOCAL_INPUT;
+  run(`workflow.input = "chat_server";
        workflow.schedules = [{name: "daily", task: "research", repeat: "day", every: 1, on: null, at: "07:00", starting: "", timezone: "UTC", message: "Saved instructions", enabled: true}];
        renderSchedulesTab(taskByNode("research"));`);
 

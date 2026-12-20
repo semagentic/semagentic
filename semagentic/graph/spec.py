@@ -38,7 +38,7 @@ from ..runtime.live_providers import live_provider_class
 from .events import EVENT_FINISH_TURN, EVENTS, EventRef
 from .problems import Problem, problem_details
 from .task_code import CODE_TOOL, TaskCode
-from .workflow_settings import CHAT_SERVER, INPUT_LOCAL, Schedule, WorkflowSettings, schedules_from
+from .workflow_settings import CHAT_SERVER, Schedule, WorkflowSettings, schedules_from
 
 # What a name may be. A node's name is a folder under the workspace root and a
 # filename under the nodes directory, and a port's name is a folder in a node's
@@ -1161,10 +1161,10 @@ class GraphSpec:
         """
         found: List[str] = []
         for name in sorted(self.voice_tasks()):
-            if self.settings.input not in (INPUT_LOCAL, CHAT_SERVER):
+            if self.settings.input != CHAT_SERVER:
                 found.append(Problem(
                     "voice_not_local",
-                    f"task '{name}' takes calls only on Chat or the built-in Chat server",
+                    f"task '{name}' takes calls only on the built-in Chat server",
                     task=name,
                 ))
             edges = self.edges_from(name)

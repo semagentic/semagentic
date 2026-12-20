@@ -6,26 +6,24 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 
-function page({ refuse = false } = {}) {
+function page() {
   const sent = [];
   const context = vm.createContext({
     window: { addEventListener() {} },
     document: { getElementById: () => null },
-    LOCAL_INPUT: "local",
+    SCHEDULE_CHANNEL: "schedule",
+    COMPACTION_SCHEDULE: ":compaction",
     MEMORY_CHANNEL: "chat_server",
     console,
-    workflow: { tasks: [], recentModels: [], input: "local" },
+    workflow: { tasks: [], recentModels: [], input: "chat_server" },
     view: { panel: "run", jobId: "job-1" },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../semagentic/web/messages.js"), "utf8"), context);
+  context.sent = sent;
   const source = fs.readFileSync(path.join(__dirname, "../semagentic/web/app.js"), "utf8");
   vm.runInContext(source.slice(0, source.lastIndexOf("/* -- wiring")), context);
-  context.runGraph = async (params) => {
-    sent.push(params);
-    if (refuse) throw new Error("refused");
-  };
   vm.runInContext(`
-    session.conn = {runGraph};
+    session.conn = {request: async (method, params) => { sent.push({method, params}); return {}; }};
     session.jobs = [{jobId: "job-1", channel: null, run: newRun("first")}];
     say = () => {};
     render = () => {};
@@ -36,16 +34,15 @@ function page({ refuse = false } = {}) {
     paintJobState = () => {};
     const realSaveWorkflow = saveWorkflow;
     saveWorkflow = async () => {};
-    workflowPromptInputs = () => ({"concierge:input": "make it 9 days"});
   `, context);
   return { sent, run: (code) => vm.runInContext(code, context) };
 }
 
 function conversations(p, voice) {
   p.run(`
-    globalThis.panelHeader = (icon, title, actions) => title + actions;
+    globalThis.panelHeader = (icon, title, actions = "") => title + actions;
     globalThis.CHANNELS = {};
-    promptReachesVoiceTask = () => ${voice};
+    workflow.tasks = [{agent: {model: ${voice} ? "gpt-live-1" : "gpt-5"}}];
     esc = (text) => text;
     icon = () => "";
     jobIcon = () => "";
@@ -60,13 +57,12 @@ function conversations(p, voice) {
   return p.run("panel.innerHTML");
 }
 
-test("History offers Call on a workflow whose way in is a voice task, and Begin chat otherwise", () => {
-  const onVoice = conversations(page(), true);
-  assert.match(onVoice, /id="beginCall"/);
-  assert.doesNotMatch(onVoice, /id="beginChat"/);
-  const typed = conversations(page(), false);
-  assert.match(typed, /id="beginChat"/);
-  assert.doesNotMatch(typed, /id="beginCall"/);
+test("History has no workflow chat or call action for either model type", () => {
+  for (const voice of [true, false]) {
+    const html = conversations(page(), voice);
+    assert.match(html, /History/);
+    assert.doesNotMatch(html, /beginCall|beginChat|chatInput|chatCall/);
+  }
 });
 
 test("History shows the local date and time for both today's and earlier saved chats", () => {
@@ -90,35 +86,43 @@ test("History leaves visitor chat controls to the sidebar", () => {
   assert.doesNotMatch(conversations(p, false), /id="chatOpen"|id="beginChat"|id="beginCall"/);
 });
 
-function focusAfterDrawing(p, { voice = false, status = null, channel = null } = {}) {
+test("an expired transcript on reconnect returns to History", () => {
+  const p = page();
+  conversations(p, false);
+  p.run('renderWorkflowRun(panel, "gone")');
+  assert.equal(p.run("view.panel"), "jobs");
+  assert.doesNotMatch(p.run("panel.innerHTML"), /chatInput|chatEnd|beginChat/);
+});
+
+function focusAfterDrawing(p, { voice = false, status = "running", channel = "chat_server" } = {}) {
   p.run(`
     globalThis.CHANNELS = {};
     globalThis.SCHEDULE_CHANNEL = "schedule";
     globalThis.requestAnimationFrame = () => {};
-    globalThis.callOpenFor = () => false;
-    promptReachesVoiceTask = () => ${voice};
-    voiceTaskExists = () => ${voice};
+    workflow.tasks = [{agent: {model: ${voice} ? "gpt-live-1" : "gpt-5"}}];
     WorkflowView = class { handle() {} };
     esc = (text) => text;
     icon = () => "";
     jobStatusHtml = () => "";
     globalThis.focused = 0;
+    globalThis.end = {};
     const input = { style: {}, focus() { focused += 1; } };
     const msgs = { classList: { add() {} } };
     globalThis.panel = {};
     document.getElementById = (id) => (
-      { chatInput: panel.innerHTML.includes('id="chatInput"') ? input : null, chatSend: {}, chatMsgs: msgs }
+      { chatInput: panel.innerHTML.includes('id="chatInput"') ? input : null, chatSend: {}, chatMsgs: msgs, chatEnd: panel.innerHTML.includes('id="chatEnd"') ? end : null }
     )[id] || null;
     session.jobs = [{ jobId: "job-1", channel: ${JSON.stringify(channel)},
-                      run: ${status ? `{ status: ${JSON.stringify(status)}, events: [] }` : "null"} }];
+                      run: { status: ${JSON.stringify(status)}, events: [] } }];
     renderWorkflowRun(panel, "job-1");
   `);
+  assert.doesNotMatch(p.run("panel.innerHTML"), /id="chat(Input|Call|Send)"/);
   return p.run("focused");
 }
 
-test("a typed workflow's chat page takes the keyboard as soon as it is drawn", () => {
-  assert.equal(focusAfterDrawing(page()), 1);
-  assert.equal(focusAfterDrawing(page(), { status: "waiting_for_input" }), 1);
+test("an open transcript leaves the keyboard alone even while the visitor can type", () => {
+  assert.equal(focusAfterDrawing(page()), 0);
+  assert.equal(focusAfterDrawing(page(), { status: "waiting_for_input", channel: "chat_server" }), 0);
 });
 
 test("a chat page with nothing to type into right away leaves the keyboard alone", () => {
@@ -127,8 +131,8 @@ test("a chat page with nothing to type into right away leaves the keyboard alone
   assert.equal(focusAfterDrawing(page(), { channel: "telegram" }), 0);
 });
 
-for (const [status, closes] of [["ended", 1], ["frozen", 1], ["running", 0]]) {
-  test(`a chat whose conversation is ${status} ${closes ? "closes" : "keeps"} its call`, () => {
+for (const status of ["ended", "frozen", "running"]) {
+  test(`visitor status ${status} cannot close a Test tab call`, () => {
     const p = page();
     p.run(`
       globalThis.closed = 0;
@@ -137,29 +141,28 @@ for (const [status, closes] of [["ended", 1], ["frozen", 1], ["running", 0]]) {
       jobById("job-1").run.status = "waiting_for_input";
       updateJob({ job_id: "job-1", status: ${JSON.stringify(status)}, events: [] });
     `);
-    assert.equal(p.run("closed"), closes);
+    assert.equal(p.run("closed"), 0);
+    assert.equal(p.run('jobById("job-1").run.status'), status);
   });
 }
 
-test("a conversation's row has a microphone once a call was asked for in it", () => {
+test("a visitor conversation's row has a microphone once a call was asked for in it", () => {
   const p = page();
   p.run(`
-    globalThis.CHANNELS = {};
-    globalThis.SCHEDULE_CHANNEL = "schedule";
-    globalThis.called = { channel: "", run: { events: [{ type: "event", event: { type: "call_requested" } }] } };
-    globalThis.typed = { channel: "", run: { events: [{ type: "event", event: { type: "workflow_prompt", text: "hi" } }] } };
+    globalThis.CHANNELS = { chat_server: { icon: "message-circle" } };
+    globalThis.called = { channel: "chat_server", run: { events: [{ type: "event", event: { type: "call_requested" } }] } };
+    globalThis.typed = { channel: "chat_server", run: { events: [{ type: "event", event: { type: "workflow_prompt", text: "hi" } }] } };
   `);
   assert.equal(p.run("jobIcon(called)"), "microphone");
-  assert.equal(p.run("jobIcon(typed)"), "message-chatbot");
+  assert.equal(p.run("jobIcon(typed)"), "message-circle");
   assert.equal(p.run("jobIcon({ channel: '', run: null })"), "message-chatbot");
 });
 
 test("a row already on screen changes its icon when a call is asked for", () => {
   const p = page();
   p.run(`
-    globalThis.CHANNELS = {};
-    globalThis.SCHEDULE_CHANNEL = "schedule";
-    globalThis.job = { jobId: "j1", channel: "", run: { status: "running", prompt: "", events: [] } };
+    globalThis.CHANNELS = { chat_server: { icon: "message-circle" } };
+    globalThis.job = { jobId: "j1", channel: "chat_server", run: { status: "running", prompt: "", events: [] } };
     globalThis.drawn = { href: "" };
     globalThis.row = {
       dataset: { jobId: "j1", saved: "false" },
@@ -171,43 +174,40 @@ test("a row already on screen changes its icon when a call is asked for", () => 
     paintStatus = () => {};
     refreshJobRow(job);
   `);
-  assert.equal(p.run("drawn.href"), "#i-message-chatbot");
+  assert.equal(p.run("drawn.href"), "#i-message-circle");
   p.run(`job.run.events.push({ type: "event", event: { type: "call_requested" } }); refreshJobRow(job);`);
   assert.equal(p.run("drawn.href"), "#i-microphone");
 });
 
-test("History shows why a call did not start", () => {
+test("History can end a running visitor chat without sending a prompt", async () => {
   const p = page();
-  assert.doesNotMatch(conversations(p, true), /run-problem/);
-  p.run(`session.callFailure = "no microphone"`);
-  assert.match(conversations(p, true), /run-problem">no microphone</);
+  focusAfterDrawing(p, {channel: "chat_server", status: "running"});
+  await p.run("end.onclick()");
+  assert.deepEqual(JSON.parse(JSON.stringify(p.sent)), [{method: "end_workflow", params: {job_id: "job-1"}}]);
+  assert.equal(p.run("view.panel"), "jobs");
 });
 
-test("a prompt sent while the chat is working is sent to root, which queues it", async () => {
+test("History offers to stop a scheduled run and displays no chat actions", () => {
   const p = page();
-
-  await p.run(`sendChatPrompt("job-1")`);
-
-  assert.equal(p.sent.length, 1);
-  assert.equal(p.sent[0].job_id, "job-1");
-  assert.equal(p.run(`jobById("job-1").run.status`), "running");
+  focusAfterDrawing(p, {channel: "schedule", status: "running"});
+  assert.match(p.run("panel.innerHTML"), /Stop this run/);
+  assert.doesNotMatch(p.run("panel.innerHTML"), /End this chat/);
 });
 
-test("a refused prompt leaves a working chat working", async () => {
-  const p = page({ refuse: true });
-
-  await p.run(`sendChatPrompt("job-1")`);
-
-  assert.equal(p.run(`jobById("job-1").run.status`), "running");
-  assert.equal(p.run(`jobById("job-1").run.error`), null);
+test("a refused end leaves the running transcript visible", async () => {
+  const p = page();
+  focusAfterDrawing(p, {channel: "chat_server", status: "running"});
+  await p.run(`session.conn.request = async () => { throw new Error("refused"); };
+               globalThis.problem = ""; say = text => { problem = text; }; end.onclick()`);
+  assert.match(p.run("problem"), /refused/i);
+  assert.equal(p.run("view.panel"), "run");
 });
 
-test("an ended chat takes no prompt", async () => {
+test("an ended chat is read-only and can still be copied", () => {
   const p = page();
-  p.run(`jobById("job-1").run.status = "ended"`);
-
-  await p.run(`sendChatPrompt("job-1")`);
-
+  focusAfterDrawing(p, {channel: "chat_server", status: "ended"});
+  assert.match(p.run("panel.innerHTML"), /id="copyRun"/);
+  assert.doesNotMatch(p.run("panel.innerHTML"), /id="chatEnd"/);
   assert.equal(p.sent.length, 0);
 });
 

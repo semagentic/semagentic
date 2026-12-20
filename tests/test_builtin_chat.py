@@ -689,7 +689,77 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
         assert "[relay] chat_server: cannot reach built-in chat server" not in capsys.readouterr().err
 
 
-def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay):
+def test_scheduled_event_reaches_each_builtin_visitor_without_another_prompt(docker_chat, monkeypatch, local_relay):
+    from support import declare_graph
+    from test_session_lifetime import _reply
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    declare_graph({
+        "announcer": {"can_interact": True, "listens_to": ["publisher:finish_turn"]},
+        "publisher": {"schedules": [{"name": "news", "repeat": "day", "at": "07:00",
+                                     "timezone": "UTC", "enabled": False}]},
+    })
+    FakeProcess.instances = []
+
+    def emit(child, kind, **values):
+        child.on_event({"type": "workflow_event", "event": {
+            "type": "event", "event": {"type": kind, **values},
+        }})
+
+    def finish(child, node):
+        emit(child, "pass_complete", result={"nodes": [{"node": node, "status": "ok", "detail": ""}]})
+
+    with playwright.sync_playwright() as api:
+        if not Path(api.chromium.executable_path).exists():
+            pytest.skip("Chromium is not installed")
+        srv = _Server(monkeypatch)
+        tab = srv.tab()
+        try:
+            tab.send_json({"id": 1, "method": "start_server", "params": {}})
+            assert _reply(tab, 1)["ok"]
+            with api.chromium.launch() as browser:
+                pages = []
+                for number in (2, 3):
+                    tab.send_json({"id": number, "method": "open_chat", "params": {"channel": "chat_server"}})
+                    url = _reply(tab, number)["result"]["url"]
+                    page = browser.new_page()
+                    pages.append(page)
+                    page.set_default_timeout(10000)
+                    page.goto(f"http://127.0.0.1:{srv.listener.port}" + url)
+                    message = page.get_by_role("textbox", name="Message")
+                    message.fill("Hello")
+                    message.press("Enter")
+                    page.get_by_text("Working on your request.").wait_for()
+                    child = FakeProcess.instances[-1]
+                    emit(child, "output", output={"text": "Welcome"})
+                    finish(child, "announcer")
+                    page.get_by_text("Welcome", exact=True).wait_for()
+                first, second = FakeProcess.instances
+                tab.send_json({"id": 4, "method": "run_schedule_now", "params": {"name": "news"}})
+                assert _reply(tab, 4)["result"]["started"]
+                publisher = FakeProcess.instances[2]
+                assert publisher.requests[0]["params"]["chain"] == "publisher"
+                finish(publisher, "publisher")
+                deadline = time.monotonic() + 5
+                while min(len(first.requests), len(second.requests)) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                for child, label in ((first, "Ana"), (second, "Ben")):
+                    assert len(child.requests) == 2
+                    params = child.requests[1]["params"]
+                    assert params["wake"] == ["announcer"] and "publisher:finish_turn" in params["opening"]
+                    emit(child, "output", output={"text": f"News for {label}"})
+                    finish(child, "announcer")
+                for page, own, other in ((pages[0], "Ana", "Ben"), (pages[1], "Ben", "Ana")):
+                    page.get_by_text(f"News for {own}", exact=True).wait_for()
+                    assert not page.get_by_text(f"News for {other}", exact=True).count()
+                assert len(FakeProcess.instances) == 3
+        finally:
+            _close(tab)
+            srv.stop()
+
+
+@pytest.mark.parametrize("invite_only", [False, True], ids=["default", "invite-only"])
+def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay, invite_only):
     from semagentic.graph.workflow_config import write_workflow
     from semagentic.mcp import mapbox
     from semagentic.mcp.apps import MAPBOX_APP_URI, app_context
@@ -707,10 +777,11 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay)
     project = load_project_file(Path(__file__).parents[1] / "playbook/map_nav.yaml")
     write_workflow(project.graph, graph_file())
     settings = project.channels["chat_server"]
-    assert settings.builtin and settings.admission == "invited" and settings.rendering == "html"
-    set_channel_admission("chat_server", settings.admission)
+    assert settings.builtin and settings.admission == "anyone" and settings.rendering == "html"
+    set_channel_admission("chat_server", "invited" if invite_only else settings.admission)
     set_channel_rendering("chat_server", settings.rendering)
-    code, _ = create_invite("chat_server")
+    if invite_only:
+        code, _ = create_invite("chat_server")
     spec, = project.mcp_servers
     write_server(spec)
     # The visitor exercises the interactive map, but the playbook also grants
@@ -787,16 +858,17 @@ def test_map_playbook_in_the_visitor_page(docker_chat, monkeypatch, local_relay)
                 assert page.get_by_label("Appearance").input_value() == "dark"
                 assert page.get_by_label("Text size").input_value() == "large"
                 page.get_by_role("button", name="Done").click()
-                message.fill("hey")
-                page.get_by_label("Send message").click()
-                page.get_by_text("This chat requires an invitation.", exact=False).wait_for()
-                page.get_by_text("/invite CODE", exact=True).wait_for()
-                assert not FakeProcess.instances
-                message.fill("/invite " + code)
-                message.press("Enter")
-                assert message.input_value().endswith("\n")
-                page.get_by_label("Send message").click()
-                page.get_by_text("You're connected.", exact=False).wait_for()
+                if invite_only:
+                    message.fill("hey")
+                    page.get_by_label("Send message").click()
+                    page.get_by_text("This chat requires an invitation.", exact=False).wait_for()
+                    page.get_by_text("/invite CODE", exact=True).wait_for()
+                    assert not FakeProcess.instances
+                    message.fill("/invite " + code)
+                    message.press("Enter")
+                    assert message.input_value().endswith("\n")
+                    page.get_by_label("Send message").click()
+                    page.get_by_text("You're connected.", exact=False).wait_for()
                 message.fill("Directions from A to B")
                 page.get_by_label("Send message").click()
                 page.get_by_text("Working on your request.").wait_for()

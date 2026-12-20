@@ -144,7 +144,7 @@ def _graph(max_parallel=4) -> GraphSpec:
     return GraphSpec(
         nodes={"front": _spec("front", can_interact=True, config={"model": "gemini-3.8-live"}), "worker": _spec("worker")},
         edges=(Edge("job", "front", "worker"), Edge("result", "worker", "front")),
-        settings=WorkflowSettings(max_parallel=max_parallel, input="local"),
+        settings=WorkflowSettings(max_parallel=max_parallel, input="chat_server"),
     ).derive_ports()
 
 

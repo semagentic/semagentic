@@ -26,10 +26,11 @@ written §n.n are [semagentic-architecture.md](semagentic-architecture.md)'s.
 
 ## Built-in hosting
 
-New Chat server configurations use **Built-in**. Saved website
-configurations keep **External**. The separate **Chat** workflow input
-serves the operator in the editor. Both the editor and built-in visitor
-page support voice calls and interactive maps. Designers grant tools in the editor.
+New workflows default to **Chat server** with **Built-in** hosting and
+**Anyone who can message it**. Access starts as **Local only**. Saved
+website configurations keep **External**. The built-in visitor page
+supports voice calls and interactive maps. Designers grant tools and
+test individual tasks in the editor.
 
 ```
 Preview tab ────► /chat/ on the editor port ─► visitor.sock ─┐
@@ -1096,7 +1097,6 @@ credit.
 - Chat server, Telegram, Discord and Slack each default to 100 concurrent
   chats. The owner can set **Max concurrent chats** to a whole number from
   1 to 1,000 on each channel.
-- The Direct chat channel is never capped. Only the owner uses it.
 
 The cap limits how many chats run at the same time. It does not limit what
 they spend over a day ([Decisions still open](#decisions-still-open)).
