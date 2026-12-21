@@ -14,6 +14,7 @@ import threading
 from typing import Callable
 from uuid import UUID
 
+from . import cloudflared
 from .provider import SharingError, SharingStatus
 from .tunnel import START_TIMEOUT_SECONDS, Tunnel, TunnelError, cloudflared_path, open_tunnel
 
@@ -29,14 +30,9 @@ def _hostname(value):
     return host
 
 
-def _program():
-    installed = Path.home() / "cloudflared"
-    return shutil.which("cloudflared") or (str(installed) if installed.is_file() else "")
-
-
 def _command(home, *args):
     # Ignore ambient tunnel tokens, override flags and the user's CLI config.
-    program = str(Path(cloudflared_path(_program())).absolute())
+    program = str(Path(cloudflared_path(cloudflared.find())).absolute())
     return dict(args=[program, "tunnel", "--config", str(home / "config.yml"), "--no-autoupdate", *args],
                 env={"HOME": str(home), "PATH": ""}, cwd=home, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -133,7 +129,10 @@ class Cloudflare:
             host = _hostname((self._directory() / "hostname").read_text(encoding="ascii"))
         except (OSError, ValueError, RuntimeError, SharingError):
             host = ""
-        return SharingStatus("Cloudflare", host, False, "cloudflared")
+        return SharingStatus("Cloudflare", host, False, "cloudflared", cloudflared.offered_version())
+
+    def install_client(self):
+        cloudflared.install()
 
     def configure(self, hostname):
         host = _hostname(hostname)
@@ -198,7 +197,7 @@ class Cloudflare:
         try:
             self._saved_host = self.status().hostname
             if not hostname:
-                self._tunnel = open_tunnel(port, _program())
+                self._tunnel = open_tunnel(port, cloudflared.find())
             else:
                 if hostname != self._saved_host:
                     raise SharingError("Refresh chat settings and choose the configured hostname.",

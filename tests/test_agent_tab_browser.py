@@ -358,6 +358,76 @@ def _open_sharing_settings(page, memory, *, running=True):
     return public, local
 
 
+@pytest.mark.parametrize("action", ["temporary", "permanent", "sign-in"])
+def test_chat_client_download_requires_consent_and_resumes_only_the_requested_action(editor, action):
+    page = editor
+    _open_sharing_settings(page, action == "sign-in")
+    page.evaluate("""() => {
+      const request = session.conn.request;
+      const offer = {provider: "Cloudflare", client: "cloudflared", install_version: "1.2.3"};
+      window.downloads = [];
+      window.authorizations = [];
+      Object.assign(channelInfo("chat_server").settings.sharing, offer);
+      session.conn.request = async (method, params, unlogged) => {
+        if (method === "install_chat_client") {
+          downloads.push(params);
+          offer.install_version = "";
+          return {};
+        }
+        if (method === "configure_chat") {
+          authorizations.push(params.hostname);
+          return {url: "https://dash.cloudflare.com/argotunnel", hostname: params.hostname, setup_id: "one"};
+        }
+        const result = await request(method, params, unlogged);
+        if (result.sharing) Object.assign(result.sharing, offer);
+        return result;
+      };
+      render();
+    }""")
+    if action == "sign-in":
+        page.locator("#chatOptions").click()
+        page.locator("#launchAccount").fill("alex")
+        page.locator("#launchSignin").click()
+        original = page.locator("#launchSigninLink").input_value()
+        page.get_by_role("radio", name="Remote access").check()
+        start = page.locator("#launchSignin")
+    elif action == "permanent":
+        page.locator("#shareAddressMode").select_option("permanent")
+        page.locator("#shareHostname").fill("chat.example.com")
+        start = page.locator("#shareConfigure")
+    else:
+        page.locator("#shareLinkHours").select_option("48")
+        start = page.locator("#sharePublish")
+    prompt = page.get_by_role("dialog", name="Download cloudflared?")
+    start.click()
+    prompt.wait_for()
+    if action == "sign-in":
+        page.keyboard.press("Escape")
+    else:
+        prompt.get_by_role("button", name="Cancel").click()
+    prompt.wait_for(state="detached")
+    assert page.evaluate("[downloads, authorizations, tunnelsStarted, linksCreated]") == [[], [], 0, int(action == "sign-in")]
+    if action == "sign-in":
+        page.get_by_role("radio", name="Local only").check()
+        assert page.locator("#launchSigninLink").input_value() == original
+        page.get_by_role("radio", name="Remote access").check()
+    start.click()
+    prompt.get_by_role("button", name="Download and continue").click()
+    if action == "permanent":
+        page.locator("#shareAuthorize").wait_for()
+        assert page.evaluate("[authorizations, tunnelsStarted]") == [["chat.example.com"], 0]
+    elif action == "sign-in":
+        page.locator("#launchOpenSignin").wait_for()
+        assert page.evaluate("[linksCreated, tunnelsStarted]") == [2, 1]
+    else:
+        page.locator("#shareStopSharing").click()
+        page.locator("#sharePublish").click()
+        page.locator("#sharePublicUrl").wait_for()
+        assert page.evaluate("[tunnelsStarted, sharedHours]") == [2, 48]
+    assert page.evaluate("downloads") == [
+        {"channel": "chat_server", "client": "cloudflared", "version": "1.2.3", "confirmed": True}]
+
+
 @pytest.mark.parametrize("memory", [False, True])
 def test_permanent_address_keeps_publishing_separate_from_private_access(editor, memory):
     page = editor

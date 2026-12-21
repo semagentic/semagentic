@@ -1446,10 +1446,24 @@ to test from the phone.
 
 **Remote access** offers **Temporary** for short tests and **Permanent**
 for a reusable address on [your own domain](#permanent-chat-address).
-Both use Cloudflare Tunnel. Traffic passes through Cloudflare. Only the Chat viewer and its chat API
-are shared. Keep the editor address and token private. Install
-[`cloudflared`](../../chat_serv/README.md#try-it-on-your-own-machine) on
-the machine running Semagentic, on its `PATH` or at `~/cloudflared`.
+Both use Cloudflare Tunnel. Traffic passes through Cloudflare. Only the
+Chat viewer and its chat API are shared. Keep the editor address and
+token private. Temporary addresses need no Cloudflare account or domain.
+
+**The first time you use remote access**, Semagentic looks for the
+`cloudflared` executable on the host's `PATH` or at `~/cloudflared`. If
+it's missing, choose **Download and continue** when prompted. Semagentic
+downloads the official release for your machine, verifies its checksum
+and saves it as `~/.semagentic/bin/cloudflared` for reuse across projects.
+The download runs under your account on the machine hosting Semagentic,
+without an administrator password. Visitors only need a browser.
+
+![Download cloudflared dialog offering Cancel or Download and continue for the host user](images/chat_client.jpg)
+
+**Cancel** leaves local chat available and stops the requested action
+before any download. You can try again later. Automatic download supports
+Linux (including WSL 2) and macOS on x86-64 and ARM64. You can also
+[install cloudflared manually](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/).
 
 The tunnel opens only when you click **Start sharing** or create a remote
 sign-in link. Semagentic reuses it across visitors. Closing the dialog or
@@ -1495,12 +1509,11 @@ on the Free plan. You pay your registrar for the domain and Cloudflare
 for any paid services you choose. Semagentic uses your account and
 doesn't purchase a subscription. Visitors need only a browser.
 
-1. Install [`cloudflared`](../../chat_serv/README.md#try-it-on-your-own-machine)
-   on the machine running Semagentic.
-2. In **Workflow > Channels > Chat server**, choose **Built-in** hosting.
-   Under **Remote access**, set **Address** to **Permanent**.
+1. In **Workflow > Channels > Chat server**, choose **Built-in** hosting.
+2. Under **Remote access**, set **Address** to **Permanent**.
 3. Enter an unused hostname such as `chat.example.com` and click
-   **Connect Cloudflare**.
+   **Connect Cloudflare**. If prompted for `cloudflared`, choose
+   **Download and continue**.
 
    ![Chat server settings with Address set to Permanent, chat.example.com in the Hostname field and the Connect Cloudflare button](images/chat_server_permanent.jpg)
 
@@ -1704,6 +1717,7 @@ memory leaves chat history intact.
 | I want a local preview while sharing | Click **…** and choose **Local only**. With memory off, use **Open chat** in that row. With memory on, use a local sign-in link. |
 | The visitor sees “Chat is offline” | Start the workflow with **Chat server** selected. The visitor can reload the same link. |
 | The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **Workflow > Channels > Chat server** for the current address. If sharing stopped, resume the permanent address or create and send a fresh temporary link. |
+| The `cloudflared` download fails | Check that the host can reach GitHub and write to `~/.semagentic/bin/`. Retry the action. If verification fails again or your organization blocks downloads, ask your administrator to install `cloudflared` on the host's `PATH`, then refresh Chat server settings. |
 | Permanent setup fails | Check that the domain uses Cloudflare DNS, authorize that same domain and choose an unused hostname. If setup expired, click **Cancel setup** and connect again. After a failed DNS change, check the Cloudflare dashboard for leftover records or tunnels before retrying. |
 | The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** on the channel page or in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
 | The page says “sender is not allowed” or asks for an invitation | Have the host [create an invite](#inviting-visitors). Send `/invite CODE` with that code in the same visitor tab. After “You're connected,” resend the original message. The server can keep running. |

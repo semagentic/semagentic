@@ -4649,7 +4649,10 @@ function wireVisitorSignin(root, info, controls) {
     const conn = session.conn;
     setBusy(true);
     try {
-      if (share) await startSharing();
+      if (share && !await startSharing()) {
+        status.textContent = "";
+        return;
+      }
       if (conn !== session.conn || draft !== info.chatOptions) return;
       const result = await conn.request(revoking ? "revoke_chat_signin" : "chat_signin", params, true);
       if (conn !== session.conn || draft !== info.chatOptions) return;
@@ -4680,6 +4683,46 @@ function wireVisitorSignin(root, info, controls) {
   else account.oninput = changed;
   create.onclick = () => change(false);
   revoke.onclick = () => change(true);
+}
+
+async function installChatClient(sharing, conn, current) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "confirm-card";
+  dialog.setAttribute("aria-labelledby", "chatClientTitle");
+  dialog.setAttribute("aria-describedby", "chatClientDetails");
+  const client = esc(sharing.client);
+  const provider = esc(sharing.provider);
+  dialog.innerHTML =
+    `<div class="confirm-title" id="chatClientTitle">Download ${client}?</div>` +
+    `<p class="confirm-body" id="chatClientDetails">Remote chat sends visitor traffic through ${provider}. ` +
+    `Semagentic will download ${client} ${esc(sharing.install_version)} from ${provider}’s official release, ` +
+    "verify it and run it from <b>~/.semagentic/bin/</b> on the host under your account. " +
+    "Local chat works without it.</p>" +
+    '<div class="confirm-actions"><button class="btn" type="button" autofocus>Cancel</button>' +
+    '<button class="btn primary" type="button">Download and continue</button></div>';
+  const [cancel, download] = dialog.querySelectorAll("button");
+  // Escape should dismiss only this question when opened over Chat options.
+  dialog.onkeydown = event => event.stopPropagation();
+  document.body.append(dialog);
+  try {
+    const approved = await new Promise(resolve => {
+      dialog.oncancel = event => { event.preventDefault(); resolve(false); };
+      cancel.onclick = () => resolve(false);
+      download.onclick = () => resolve(true);
+      dialog.showModal();
+    });
+    if (!approved || !current()) return false;
+    cancel.disabled = download.disabled = true;
+    download.textContent = "Downloading…";
+    await conn.request("install_chat_client", {
+      channel: MEMORY_CHANNEL, client: sharing.client, version: sharing.install_version, confirmed: true,
+    });
+    sharing.install_version = "";
+    return current();
+  } finally {
+    dialog.close();
+    dialog.remove();
+  }
 }
 
 function wireChatOptions(root, info, prefix = "launch") {
@@ -4735,11 +4778,17 @@ function wireChatOptions(root, info, prefix = "launch") {
     if (method === "configure_chat") params.hostname = draft.hostname;
     if (method === "disconnect_chat") params.hostname = info.settings.sharing.hostname;
     if (method === "finish_chat_setup" || method === "cancel_chat_setup") params.setup_id = draft.setup.setup_id;
+    const sharing = info.settings.sharing;
+    if (sharing.install_version && (method === "configure_chat" || method === "publish_chat")) {
+      const current = () => form.isConnected && conn === session.conn &&
+        draft === info.chatOptions && sharing === info.settings?.sharing;
+      if (!await installChatClient(sharing, conn, current)) return false;
+    }
     const result = await conn.request(method, params, Boolean(params.setup_id) || method === "configure_chat");
-    if (conn !== session.conn || draft !== info.chatOptions) return;
+    if (conn !== session.conn || draft !== info.chatOptions) return false;
     if (method === "configure_chat") {
       draft.setup = result;
-      return;
+      return true;
     }
     delete draft.setup;
     info.settings = result;
@@ -4749,28 +4798,32 @@ function wireChatOptions(root, info, prefix = "launch") {
       channelInvite = null;
       if (view.panel === "channel" && view.channel === MEMORY_CHANNEL) renderDetail();
     }
+    return true;
   }
   function wireStop() {
     node("StopSharing").onclick = () => change("unpublish_chat");
   }
   async function startSharing() {
-    await update("publish_chat");
+    if (!await update("publish_chat")) return false;
     if (!info.settings.sharing?.public_url) throw new Error("Sharing stopped before the sign-in link was ready. Try again.");
     node("Tunnel").innerHTML = visitorTunnelHtml(info.settings, prefix);
     wireStop();
     node("StopSharing").disabled = true;
+    return true;
   }
   async function change(method) {
+    const trigger = document.activeElement;
     const errorBox = root.querySelector('[role="alert"]');
     errorBox.textContent = "";
     setBusy(true);
     try {
-      await update(method);
+      if (!await update(method)) return;
     } catch (error) {
       errorBox.textContent = errorText(error);
       return;
     } finally {
       setBusy(false);
+      if (form.contains(trigger)) trigger.focus();
     }
     if (draft !== info.chatOptions) return;
     refreshChatSharing(info);
