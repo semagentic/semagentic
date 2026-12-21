@@ -181,8 +181,33 @@
     return a.length !== b.length ? a.length > b.length : a > b;
   }
 
+  /** Skip quick replies and coalesce changes while the current label is still being read. */
+  function activityUpdates(render) {
+    let latest = "", displayed = "", timer = null;
+
+    function update() {
+      timer = null;
+      if (latest === displayed) return;
+      displayed = latest;
+      render(displayed);
+      if (displayed) timer = setTimeout(update, 1500);
+    }
+
+    return (label) => {
+      if (label === latest) return;
+      latest = label;
+      if (!label) {
+        clearTimeout(timer);
+        update();
+      } else if (timer === null) {
+        if (displayed) update();
+        else timer = setTimeout(update, 500);
+      }
+    };
+  }
+
   if (typeof module === "object" && module.exports) {
-    module.exports = { renderMarkdown, safeLink, later, imagePath };
+    module.exports = { renderMarkdown, safeLink, later, imagePath, activityUpdates };
     return;
   }
 
@@ -390,6 +415,11 @@
     const greeting = options.greeting ? element("p", { class: "greeting" }, options.greeting) : null;
     if (greeting) log.appendChild(greeting);
     const status = element("p", { class: "status", role: "status", hidden: "" });
+    const activity = page && element("div", { class: "activity", role: "status", "aria-atomic": "true" });
+    const showActivity = page && activityUpdates((label) => {
+      if (label) activity.replaceChildren(label, element("span", { "aria-hidden": "true" }, "…"));
+      else activity.replaceChildren();
+    });
     const form = element("form");
     const input = element("textarea", {
       rows: page ? "1" : "2", maxlength: String(MAX_MESSAGE_CHARS),
@@ -403,6 +433,7 @@
     let agentLabel = "Assistant";
     let copyTimer;
     if (page) {
+      status.before(activity);
       copyIcon("copy", "Copy text to clipboard");
       actions.append(copy);
       send.setAttribute("aria-label", "Send message");
@@ -423,7 +454,7 @@
     }
     root.append(panel);
 
-    const state = { open: false, loaded: false, lastId: null, active: false, busy: false, refused: false,
+    const state = { open: false, loaded: false, lastId: null, activityId: "", active: false, busy: false, refused: false,
       timer: 0, controller: null };
     const edge = options.side === "left" ? 1 : -1;
     let drag = null;
@@ -501,7 +532,7 @@
 
     function updateButtons() {
       send.disabled = state.busy || state.refused;
-      end.disabled = state.busy || !state.active;
+      if (!page?.call) end.disabled = state.busy || !state.active;
       if (page) {
         const label = page.call?.update(state) ||
           (state.busy ? "working" : !state.loaded ? "connecting" : state.active ? "waiting" : "new");
@@ -511,7 +542,11 @@
     }
 
     function clearChat() {
-      if (page) page.clear();
+      state.activityId = "";
+      if (page) {
+        showActivity("");
+        page.clear();
+      }
       log.replaceChildren(...(greeting ? [greeting] : []));
       dot.hidden = true;
       copy.hidden = true;
@@ -577,16 +612,24 @@
       const started = Date.now();
       let interval = watching() ? OPEN_INTERVAL_MS : CLOSED_INTERVAL_MS;
       try {
-        const query = state.lastId === null ? "" : "?after=" + state.lastId + (watching() ? "&wait=" + WAIT_SECONDS : "");
+        let query = state.lastId === null ? "" : "?after=" + state.lastId + (watching() ? "&wait=" + WAIT_SECONDS : "");
+        // Voice activity arrives on the socket belonging to the calling tab.
+        if (page && !page.call) query += (query ? "&" : "?") + "activity=" + state.activityId;
         const answer = await request("GET", "/visitor/chat" + query, null, controller.signal);
         if (state.controller !== controller) return;
         (answer.items || []).forEach(show);
+        if (page && !page.call) {
+          if (watching() && (answer.items?.length || (answer.activity_id || "") !== state.activityId)) interval = 150;
+          state.activityId = answer.activity_id || "";
+          showActivity(answer.activity || "");
+        }
         state.loaded = true;
         updateButtons();
         if (status.dataset.reach) say("");
       } catch (error) {
         if (error.name === "AbortError" || state.controller !== controller) return;
         if (REFUSED_NOTE.has(error.code)) { askToReload(); return; }
+        if (page && !page.call) showActivity("");
         interval = Math.max(interval, ERROR_INTERVAL_MS);
         if (state.open) { say("Can't reach the chat right now."); status.dataset.reach = "1"; }
       }
@@ -614,7 +657,11 @@
       }
     }
 
+    let sending = null;
     async function endChat() {
+      // Hang up releases the mic immediately. Put the end marker after any typed message in flight.
+      if (sending) await sending;
+      if (state.refused) return;
       state.busy = true;
       updateButtons();
       stopPoll();
@@ -631,7 +678,10 @@
         if (state.open) input.focus();
       } catch (error) {
         if (REFUSED_NOTE.has(error.code)) askToReload();
-        else say("Could not end the chat. Please try again.");
+        else {
+          say("Could not end the chat. Please try again.");
+          return false;
+        }
       } finally {
         state.busy = false;
         updateButtons();
@@ -653,7 +703,7 @@
 
     bubble.addEventListener("click", () => setOpen(!state.open));
     close.addEventListener("click", () => { setOpen(false); bubble.focus(); });
-    end.addEventListener("click", endChat);
+    end.onclick = endChat;
     panel.addEventListener("keydown", (event) => {
       if (!page && event.key === "Escape") { setOpen(false); bubble.focus(); }
     });
@@ -666,16 +716,18 @@
       const text = draft.trim();
       if (!text || send.disabled) return;
       if (page?.call && !page.call.canSend(text)) return;
-      if (await submit(text) && input.value === draft) {
+      sending = submit(text);
+      if (await sending && input.value === draft) {
         input.value = "";
         resizeInput();
       }
+      sending = null;
     });
     document.addEventListener("visibilitychange", () => { if (state.loaded || state.open) poll(); });
 
     if (page) {
-      page.start({ host, root, actions, header, request, say, resizeInput,
-                   end, input, poll, updateButtons }).then(begin).catch((error) => {
+      page.start({ host, root, actions, header, request, say, showActivity, resizeInput,
+                   end, endChat, input, poll, updateButtons }).then(begin).catch((error) => {
         state.refused = true;
         panel.hidden = false;
         input.disabled = send.disabled = true;

@@ -232,6 +232,43 @@ def test_root_serializes_messages_for_one_conversation():
     assert child.rids == [1, 2]
 
 
+def test_only_interactive_task_activity_reaches_the_viewer_and_history_keeps_the_events():
+    declare_graph({"operator": {"can_interact": True}}, input="chat_server")
+    FakeProcess.instances = []
+    relay = FakeRelay()
+    root = ConversationSupervisors(service=lambda _method, _params: {}, relay=relay, process_factory=FakeProcess)
+    message = InboundMessage("chat_server", "~guest", "~guest", "17", "route", reply_to="17")
+    root.submit(message, "operator:input")
+    child, = FakeProcess.instances
+
+    def publish(kind, node="operator", **fields):
+        child.on_event({"type": "workflow_event", "event": {"event": {"type": kind, "node": node, **fields}}})
+
+    publish("tool_call", node="worker", name="private")
+    publish("thinking_chunk", node="worker", text="private")
+    update, = relay.sent
+    assert update == OutboundMessage("chat_server", "~guest", "Working", reply_to="17", activity=True)
+    assert update.to_wire()["unlogged"] and OutboundMessage.from_wire(update.to_wire()) == update
+    publish("thinking_chunk", text="private")
+    publish("thinking_chunk", text=" reasoning")
+    publish("tool_call", name="ReadFiles")
+    publish("tool_result", name="ReadFiles", output="private")
+    publish("tool_call", id="a", name="mcp__mapbox__directions_tool", input={"origin": "private"})
+    publish("tool_call", id="b", name="mcp__weather__forecast")
+    publish("tool_result", id="b", name="mcp__weather__forecast", output="private")
+    publish("tool_result", id="a", name="mcp__mapbox__directions_tool", output="private")
+    publish("pass_complete")
+    assert relay.sent[:-1] == [replace(update, text=label) for label in (
+        "Working", "Thinking", "Working", "Using mapbox", "Using weather", "Using mapbox", "Working", "",
+    )]
+    assert not relay.sent[-1].activity and "without a reply" in relay.sent[-1].text
+    events = _job(root)["events"]
+    assert any(event["type"] == "thinking_chunk" and event["text"] == " reasoning" for event in events)
+    assert any(event.get("input") == {"origin": "private"} for event in events)
+    assert any(event.get("output") == "private" for event in events)
+    root.close()
+
+
 def test_channel_pass_with_output_does_not_send_no_reply_notice():
     write_workflow(GraphSpec(nodes={"operator": NodeSpec(name="operator", prompt="help", can_interact=True)}), authored_graph_file())
     FakeProcess.instances = []

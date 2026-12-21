@@ -1,15 +1,16 @@
 /* A call belongs to this tab. The chat cookie and the server choose its destination. */
-const { element, icon, errorText, ProtocolError } = window.chatClient;
+const { icon, errorText, ProtocolError } = window.chatClient;
 
-export function callControls({ end, input, request, say, poll, updateButtons, resizeInput }, rates) {
-  const button = element("button", { type: "button", class: "call" });
-  end.before(button);
+export function callControls({ end: button, endChat, input, request, say, showActivity, poll,
+                               updateButtons, resizeInput }, rates) {
+  button.className = "call";
   let current = null;
+  let retryEnd = false;
 
   function update(state) {
-    const label = current ? "Hang up" : "Call";
+    const label = current ? "Hang up" : retryEnd ? "Retry ending chat" : "Call";
     if (button.textContent !== label) {
-      button.replaceChildren(icon(current ? "phone" : "microphone"), label);
+      button.replaceChildren(icon(current ? "phone" : retryEnd ? "stop" : "microphone"), label);
       button.classList.toggle("calling", Boolean(current));
       input.placeholder = current ? "Type a message…" : "Press Call or type /invite CODE";
       if (!input.value) resizeInput();
@@ -19,9 +20,11 @@ export function callControls({ end, input, request, say, poll, updateButtons, re
   }
 
   function close() {
+    retryEnd = false;
     const call = current;
     if (!call) return;
     current = null;
+    showActivity("");
     clearTimeout(call.timer);
     call.controller.abort();
     call.socket?.close();
@@ -30,9 +33,10 @@ export function callControls({ end, input, request, say, poll, updateButtons, re
   }
 
   button.onclick = async () => {
-    if (current) {
+    if (current || retryEnd) {
       close();
-      say("Call ended.", false);
+      retryEnd = await endChat() === false;
+      updateButtons();
       return;
     }
     say("");
@@ -76,7 +80,8 @@ export function callControls({ end, input, request, say, poll, updateButtons, re
             clearTimeout(call.timer);
             call.started = true;
             updateButtons();
-          } else if (frame.clear) call.audio.silence();
+          } else if (typeof frame.activity === "string") showActivity(frame.activity);
+          else if (frame.clear) call.audio.silence();
           else if (frame.data) call.audio.play(frame.data);
         } catch (error) {
           fail(error, "Could not play the call. Please try again.");

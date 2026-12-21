@@ -18,7 +18,7 @@ const PAGE_STYLE = `
     font-size: 17px; color: var(--text-muted); padding: 4px; cursor: pointer; }
   header .copy:hover:not(:disabled) { background: var(--ghost-hover); color: var(--text-accent); }
   :host([data-custom-color]) header svg { color: var(--on-accent); }
-  .log, form, footer, .status { margin-inline: var(--inset); }
+  .log, form, footer, .status, .activity { margin-inline: var(--inset); }
   .log { padding: 26px 12px 12px; gap: 10px; scrollbar-width: thin; }
   .msg { flex: none; }
   .msg-label { margin-bottom: 4px; color: var(--text-accent); font: 600 12px/1.3 var(--font-mono); }
@@ -31,6 +31,13 @@ const PAGE_STYLE = `
   .agent a { color: var(--text-accent); }
   .agent img { margin: 6px 0; border: 1px solid var(--border); border-radius: 6px; }
   .status { overflow-wrap: anywhere; }
+  .activity { flex: none; height: 26px; padding-inline: 12px; color: var(--text-secondary);
+    font: 13px/20px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .activity:empty { visibility: hidden; }
+  @media (prefers-reduced-motion: no-preference) {
+    .activity span { animation: activity-dots 2.4s ease-in-out infinite; }
+    @keyframes activity-dots { 50% { opacity: .55; } }
+  }
   form, footer { flex: none; gap: 6px; align-items: flex-end; border-top: .5px solid var(--border); }
   textarea { min-height: 40px; max-height: min(30dvh, 200px); overflow-y: auto; border-width: .5px; }
   textarea:focus { outline: none; border-color: var(--text-accent); }
@@ -56,10 +63,6 @@ const PAGE_STYLE = `
   footer .call.calling svg { transform: rotate(135deg); }
   footer .call svg { font-size: 16px; }
   footer:has(.call) .chat-state { margin-right: auto; }
-  @media (max-width: 420px) {
-    footer:has(.call) button { padding-inline: 7px; font-size: 13px; }
-    footer:has(.call) .chat-state { flex-basis: 100%; }
-  }
   @media (max-width: 540px) {
     .panel { width: calc(100% - 16px); }
   }
@@ -67,6 +70,7 @@ const PAGE_STYLE = `
     .panel { --inset: 8px; padding-bottom: env(safe-area-inset-bottom); }
     header { padding: 10px 14px; }
     .log { padding: 16px 6px 10px; }
+    .activity { padding-inline: 6px; }
     form, footer { padding-inline: 6px; }
     textarea { font-size: 16px; }
   }

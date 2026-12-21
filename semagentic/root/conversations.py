@@ -118,6 +118,8 @@ class _Pending:
     call_started: bool = False
     disconnected: bool = False
     next_access_check: float = 0
+    activity: str = ""
+    active_tools: dict[str, str] = field(default_factory=dict)
     maps: list[str] = field(default_factory=list)
     map_error: bool = False
 
@@ -425,7 +427,8 @@ class ConversationSupervisors:
             self.on_job_event({"type": "job", "job_id": job_id, "seq": job["seq"] + 1,
                                "revision": self._revision, "removed": True})
 
-    def _notice(self, message: InboundMessage, text: str, *, status: Optional[str] = None) -> None:
+    def _notice(self, message: InboundMessage, text: str, *, status: Optional[str] = None,
+                history_only: bool = False) -> None:
         """Say something to the conversation that is not the workflow's answer.
 
         It goes in the job's transcript whatever the channel. Only a chat
@@ -433,7 +436,7 @@ class ConversationSupervisors:
         schedule has nobody to tell.
         """
         self._job_event(message, {"type": "channel_notice", "text": text}, status=status)
-        if _is_chat(message.channel):
+        if _is_chat(message.channel) and not history_only:
             self.relay.send(OutboundMessage(message.channel, message.conversation, text,
                                             reply_to=message.reply_to))
 
@@ -554,6 +557,7 @@ class ConversationSupervisors:
                 hangup = True
         if hangup:
             pending.disconnected = True
+            self._visitor_activity(pending, "")
             if pending.call_started:
                 child.call_frame({"method": "call_end"})
         elif pending.call_started:
@@ -571,6 +575,7 @@ class ConversationSupervisors:
             return False
         self._job_event(message, {"type": "workflow_prompt", "text": message.text,
                         "origin": {"channel": message.channel, "sender_label": message.sender_label}})
+        self._visitor_activity(pending, "Working")
         child.call_frame({"method": "call_input", "params": {"text": message.text}})
         return True
 
@@ -605,11 +610,15 @@ class ConversationSupervisors:
             params["wake"] = list(pending.wake)
             params["opening"] = message.text
         key = (message.channel, message.conversation)
+        if _is_viewer(message) and not pending.wake and not pending.call:
+            self._visitor_activity(pending, "Working")
         submitted = self._refresh_publishers(key, child)
         if submitted:
             submitted = child.run_graph({"method": "run_graph", "params": params}, pending.rid)
         if not submitted:
             self._pending.pop(child, None)
+            if _is_viewer(message):
+                self._visitor_activity(pending, "")
             if message.starts_call:
                 self.relay.send_call(message, ended=True)
             if key in self._scheduled:
@@ -619,7 +628,7 @@ class ConversationSupervisors:
             self._arm_idle(key)
             return
         if _is_chat(message.channel) and not pending.wake and not pending.call:
-            self._notice(message, "Working on your request.")
+            self._notice(message, "Working on your request.", history_only=_is_viewer(message))
 
     def _refresh_publishers(self, key: tuple[str, str], child: SupervisorProcess) -> bool:
         """Start a conversation's publishing folders from the latest version, before a pass. False if one failed.
@@ -711,6 +720,8 @@ class ConversationSupervisors:
 
     def _drop_passes(self, key, child):
         for pending in (self._pending.pop(child, None), *self._queues.pop(key, ())):
+            if pending and _is_viewer(pending.message):
+                self._visitor_activity(pending, "")
             if pending and pending.message.starts_call:
                 self.relay.send_call(pending.message, ended=True)
 
@@ -981,17 +992,48 @@ class ConversationSupervisors:
             return candidate
         raise EigenError("could not allocate a unique execution root", code="root.conversations.could_not_allocate_unique")
 
+    def _visitor_activity(self, pending: _Pending, label: str) -> None:
+        """Send only changes to the current label, once per chat or live call."""
+        if pending.activity == label:
+            return
+        pending.activity = label
+        if not label:
+            pending.active_tools.clear()
+        message = pending.message
+        if message.starts_call:
+            self.relay.send_call(message, activity=label)
+        else:
+            self.relay.send(OutboundMessage(message.channel, message.conversation, label,
+                                            reply_to=message.reply_to, activity=True))
+
     def _visitor_event(self, pending: _Pending, event: dict) -> dict:
-        """Publish only the interactive task's renders when that turn sends a reply."""
+        """Show activity and publish maps only from this visitor's interactive task."""
         event = dict(event)
         event.pop("published_maps", None)
         event.pop("visitor_map", None)
         node = event.get("node")
+        kind = event.get("type")
+        interactive = node == pending.call if pending.call else pending.endpoint == f"{node}:input"
+        if kind == "pass_complete":
+            self._visitor_activity(pending, "")
+        elif (node and interactive and not pending.wake and not pending.disconnected
+              and (pending.call or not pending.replied)):
+            if kind == "thinking_chunk" and event.get("text") and not pending.active_tools:
+                self._visitor_activity(pending, "Thinking")
+            elif kind == "tool_call":
+                parts = split_tool_name(event.get("name"))
+                label = f"Using {parts[0]}" if parts else "Working"
+                pending.active_tools[event.get("id", "")] = label
+                self._visitor_activity(pending, label)
+            elif kind == "tool_result" and pending.activity:
+                pending.active_tools.pop(event.get("id", ""), None)
+                self._visitor_activity(pending, next(reversed(pending.active_tools.values()), "Working"))
+            elif kind == "call_ended" or (kind == "call_said" and event.get("role") == "model"):
+                self._visitor_activity(pending, "")
         if pending.message.starts_call and node == pending.call:
             self._visitor_voice_event(pending, event)
         if not self.interactive_maps or not node or pending.endpoint != f"{node}:input":
             return event
-        kind = event.get("type")
         if kind == "tool_result":
             name = event.get("name")
             parts = split_tool_name(name)
@@ -1059,7 +1101,7 @@ class ConversationSupervisors:
         event = nested.get("event") or {}
         pending = self._pending.get(child)
         maps = ()
-        if pending and pending.message.channel == CHAT_SERVER and pending.message.conversation.startswith("~"):
+        if pending and _is_viewer(pending.message):
             event = self._visitor_event(pending, event)
             maps = tuple(event.get("published_maps", ()))
         # ``submit`` recorded the prompt before handing the pass over. The
@@ -1106,6 +1148,8 @@ class ConversationSupervisors:
             images = ()
             said = bool(text or attachments)
         if said:
+            if _is_viewer(message):
+                self._visitor_activity(pending, "")
             pending.replied = True
         if (text or images or maps) and message.channel != SCHEDULE_CHANNEL:
             self.relay.send(OutboundMessage(
@@ -1118,6 +1162,10 @@ class ConversationSupervisors:
         pending = self._pending.get(child)
         if pending and pending.call and pending.message.starts_call and not pending.disconnected:
             audio = {key: frame[key] for key in ("data", "clear") if key in frame}
+            # Full-duplex calls can stream silence while a tool runs. Zero-valued
+            # PCM samples encode as A's followed by optional base64 padding.
+            if pending.activity and (audio.get("clear") or (audio.get("data") or "").strip("A=")):
+                self._visitor_activity(pending, "")
             self.relay.send_call(pending.message, **audio)
 
     # -- scheduled runs -------------------------------------------------------
@@ -1356,6 +1404,10 @@ def _ran(result) -> frozenset:
         node["node"] for node in (nodes if isinstance(nodes, list) else [])
         if isinstance(node, dict) and node.get("status") == "ok" and isinstance(node.get("node"), str)
     )
+
+
+def _is_viewer(message: InboundMessage) -> bool:
+    return message.channel == CHAT_SERVER and message.conversation.startswith("~")
 
 
 def _is_chat(channel: str) -> bool:

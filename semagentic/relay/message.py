@@ -94,6 +94,8 @@ class OutboundMessage:
     # References issued by root for this built-in chat's published maps.
     maps: Tuple[str, ...] = ()
     visitor_speech: bool = False
+    # A built-in viewer update. Empty text clears the current activity.
+    activity: bool = False
 
     def to_wire(self) -> dict:
         return {
@@ -106,6 +108,7 @@ class OutboundMessage:
             "images": [image.to_wire() for image in self.images],
             **({"maps": list(self.maps)} if self.maps else {}),
             **({"visitor_speech": True} if self.visitor_speech else {}),
+            **({"activity": True, "unlogged": True} if self.activity else {}),
         }
 
     @classmethod
@@ -115,6 +118,7 @@ class OutboundMessage:
         return cls(
             id=str(data.get("id") or ""),
             visitor_speech=data.get("visitor_speech") is True,
+            activity=data.get("activity") is True,
             maps=tuple(key for key in maps if isinstance(key, str)) if isinstance(maps, list) else (),
             channel=str(data.get("channel") or ""),
             conversation=str(data.get("conversation") or ""),

@@ -699,7 +699,7 @@ Root keeps admitted chats separately from their transcripts. A scheduled
 publisher runs once. Its event gives the listening task a separate turn
 in each admitted chat on the selected channel. The task sends its reply
 through the same plugin as a reply to a person's message. A visitor
-who chooses **End this chat** in the Chat viewer leaves the delivery
+who chooses **End this chat** or **Hang up** in the Chat viewer leaves the delivery
 list until they start another chat.
 
 ### One round trip, as a timeline
