@@ -41,6 +41,11 @@ semagentic = "semagentic.root.server:main"
 [tool.setuptools]
 packages = [
 	"chat_serv",
+	"chat_serv.builtin",
+	"chat_serv.core",
+	"chat_serv.external",
+	"chat_serv.sharing",
+	"chat_serv.viewer",
 	"semagentic",
 	"semagentic.gateway",
 	"semagentic.graph",
@@ -51,6 +56,7 @@ packages = [
 	"semagentic.relay",
 	"semagentic.relay.plugins",
 	"semagentic.root",
+	"semagentic.root.chat",
 	"semagentic.runtime",
 	"semagentic.runtime.providers",
 	"semagentic.runtime.live_providers",
@@ -60,7 +66,9 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-"chat_serv" = ["static/*.html", "static/*.js", "static/vendor/*"]
+"chat_serv" = ["shared/*.js"]
+"chat_serv.external" = ["*.html"]
+"chat_serv.viewer" = ["*.html", "*.js", "maps/*.html", "maps/*.js", "voice/*.js", "vendor/*"]
 # The client's own files, which are the whole of what it serves. Not optional:
 # without them the supervisor's client port answers a browser with a 404
 # instead of a page. The fonts are in that list because the page is served

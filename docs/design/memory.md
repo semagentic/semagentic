@@ -414,7 +414,7 @@ End to end:
 Store's server: signs a note naming the logged-in account
   │  the page carries it as data-identity
   ▼
-Chat server (chat_serv/app.py, chat_serv/store.py)
+Chat server (chat_serv/core/app.py, chat_serv/core/store.py)
   │  checks the note; one identity per chat, on the visitors row
   │  GET /api/relay/messages: each "in" item carries account and email
   ▼
@@ -469,7 +469,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 - `account` and `email` columns on `visitors`. Start a new chat when the
   identity changes.
 - `account` and `email` on each `in` item of `GET /api/relay/messages`.
-- The bubble (`static/semagentic-chat.js`) reads `data-identity`, sends it on
+- The bubble (`shared/semagentic-chat.js`) reads `data-identity`, sends it on
   each request, and asks the visitor to reload when the note is refused.
 
 ### Relay (`relay/message.py`, `relay/plugins/chat_server.py`)

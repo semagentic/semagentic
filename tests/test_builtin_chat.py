@@ -18,21 +18,23 @@ from wsgiref.simple_server import make_server
 
 import pytest
 
-from chat_serv.app import Config, HttpError
-from chat_serv.builtin import BuiltinServer, BuiltinStore, public_app
-from chat_serv.store import _hash
+from chat_serv.builtin.server import BuiltinServer, BuiltinStore, public_app
+from chat_serv.core.app import Config, HttpError
+from chat_serv.core.store import _hash
+from chat_serv.sharing import cloudflare
 from semagentic.constants import AGENT_RUNTIME_IMAGE
 from semagentic.home import semagentic_home
 from semagentic.memory.files import FactFields, fact_path, save_fact, user_folder
 from semagentic.memory.users import list_users, resolve_user
 from semagentic.supervisor.relay_process import RelayProcess
 from semagentic.root import server
+from semagentic.root.chat import hosting as builtin_chat
+from semagentic.root.chat.hosting import BuiltinChat
+from semagentic.root.chat.preview import ChatPreview
+from semagentic.root.chat.sharing import sharing_provider
 from semagentic.root.scheduler import COMPACTION_SCHEDULE
 from semagentic.root.conversations import ConversationSupervisors
 from semagentic.runtime.errors import EigenError
-from semagentic.supervisor import builtin_chat, cloudflare
-from semagentic.supervisor.builtin_chat import BuiltinChat
-from semagentic.supervisor.chat_preview import ChatPreview
 from semagentic.supervisor.httprequest import HttpRequest
 from semagentic.supervisor.transport import SupervisorListener
 from semagentic.supervisor.channel_store import (
@@ -151,7 +153,7 @@ def test_link_lifetime_is_independent_of_browser_sessions(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("hours", [None, True, "24", 24.0, -1, 0, 25, 96])
 def test_invalid_link_lifetime_cannot_issue_or_replace_a_link(monkeypatch, hours):
-    chat = BuiltinChat()
+    chat = BuiltinChat(sharing_provider())
     monkeypatch.setattr(chat, "_login", Mock())
     with pytest.raises(EigenError) as raised:
         chat.signin_link("alex", link_hours=hours)
@@ -290,7 +292,7 @@ def test_preview_uses_forwarded_editor_port_and_scoped_launch_cookie():
 def test_preview_filters_container_responses_and_editor_headers(monkeypatch):
     preview = ChatPreview("/chat/project", "/private/visitor.sock")
     connection = Mock()
-    monkeypatch.setattr("semagentic.supervisor.chat_preview.ChatSocket", lambda *a, **kw: connection)
+    monkeypatch.setattr("semagentic.root.chat.preview.ChatSocket", lambda *a, **kw: connection)
     answer = connection.getresponse.return_value
     answer.status = 200
     answer.headers = Message()
@@ -349,7 +351,7 @@ def test_chat_control_waits_for_the_complete_acknowledgement(ending):
     # Separate datagrams force read boundaries without relying on Docker timing.
     receiver, sender = socket.socketpair(type=socket.SOCK_DGRAM)
     with receiver, sender, receiver.makefile("rb") as replies:
-        chat = BuiltinChat()
+        chat = BuiltinChat(sharing_provider())
         chat.process = Mock(stdin=BytesIO(), stdout=replies)
         chat.process.poll.return_value = None
         sender.send(b"ready")
@@ -364,7 +366,7 @@ def test_chat_control_waits_for_the_complete_acknowledgement(ending):
 
 def test_local_chat_is_anonymous_without_signing_out_another_tab(docker_chat):
     playwright = pytest.importorskip("playwright.sync_api")
-    chat = BuiltinChat()
+    chat = BuiltinChat(sharing_provider())
     listener = SupervisorListener("127.0.0.1:0", visitor_handler=chat.visitor_response)
     try:
         chat.start()
@@ -516,7 +518,7 @@ def test_prepare_remote_links_before_workflow_start(docker_chat, monkeypatch, me
 
 
 def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
-    chat = BuiltinChat()
+    chat = BuiltinChat(sharing_provider())
     tunnel = Mock(url="https://test.trycloudflare.com")
     tunnel.process.poll.return_value = None
     monkeypatch.setattr(cloudflare, "open_tunnel", Mock(return_value=tunnel))
@@ -557,7 +559,7 @@ def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
 
 @pytest.mark.parametrize("hours", [24, 48, 72])
 def test_anonymous_sharing_expires_even_without_a_server_or_editor(monkeypatch, hours):
-    chat = BuiltinChat()
+    chat = BuiltinChat(sharing_provider())
     clock = Mock()
     clock.time.return_value = 1000
     monkeypatch.setattr(builtin_chat, "time", clock)
@@ -609,7 +611,7 @@ def test_open_stream_stops_forwarding_at_the_sharing_deadline(tmp_path, monkeypa
 
 
 def test_permanent_host_opens_only_the_public_viewer(docker_chat):
-    from semagentic.supervisor.chat_sharing import SharingStatus
+    from chat_serv.sharing.provider import SharingStatus
 
     provider = Mock()
     provider.status.return_value = SharingStatus("Alternate", "chat.example.com", True)
@@ -644,7 +646,7 @@ def test_permanent_host_opens_only_the_public_viewer(docker_chat):
 
 
 def test_publish_only_forwards_visitor_routes_and_stops(docker_chat, monkeypatch):
-    chat = BuiltinChat()
+    chat = BuiltinChat(sharing_provider())
     try:
         chat.start()
         assert chat.status()["public_url"] == ""

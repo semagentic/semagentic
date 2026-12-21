@@ -17,20 +17,20 @@ import threading
 import time
 
 import chat_serv
-from chat_serv.app import check_public_url
+from chat_serv.core.app import check_public_url
+from chat_serv.sharing.provider import SharingError, SharingProvider
 
-from ..constants import AGENT_RUNTIME_IMAGE
-from ..graph import confined
-from ..home import instance_id, project_root
-from ..relay.channel_http import connect_chat_socket
-from ..relay.spec import CHAT_SERVER
-from ..runtime.errors import EigenError
-from .channel_store import channel_dir
-from .chat_preview import ChatPreview
-from .chat_sharing import SharingProvider
-from .cloudflare import Cloudflare
-from .httprequest import http_response
-from .launcher import INSTANCE_LABEL, SESSION_LABEL, container_cli
+from ...constants import AGENT_RUNTIME_IMAGE
+from ...graph import confined
+from ...home import instance_id, project_root
+from ...relay.channel_http import connect_chat_socket
+from ...relay.spec import CHAT_SERVER
+from ...runtime.errors import EigenError
+from ...supervisor.channel_store import channel_dir
+from ...supervisor.httprequest import http_response
+from ...supervisor.launcher import INSTANCE_LABEL, SESSION_LABEL, container_cli
+from .preview import ChatPreview
+from .sharing import provider_errors
 
 
 class _Forward(socketserver.BaseRequestHandler):
@@ -109,7 +109,7 @@ class _DesktopForward(socketserver.BaseRequestHandler):
 
     def handle(self):
         args = [container_cli(), "exec", "-i", self.server.container,
-                "python", "-m", "chat_serv.forward", self.server.endpoint]
+                "python", "-m", "chat_serv.builtin.forward", self.server.endpoint]
         with subprocess.Popen(args, stdin=self.request, stdout=self.request) as proc:
             # During a call the bridge exits on EOF or 40 seconds without traffic.
             try:
@@ -173,8 +173,8 @@ def _read_ready(stream):
 class BuiltinChat:
     """Owned by root. The relay receives only the private socket path."""
 
-    def __init__(self, provider: SharingProvider | None = None):
-        self.provider = provider or Cloudflare()
+    def __init__(self, provider: SharingProvider):
+        self.provider = provider
         self._sharing_lock = threading.RLock()
         self.process = self.links = self.remote = None
         self.temporary = False
@@ -288,12 +288,12 @@ class BuiltinChat:
                              code="supervisor.builtin_chat.already_sharing")
 
     def configure(self, hostname):
-        with self._sharing_lock:
+        with self._sharing_lock, provider_errors():
             self._require_stopped()
             return self.provider.configure(hostname)
 
     def finish_setup(self, setup_id):
-        with self._sharing_lock:
+        with self._sharing_lock, provider_errors():
             self._require_stopped()
             self.provider.finish(setup_id)
 
@@ -303,7 +303,7 @@ class BuiltinChat:
                 self.provider.cancel(setup_id)
 
     def disconnect(self, hostname):
-        with self._sharing_lock:
+        with self._sharing_lock, provider_errors():
             self._require_stopped()
             self.provider.disconnect(hostname)
 
@@ -338,7 +338,7 @@ class BuiltinChat:
                 self.remote.expires_at = time.time() + link_hours * 3600
             if self.running:
                 self._connect_public()
-        except (ValueError, OSError, RuntimeError, EigenError) as error:
+        except (ValueError, OSError, RuntimeError, EigenError, SharingError) as error:
             self.unpublish()
             raise EigenError(f"Cannot share chat: {error}", code="supervisor.builtin_chat.publish_failed") from error
 

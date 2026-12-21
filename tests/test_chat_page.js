@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const SOURCE = path.join(__dirname, "../chat_serv/static/semagentic-chat.js");
+const SOURCE = path.join(__dirname, "../chat_serv/shared/semagentic-chat.js");
 const { renderMarkdown, safeLink, later, imagePath } = require(SOURCE);
 
 /** A document that records the elements made with it, and has no way to parse HTML. */

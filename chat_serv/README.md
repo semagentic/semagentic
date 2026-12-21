@@ -5,7 +5,17 @@ server. Visitors chat on your site. Semagentic connects to your site to
 collect messages and post replies. You don't need to expose the editor or
 open an inbound port on the machine running the workflow.
 
-Once the server is connected, add this to your page template before `</body>`.
+**What goes on your website?** Download **`semagentic-chat-server-<version>.zip`**
+from the [Semagentic release](https://github.com/semagentic/semagentic/releases)
+that matches your workflow. Unpack it on the server, outside your public
+web directory. The ZIP contains one `chat_serv/` folder with the Python
+service, browser script, demo, example and instructions. Your host needs
+Python 3.10 or later with SQLite. It can run this service without installing
+Semagentic, Docker, pip packages or Cloudflare.
+
+Only one line goes into your public page template. Add it before `</body>`
+after [setting up the service](#set-it-up). The service delivers the script
+at the URL below.
 
 ```html
 <script src="/chat/semagentic-chat.js" data-api="/chat/api" defer></script>
@@ -15,7 +25,7 @@ Once the server is connected, add this to your page template before `</body>`.
 - **Trying it first?** [Run a demo](#try-it-on-your-own-machine) with a temporary HTTPS address.
 - **Designing your own interface?** Start with the [standalone HTML example](examples/custom-bubble.html) and the [visitor API](#build-your-own-bubble).
 - **Using your site's login?** [Identify signed-in visitors](#signed-in-shoppers). Guests can chat without a login.
-- **Already running the service?** See [settings](#settings), [token rotation](#what-you-are-responsible-for) and [troubleshooting](#troubleshooting).
+- **Already running the service?** See [upgrades](#upgrade-the-service), [settings](#settings), [token rotation](#what-you-are-responsible-for) and [troubleshooting](#troubleshooting).
 
 For the Chat viewer hosted by Semagentic, see
 [Built-in hosting](../docs/user/users.md#built-in-hosting). The external bubble
@@ -60,12 +70,23 @@ disabled on the chat routes.
 
 ## Set it up
 
+If you're building from a source checkout, run `python3 sh/build/chat_server.py`
+at the repository root and use the ZIP in `dist/`. Otherwise, use the
+[release download](https://github.com/semagentic/semagentic/releases).
+
 ### 1. Start the website's chat service
 
-Copy the whole `chat_serv` directory, including `static/`, to `/srv/chat_serv`.
-Run the command from its **parent** directory as an unprivileged service
-account. Give that account write access to `/srv/chat-data/` and keep that
-directory outside the public web root.
+Upload the ZIP to the host. For a first install, extract it into `/srv`.
+Use your downloaded filename in place of the example.
+
+```bash
+python3 -m zipfile -e semagentic-chat-server-0.1.0.zip /srv
+```
+
+This creates `/srv/chat_serv/`. Keep the extracted folder together. Create a
+separate `/srv/chat-data/` directory that only the service account can read
+and write. Keep both folders outside the public web root. Run the following
+as that unprivileged account from the **parent** of `chat_serv/`.
 
 ```bash
 cd /srv
@@ -219,7 +240,9 @@ for `aarch64`. If you saved it as `~/cloudflared`, run `chmod +x ~/cloudflared`
 and append `--cloudflared ~/cloudflared` to the command below. Otherwise the
 server looks for `cloudflared` on your `PATH`.
 
-From the repository root, start a temporary demo.
+Extract the same website ZIP into a local folder and open a terminal in
+that folder, one level above `chat_serv/`. You can also use the repository
+root. Start a temporary demo with the following command.
 
 ```bash
 python3 -m chat_serv serve --database ~/.semagentic-chat/demo.sqlite3 --port 8090 --demo
@@ -316,6 +339,19 @@ Run `python3 -m chat_serv serve --help` from the parent of `chat_serv`.
 If you set `--prefix /support`, also change the proxy path to `/support/`,
 the script URL to `/support/semagentic-chat.js`, `data-api` to `/support/api`
 and the editor address to `https://shop.example/support/api`.
+
+## Upgrade the service
+
+1. Download the new website ZIP and unpack it into an empty directory.
+   Check that the relay and the download use the same major protocol version.
+2. Stop the service and back up the entire database directory. If you kept
+   data or local customisations inside the code folder, move them out first.
+3. Replace only `/srv/chat_serv/` with the new `chat_serv/`. Keep the same
+   database path, API address, token name and token. The script updates with
+   the service. Leave the embed on your website in place.
+4. Restart the service, run the [connection checks](#2-forward-the-chat-routes-over-https)
+   and send a message after the workflow is running. Existing visitors can
+   continue their chats and the relay resumes from its saved message ID.
 
 ## What you are responsible for
 

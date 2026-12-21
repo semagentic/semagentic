@@ -8,7 +8,7 @@ const { test } = require("node:test");
 const editorScript = require("./helpers/editor");
 
 const WEB = path.join(__dirname, "../semagentic/web");
-const shared = (name) => fs.readFileSync(path.join(__dirname, "../chat_serv/static", name), "utf8");
+const shared = (name) => fs.readFileSync(path.join(__dirname, "../chat_serv/viewer/voice", name), "utf8");
 const read = (name) => fs.readFileSync(path.join(WEB, name), "utf8");
 
 function worklet(rate, outRate = 16000) {

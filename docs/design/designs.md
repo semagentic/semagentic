@@ -316,10 +316,11 @@ an interactive HTML view, or a static image. `ChannelSpec.rendering` is
 a workflow's input. Both node start paths, `GraphRunner._start_runtime` and the
 interactive session, put that answer in `AgentConfig.rendering`, which is
 supervisor-owned like `working_dir`. The runtime turns it into a *Showing
-visuals* section of the node's system prompt, telling the model which of two
-such tools to call. So an author can grant every tool a server has, and the
-model picks the one the channel can show. The mode names are in
-`graph/rendering.py` because both sides import them.
+visuals* section in both typed and live voice prompts. When the author grants
+both image and interactive tools, this section tells the model which one
+the channel can show. Only the browser knows whether a visitor opened a
+view, so the model must avoid claiming that a map is visible. The supervisor
+and runtime share the mode names in `graph/rendering.py`.
 
 It is in the system prompt rather than added to each message by the relay. A
 conversation's channel does not change, so the section is fixed for the
@@ -347,11 +348,12 @@ it, and the `invoke` reply carries only `{"id": …}`. The id rides the tool-res
 event as an app sidecar, not as provider content. The runtime removes the
 sidecar from model history after emitting the event.
 
-The supervisor reads nothing off the event's `app` but that id.
-`with_gateway_app()` in `supervisor/runner.py` runs on every event in both turn
-loops, `GraphRunner` and `Session.run_turn`. It takes the snapshot with
-`take_mcp_app` over the gateway's control pipe, for the node's own session id,
-and puts the gateway's copy on the event it sends on. A child supervisor makes
+The supervisor reads only the id from the event's `app`. Workflow runs
+and single-task tests pass both typed and voice tool results through
+`with_gateway_app()` in `supervisor/runner.py`. It takes the snapshot with
+`take_mcp_app` over the gateway's control pipe, using the session ID of
+the node that started the turn or call. The supervisor forwards the gateway
+copy before the turn's output can publish a map. A child supervisor makes
 that call through root. The method is on the pipe, not the socket, because the
 sandbox holds the id. The call does no network work, so it does not hold up the
 pipe. An `app` with no id, or on any event that is not a successful tool result,
@@ -1022,7 +1024,7 @@ the chat server with code `incompatible_version` and the relay with a failed
 channel (`plugins.chat_server.incompatible_version`). Any other version is
 compatible, because within a major version the protocol only grows and each
 side ignores fields it does not know. So the ready-made chat server carries
-Semagentic's version too: `PROTOCOL_VERSION` in `chat_serv/app.py` and in its chat
+Semagentic's version too: `PROTOCOL_VERSION` in `chat_serv/core/app.py` and in its chat
 page. A test and the release workflow's version check keep all four equal.
 
 **The chat server channel's cursor is a message id of one chat server.** The first external request
@@ -1079,13 +1081,28 @@ so a chat stops counting when it goes idle. The check runs on the relay's event
 thread, and an event woken in a chat meanwhile is not admitted through it, so
 the count can pass the cap by the chats an event started.
 
-**The chat server is not part of the package.** The ready-made one is
-`chat_serv/` at the top of the repository: a WSGI application, its chat
-page, and a command that runs it and makes its token. It uses Python's
-standard library and SQLite only. It is not in the wheel, and it imports
-nothing from `semagentic`, nor `semagentic` from it, because the two meet only
-through the protocol and a store runs one without the other.
-Its message ids keep the protocol's rules through SQLite: `AUTOINCREMENT` never
+**The two hosting modes share a protocol and a store.** The wheel includes
+`chat_serv/`. Its Python modules use the standard library and SQLite and
+never import `semagentic`. The relay uses the HTTP protocol and never
+imports the server. Both hosting modes run the same `core/` API and serve
+`shared/semagentic-chat.js` at the same path under their respective prefixes.
+
+Root owns one built-in service per served project. `root/chat/hosting.py`
+manages its container, visitor listener and private relay connection,
+and `root/chat/preview.py` handles the editor preview. `root/chat/sharing.py`
+chooses a `SharingProvider` and scopes its credentials by project path and
+instance ID outside the project. The provider manages the hostname and
+tunnel. It receives only the visitor port. A conversation ending leaves
+the service available to other visitors.
+
+The [website ZIP](../../chat_serv/README.md) is built from an explicit
+file list in `sh/build/chat_server.py`. It includes the external service,
+protocol, store, browser script, demo and quick tunnel helper. The managed
+server, viewer, permanent sharing provider and project code stay on the
+Semagentic side. The website owner can replace the extracted folder while
+keeping the database and the relay's position.
+
+The store preserves message IDs through SQLite. `AUTOINCREMENT` never
 reuses an id, `latest` comes from `sqlite_sequence` so it survives deletion,
 and every write takes the database's write lock first (`BEGIN IMMEDIATE`), so
 no row becomes visible after a higher id was returned, across processes too.
@@ -1093,7 +1110,7 @@ A visitor's cookie is stored hashed and maps to a chat id that is a different
 random value, so a chat id seen in the install's records opens nothing. The
 chat server is told its public HTTPS address (`--public-url`), checked by the
 install's own rule, and reports the chat server address made from it.
-`serve --demo` without one starts a Cloudflare quick tunnel (`chat_serv/tunnel.py`)
+`serve --demo` without one starts a Cloudflare quick tunnel (`chat_serv/sharing/tunnel.py`)
 and uses its address, so a copy on a developer's machine is reached through
 the egress proxy at a public address, as a real site is. The
 chat page builds every element itself and never parses the workflow's text as
@@ -3858,7 +3875,7 @@ task runs no voice code, and that typed code has no branch for a call:
 | Runtime | `runtime/live.py` | The `call` verb, and dropping call frames outside a call |
 | Gateway | `gateway/live.py` | One method in `_serve_frame`, the grant in `_Sessions` |
 | Root | Parts of `conversations.py` | A `call` field on a pending pass, like `chain` and `wake` |
-| Page | `web/voice.js` and `chat_serv/static/call.js` | Call controls with shared `voice-audio.js` and `voice-worklet.js` |
+| Page | `web/voice.js` and `chat_serv/viewer/voice/call.js` | Call controls with shared `voice-audio.js` and `voice-worklet.js` |
 
 **A call is one pass, and each spoken exchange is one turn.** A turn is the same thing
 it is for a typed node: one round of a node's work, with its output collected at the
@@ -4556,6 +4573,10 @@ semagentic/
     memory.py       whose memory a message is, the binding to one task, the
                     editor's memory requests, and Forget visitor
     compaction.py   compact each user's memory and rebuild its index
+    chat/           project-wide built-in chat
+      hosting.py    container, visitor port and private relay connection
+      preview.py    Chat viewer and API on the editor's forwarded port
+      sharing.py    provider selection and project-scoped credential location
   supervisor/       session lifecycle, launchers, gateway process, log writing
     server.py       the process: the accept loop, the gateway it owns, stopping
     dispatcher.py   the client seam: reading a connection, routing every verb
@@ -4564,8 +4585,6 @@ semagentic/
     runner.py       scheduling a graph, and carrying data along its edges
     call.py         a voice call, and the runner of a workflow that can hold one
     settings.py     settings.yaml: the settings this install runs with
-    builtin_chat.py   the built-in chat container, sharing port and private relay socket
-    chat_preview.py   Chat viewer and API on the editor's forwarded port
     proxy_process.py  the egress proxy container: its lifetime, the session
                     file it is read from, and one network per node run
     models.py       the curated model ids, and last_models.json: what this install ran
@@ -4646,6 +4665,13 @@ docs/
   design/           this file, the architecture doc, its diagrams and PDF build
   user/             the user guide
 tools/              keychain import, log-to-CSV
-chat_serv/          the bundled chat server and standalone website distribution
+chat_serv/          standard-library chat server
+  core/             visitor and relay protocol, identity and SQLite
+  external/         website service, commands and optional demo
+  builtin/          managed socket server, voice, maps and Docker Desktop bridge
+  shared/           website bubble and shared browser code
+  viewer/           built-in viewer, settings, voice, maps and vendor files
+  sharing/          provider interface, Cloudflare implementation and quick tunnels
+  examples/         custom website bubble
 tests/
 ```

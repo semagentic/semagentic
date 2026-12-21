@@ -1627,6 +1627,8 @@ Signed-in visitors can also click **Sign out** to end their session in
 this browser.
 
 Click **Open interactive map** in a reply to see the map on the left.
+During a voice call, look for the same button in the written reply.
+The agent cannot see whether your browser opened the map.
 On a phone in portrait orientation, the map opens above the conversation.
 You can [explore the map](#interactive-maps-from-mcp-servers) while you type
 or talk. Opening a different map replaces the one on display. Each map
@@ -1770,28 +1772,42 @@ same site at `/chat/api` to collect messages and deliver replies.
 
 - You need a server you can install programs on, with Python 3.10 or later.
 - The website must already be served over HTTPS, here by nginx. Another web
-  server works the same way; the chat server's
-  [README](../../chat_serv/README.md) has the details.
+  server can forward the same paths. See the
+  [website guide](../../chat_serv/README.md) for details.
 - You need permission to run a Python service and configure forwarding
   for `/chat/`. If your hosting plan doesn't allow that, use
   [built-in hosting](#built-in-hosting) for testing.
 
-**1. Copy the chat server code to your server**
+**1. Download the website chat server**
 
-Copy the `chat_serv` folder from the Semagentic repository to `/srv/chat_serv` on the
-server.
+Choose `semagentic-chat-server-<version>.zip` from the matching
+[Semagentic release](https://github.com/semagentic/semagentic/releases).
+The [website guide](../../chat_serv/README.md#set-it-up) also covers building
+the ZIP from source. Transfer that one file to your host and extract it,
+using your downloaded filename.
+
+```bash
+python3 -m zipfile -e semagentic-chat-server-0.1.0.zip /srv
+```
+
+This creates `/srv/chat_serv/`. The service uses Python's standard library
+and serves the bubble script itself. Your site can run it without installing
+Semagentic, Docker or Cloudflare. Use a dedicated service account, called
+`semagentic-chat` here. Give it read access to the code and a private,
+writable directory at `/srv/chat-data/`. Keep both outside the web root.
+Run the Python commands below as that account.
 
 **2. Start it once, and save the token and the address**
 
 ```
 cd /srv
-python3 -m chat_serv serve --database /srv/chats.sqlite3 --port 8080 \
+python3 -m chat_serv serve --database /srv/chat-data/chats.sqlite3 --port 8080 \
     --public-url https://shop.example --trust-forwarded-for
 ```
 
 | Part | What it is |
 | --- | --- |
-| `--database /srv/chats.sqlite3` | The file the chats are kept in. It is made on the first start. |
+| `--database /srv/chat-data/chats.sqlite3` | The file the chats are kept in. It is made on the first start. |
 | `--port 8080` | Where the chat server listens. Only the server itself can reach it there; visitors reach it through the website. |
 | `--public-url https://shop.example` | The website's address, so it can tell you its own full address. |
 | `--trust-forwarded-for` | Count visitors by their own address, which nginx passes along in step 4. Its limit of 30 new chats an hour from one address needs it. |
@@ -1810,7 +1826,7 @@ To make a new token later, such as when the old one is lost, run
 `make-token` in `/srv`:
 
 ```
-python3 -m chat_serv make-token --database /srv/chats.sqlite3
+python3 -m chat_serv make-token --database /srv/chat-data/chats.sqlite3
 ```
 
 The new token appears once and replaces the old one immediately. The chat
@@ -1829,8 +1845,9 @@ Description=Semagentic chat server
 After=network.target
 
 [Service]
+User=semagentic-chat
 WorkingDirectory=/srv
-ExecStart=/usr/bin/python3 -m chat_serv serve --database /srv/chats.sqlite3 --port 8080 --public-url https://shop.example --trust-forwarded-for
+ExecStart=/usr/bin/python3 -m chat_serv serve --database /srv/chat-data/chats.sqlite3 --port 8080 --public-url https://shop.example --trust-forwarded-for
 Restart=on-failure
 
 [Install]
@@ -1911,14 +1928,15 @@ README's "Try it on your own machine" has the steps.
 
 **Looking after it**
 
-- Keep the chat server running. When Semagentic publishes a newer `chat_serv`
-  folder, copy it over the old one and restart the chat server. It keeps working
-  with any install of the same major version, such as any two 0.x versions.
-- The chats are your customers' messages, in `/srv/chats.sqlite3`. Decide
+- For an [upgrade](../../chat_serv/README.md#upgrade-the-service), stop the
+  service, back up the data directory and replace only `/srv/chat_serv/`
+  with the folder from the new ZIP. Restart with the same database path,
+  token and API address. The relay and server need the same major protocol version.
+- The chats are your customers' messages, in `/srv/chat-data/chats.sqlite3`. Decide
   who may read the file. Messages are deleted 30 days after they are sent;
   add `--retention-days` to the command to change that.
 - Keep the token secret. If it leaks, make a new one: in `/srv`, run
-  `python3 -m chat_serv make-token --database /srv/chats.sqlite3`. The old one
+  `python3 -m chat_serv make-token --database /srv/chat-data/chats.sqlite3`. The old one
   stops working, and the Semagentic owner needs the new one.
 - Where the law asks for it, tell visitors they are talking to an automated
   assistant. `data-greeting` is one place to say so.
@@ -2028,7 +2046,7 @@ with a short note it signs.
 1. In `/srv`, make the secret the notes are signed with:
 
    ```
-   python3 -m chat_serv make-identity-secret --database /srv/chats.sqlite3
+   python3 -m chat_serv make-identity-secret --database /srv/chat-data/chats.sqlite3
    ```
 
    It prints the secret. Store it on your website's server as you would a

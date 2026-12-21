@@ -6,15 +6,15 @@ import json
 
 import pytest
 
-from chat_serv.app import Config, HttpError, PROTOCOL_VERSION, VERSION_HEADER
-from chat_serv.builtin import BuiltinServer, BuiltinStore, preview_app, public_app
-from chat_serv.content import ContentRequests
+from chat_serv.core.app import Config, HttpError, PROTOCOL_VERSION, VERSION_HEADER
+from chat_serv.builtin.server import BuiltinServer, BuiltinStore, preview_app, public_app
+from chat_serv.builtin.content import ContentRequests
 from semagentic.mcp import tools as gateway
 from semagentic.mcp.admin import McpAdmin
 from semagentic.mcp.apps import MAPBOX_APP_URI, MAPBOX_ENDPOINT, app_context, visitor_data
 from semagentic.mcp.spec import McpServerSpec, normalize_tools, tools_hash
 from semagentic.mcp.store import approve_server, remove_server, write_server
-from semagentic.relay.message import InboundMessage
+from semagentic.relay.message import InboundMessage, OutboundMessage
 from semagentic.root.conversations import ConversationSupervisors
 from semagentic.runtime.errors import EigenError, ToolError
 from support import declare_graph
@@ -24,6 +24,45 @@ from test_root_conversations import FakeProcess, FakeRelay
 
 KEY = "m_" + "a" * 32
 CHAT = "~c_" + "1" * 16
+
+
+def test_voice_reply_publishes_the_calling_nodes_gateway_map_to_its_visitor():
+    from test_voice_runner import Running, _wait_for
+
+    declare_graph({"front": {"can_interact": True, "config": {"model": "gemini-3.8-live"}}}, input="chat_server")
+    relay = FakeRelay()
+    root = ConversationSupervisors(service=lambda *args: {}, relay=relay, process_factory=FakeProcess)
+    root.interactive_maps = True
+    root.submit(InboundMessage("chat_server", CHAT, CHAT, "1", "Voice call", starts_call=True),
+                "front:input", call="front")
+    child = FakeProcess.instances[-1]
+    run = Running()
+    saved = {"tool": NAME, "uri": MAPBOX_APP_URI, "result": {"summary": "Route"}, "resources": {}}
+    taken = []
+
+    def take(session_id, app_id, rid):
+        taken.append((session_id, app_id))
+        return saved
+
+    def deliver(node, event):
+        child.on_event({"type": "workflow_event", "event": {"event": {**event, "node": node}}})
+
+    run.gateway.take_mcp_app = take
+    run.runner.send = deliver
+    run.start_call()
+    try:
+        run.world.calls.put({"type": "tool_result", "name": NAME, "is_error": False,
+                             "app": {"id": "route", "result": "untrusted"}})
+        run.emit("Directions", port="output")
+        run.end_turn()
+        assert _wait_for(lambda: any(isinstance(item, OutboundMessage) for item in relay.sent))
+        [reply] = [item for item in relay.sent if isinstance(item, OutboundMessage)]
+        assert taken == [(run.world.sessions["front"], "route")]
+        [key] = reply.maps
+        assert reply.conversation == CHAT and root.visitor_map(CHAT, key) == saved
+    finally:
+        run.hang_up()
+        root.close()
 
 
 def test_only_published_maps_of_the_interactive_task_can_be_opened():

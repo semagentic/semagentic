@@ -70,9 +70,9 @@ def asset_for(path: str) -> Optional[Tuple[bytes, str]]:
         return None
     name, content_type = route
     try:
-        if name in ("mcp-apps.js", "voice-audio.js", "voice-worklet.js"):
-            from chat_serv.app import STATIC_DIR
-            return (STATIC_DIR / name).read_bytes(), content_type
+        if name in ("voice-audio.js", "voice-worklet.js"):
+            from chat_serv.viewer.assets import asset
+            return asset(path)[0], content_type
         return (_ASSETS / name).read_bytes(), content_type
     except OSError:
         # An install missing one of its own files, or holding one it cannot

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from semagentic.config import AgentConfig
 from semagentic.graph.layout import read_history
 from semagentic.graph.spec import Edge, GraphSpec, NodeSpec, VoiceSpec
 from semagentic.graph.workflow_settings import WorkflowSettings
@@ -18,7 +19,7 @@ from semagentic.runtime.errors import EigenError, FatalError, GatewayClientError
 from semagentic.runtime.agent import Agent
 from semagentic.runtime.gateway_catalog import GatewayToolCatalog
 from semagentic.runtime.live import SHUT_DOWN, LiveCall, _call_instructions
-from semagentic.runtime.server import RuntimeServer
+from semagentic.runtime.server import RuntimeServer, _VISUALS
 from semagentic.runtime.tools import ToolRegistry
 from semagentic.runtime import live_providers
 from semagentic.runtime.live_providers import Audio, Heard, LiveProvider, Ready, Said, ToolCall, TurnComplete
@@ -115,7 +116,7 @@ class Rig:
         runtime = runtime or SimpleNamespace(
             memory_context=lambda rid: "",
             spec=_spec(**(voice or {})),
-            cfg=SimpleNamespace(working_dir=str(tmp_path), published_dirs={}, publish_dir=""),
+            cfg=AgentConfig(working_dir=str(tmp_path)),
             node=SimpleNamespace(agent=self.agent, history=lambda: [m.to_wire() for m in self.agent.history]),
         )
         self.call = LiveCall(1, runtime, self.stdin, self._send, self._open)
@@ -195,6 +196,18 @@ def test_setup_names_the_model_and_tools_and_asks_for_transcripts(tmp_path):
     assert "additionalProperties" not in declared["Emit"]["parameters"]
     assert declared["Emit"]["behavior"] == "NON_BLOCKING"
     rig.end()
+
+
+@pytest.mark.parametrize("mode", ["html", "static"])
+def test_a_call_uses_the_channels_visual_instructions(tmp_path, mode):
+    rig = Rig(tmp_path, FakeAgent([_tool("Emit"), _tool("render_map_tool")]))
+    rig.call.runtime.cfg.rendering = mode
+    rig.start()
+    try:
+        prompt = rig.first().next("setup")["systemInstruction"]["parts"][0]["text"]
+        assert {key for key, instructions in _VISUALS.items() if instructions in prompt} == {mode}
+    finally:
+        rig.end()
 
 
 def test_a_call_includes_the_visitors_granted_memory_context(tmp_path):

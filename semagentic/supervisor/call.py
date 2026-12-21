@@ -46,7 +46,7 @@ from ..graph.layout import outbox_dir
 from ..graph.spec import NodeSpec
 from ..runtime.errors import EigenError, GraphError
 from ..runtime.live_providers import live_provider_class
-from .runner import GraphRunner, NodeRuntime, _payload_beside
+from .runner import GraphRunner, NodeRuntime, _payload_beside, with_gateway_app
 from .workspace import node_workspace, prepare_node_workspace, queue_root
 
 # How many frames may wait to go to the runtime. Audio beyond this is dropped, so a
@@ -200,6 +200,7 @@ class Call(_CallLine):
                 elif kind == "call_over":
                     self.send({"rid": self.rid, "method": "call_end"})
                 else:
+                    event = with_gateway_app(event, self.runner.gateway, runtime.session_id, self.rid)
                     self.runner.send(name, event)
             self._close()
             self._finish_turn(last=True)

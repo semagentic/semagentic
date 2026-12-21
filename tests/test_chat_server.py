@@ -21,9 +21,10 @@ sys.path.insert(0, str(REPO))
 
 import pytest  # noqa: E402
 
-from chat_serv.app import COOKIE_NAME, PROTOCOL_VERSION, Config, check_public_url, make_app  # noqa: E402
+from chat_serv.core.app import COOKIE_NAME, PROTOCOL_VERSION, check_public_url  # noqa: E402
+from chat_serv.external.server import Config, make_app  # noqa: E402
 from semagentic import __version__  # noqa: E402
-from chat_serv.store import Store  # noqa: E402
+from chat_serv.core.store import Store  # noqa: E402
 from semagentic.relay.channel_http import ChannelHttp  # noqa: E402
 from semagentic.relay.message import OutboundImage, OutboundMessage  # noqa: E402
 from semagentic.relay.plugins import chat_server as chat_server_mod  # noqa: E402
@@ -363,7 +364,7 @@ def test_a_caller_of_the_same_major_version_is_served_and_any_other_refused(tmp_
 
 
 def test_the_chat_server_and_its_page_speak_the_protocol_of_the_semagentic_release_they_ship_in():
-    page = (REPO / "chat_serv" / "static" / "semagentic-chat.js").read_text(encoding="utf-8")
+    page = (REPO / "chat_serv" / "shared" / "semagentic-chat.js").read_text(encoding="utf-8")
 
     assert PROTOCOL_VERSION == __version__
     assert f'const PROTOCOL_VERSION = "{PROTOCOL_VERSION}";' in page
@@ -534,7 +535,7 @@ def _fake_cloudflared(tmp_path, body: str) -> list:
 
 
 def test_a_quick_tunnel_gives_the_address_cloudflared_prints_and_is_stopped_on_close(tmp_path):
-    from chat_serv.tunnel import open_tunnel
+    from chat_serv.sharing.tunnel import open_tunnel
 
     command = _fake_cloudflared(tmp_path, f"import sys, time\nsys.stderr.write({CLOUDFLARED_BANNER!r})\n"
                                           "sys.stderr.flush()\ntime.sleep(60)\n")
@@ -552,7 +553,7 @@ def test_a_quick_tunnel_gives_the_address_cloudflared_prints_and_is_stopped_on_c
     ("import time\ntime.sleep(60)\n", "no address after"),
 ])
 def test_a_tunnel_that_gives_no_address_says_why_and_leaves_nothing_running(tmp_path, body, why):
-    from chat_serv.tunnel import TunnelError, open_tunnel
+    from chat_serv.sharing.tunnel import TunnelError, open_tunnel
 
     with pytest.raises(TunnelError, match=why):
         open_tunnel(8090, command=_fake_cloudflared(tmp_path, body), timeout=1)
@@ -565,7 +566,7 @@ def test_a_tunnel_that_gives_no_address_says_why_and_leaves_nothing_running(tmp_
     ("Darwin", "x86_64", None),
 ])
 def test_a_missing_cloudflared_is_refused_with_how_to_get_it(tmp_path, monkeypatch, system, machine, asset):
-    from chat_serv import tunnel
+    from chat_serv.sharing import tunnel
 
     monkeypatch.setattr(tunnel.shutil, "which", lambda name: None)
     monkeypatch.setattr(platform, "system", lambda: system)
@@ -600,7 +601,7 @@ def test_serve_stops_when_the_demo_tunnel_cannot_start_and_makes_no_token_it_cou
     ("https://Chat.Example.net/", "/help/chat/", "https://chat.example.net/help/chat/demo"),
 ])
 def test_serve_prints_the_public_demo_page_url(tmp_path, capsys, monkeypatch, public_url, prefix, demo_url):
-    from chat_serv import __main__ as cli
+    from chat_serv.external import server as cli
 
     monkeypatch.setattr(cli._ThreadingServer, "serve_forever", lambda self: None)
     monkeypatch.setattr(cli, "open_tunnel", lambda port, cloudflared: SimpleNamespace(

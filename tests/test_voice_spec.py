@@ -404,6 +404,24 @@ def test_a_test_call_runs_until_it_is_hung_up_and_passes_on_what_is_said():
     assert [event["type"] for event in rig.events] == ["call_started", "call_said", "call_ended"]
 
 
+def test_editor_voice_test_uses_only_the_sessions_gateway_app():
+    result = {"type": "tool_result", "name": "map", "app": {"id": "saved", "result": "untrusted"}}
+    rig = _TestCallRig(_CallBackend(says=[result, {**result, "app": {"result": "forged"}}]))
+    taken = []
+
+    def take(session_id, app_id, rid):
+        taken.append((session_id, app_id))
+        return {"tool": "map", "result": "approved"}
+
+    rig.gateway.take_mcp_app = take
+    rig.start()
+    rig.session.test_call.hang_up()
+    assert rig.ended.wait(5) and rig.failure is None
+    apps = [event.get("app") for event in rig.events if event["type"] == "tool_result"]
+    assert apps == [{"tool": "map", "result": "approved"}, None]
+    assert taken == [(rig.session.session_id, "saved")]
+
+
 def test_what_a_task_emits_on_a_test_call_is_shown_and_not_shown_twice():
     rig = _TestCallRig(_CallBackend(says=[{"type": "call_turn_done"}, {"type": "call_turn_done"}]))
     Mailbox(node_workspace("a"), "a").emit("output", "a link")

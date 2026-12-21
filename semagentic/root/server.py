@@ -55,7 +55,6 @@ from ..supervisor.backends import (
     build_backend,
     gateway_bind_host_for,
 )
-from ..supervisor.builtin_chat import BuiltinChat
 from ..supervisor.channel_driver import ChannelDriver
 from ..supervisor.channel_store import (
     channel_problems, create_invite, ensure_channel, read_channel_config, read_channel_state,
@@ -85,6 +84,8 @@ from ..graph.problems import Problem
 from ..graph.spec import GraphSpec
 from ..graph.workflow_settings import Schedule
 from . import recurrence
+from .chat.hosting import BuiltinChat
+from .chat.sharing import sharing_provider
 from .conversations import ConversationSupervisors, scheduled_message
 from .events import EventDelivery
 from .compaction import Compactor, compaction_schedule
@@ -1209,7 +1210,7 @@ def serve_clients(
     last shut down. ``status_file`` is kept current while the project is served.
     """
     print("Preparing project...", file=sys.stderr, flush=True)
-    builtin_chat = BuiltinChat()
+    builtin_chat = BuiltinChat(sharing_provider())
     listener = SupervisorListener(address, token=token, allowed_origins=allowed_origins,
                                   visitor_handler=builtin_chat.visitor_response)
     # Root does not retain a process-wide log. Conversation transport entries

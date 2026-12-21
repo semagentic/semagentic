@@ -12,13 +12,13 @@ import threading
 import time
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
-from .app import (
+from ..core.app import (
     ChatServer, Config, HttpError, Identity, MAX_REPLY_BODY_BYTES, PROTOCOL_VERSION, VERSION_HEADER,
     _body, _cookie_value, _json, protocol_major,
 )
-from .assets import FILES, asset
+from ..core.store import Store, _hash
+from ..viewer.assets import FILES, asset
 from .content import ContentRequests
-from .store import Store, _hash
 from .voice import Calls
 
 SESSION_SECONDS = 86400
@@ -338,7 +338,3 @@ def main():
             else:
                 _login(store, command)
             print("ready", flush=True)
-
-
-if __name__ == "__main__":
-    main()

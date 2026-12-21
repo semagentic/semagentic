@@ -11,8 +11,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from chat_serv.app import Config
-from chat_serv.builtin import BuiltinServer, BuiltinStore, _Handler, _Server, public_app, relay_app
+from chat_serv.core.app import Config
+from chat_serv.builtin.server import BuiltinServer, BuiltinStore, _Handler, _Server, public_app, relay_app
 from semagentic.relay.message import InboundMessage
 from semagentic.relay.spec import default_channel_spec
 from semagentic.relay.voice import VisitorCalls

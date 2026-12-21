@@ -6,6 +6,17 @@ from dataclasses import dataclass
 from typing import Protocol
 
 
+class SharingError(Exception):
+    """An operator-facing provider failure with a stable code."""
+
+    def __init__(self, message: str, *, code: str):
+        super().__init__(message)
+        self.code = code
+
+    def as_reply(self) -> dict[str, str]:
+        return {"error": str(self), "code": self.code}
+
+
 @dataclass(frozen=True)
 class SharingStatus:
     provider: str

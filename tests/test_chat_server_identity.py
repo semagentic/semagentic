@@ -10,8 +10,8 @@ import time
 
 import pytest
 
-from chat_serv.app import read_identity_note
-from chat_serv.store import Store
+from chat_serv.core.app import read_identity_note
+from chat_serv.core.store import Store
 from semagentic.relay.plugins.chat_server import MAX_ACCOUNT_CHARS, chat_server_message
 from test_chat_server import ChatServer, Visitor
 
@@ -69,7 +69,7 @@ def test_a_good_note_names_its_account_and_email():
     (signed_note("s3cret", "acct-1"), None, "no_identity_secret"),
 ])
 def test_a_bad_note_is_refused(note, secret, code):
-    from chat_serv.app import HttpError
+    from chat_serv.core.app import HttpError
 
     with pytest.raises(HttpError) as refused:
         read_identity_note(note, secret, time.time())

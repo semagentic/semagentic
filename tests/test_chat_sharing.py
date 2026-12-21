@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 import time
@@ -13,11 +14,11 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from semagentic.home import project_root
+from chat_serv.sharing.provider import SharingError, SharingStatus
+from semagentic.home import project_root, set_project
+from semagentic.root.chat.hosting import BuiltinChat
+from semagentic.root.chat.sharing import sharing_provider
 from semagentic.runtime.errors import EigenError
-from semagentic.supervisor.builtin_chat import BuiltinChat
-from semagentic.supervisor.chat_sharing import SharingStatus
-from semagentic.supervisor.cloudflare import Cloudflare
 from test_session_lifetime import _Server, _close
 
 
@@ -77,7 +78,7 @@ def finish(complete):
     for _ in range(100):
         try:
             return complete()
-        except EigenError as error:
+        except (EigenError, SharingError) as error:
             if error.code != "supervisor.cloudflare.authorization_pending":
                 raise
             time.sleep(0.02)
@@ -127,7 +128,7 @@ def test_editor_authorization_is_private_and_does_not_publish(operator, monkeypa
 
 
 def test_reopen_uses_only_saved_tunnel_and_new_visitor_port(operator):
-    chat = BuiltinChat()
+    chat = BuiltinChat(sharing_provider())
     (operator / "authorized").touch()
     try:
         setup = chat.configure("chat.example.com")
@@ -136,7 +137,7 @@ def test_reopen_uses_only_saved_tunnel_and_new_visitor_port(operator):
         url = chat.public_url
         chat.close()
         (operator / "authorized").unlink()
-        chat = BuiltinChat()
+        chat = BuiltinChat(sharing_provider())
         assert not chat.status()["public_url"]
         chat.publish("permanent", hostname=chat.status()["hostname"])
         assert chat.public_url == url
@@ -154,14 +155,42 @@ def test_reopen_uses_only_saved_tunnel_and_new_visitor_port(operator):
         assert "tunnel-secret" not in str(failed.value)
         assert chat.remote is None and not chat.status()["public_url"]
         chat.disconnect("chat.example.com")
-        assert not BuiltinChat().status()["hostname"]
+        assert not BuiltinChat(sharing_provider()).status()["hostname"]
         assert not list((operator / ".cloudflared").rglob("*.json"))
     finally:
         chat.close()
 
 
+def test_copying_a_project_does_not_grant_its_permanent_address(operator):
+    original = project_root()
+    provider = sharing_provider()
+    (operator / "authorized").touch()
+    setup = provider.configure("chat.example.com")
+    finish(lambda: provider.finish(setup["setup_id"]))
+    copy = shutil.copytree(original, operator / "copy")
+    try:
+        set_project(copy)
+        copied = BuiltinChat(sharing_provider())
+        assert not copied.status()["hostname"]
+        with pytest.raises(EigenError):
+            copied.publish("permanent", hostname="chat.example.com")
+        assert not (operator / "ingress").exists()
+    finally:
+        set_project(original)
+    assert sharing_provider().status().hostname == "chat.example.com"
+
+
+def test_project_cannot_contain_the_providers_credentials(operator, monkeypatch):
+    monkeypatch.setenv("HOME", str(project_root()))
+    with pytest.raises(EigenError) as rejected:
+        BuiltinChat(sharing_provider()).configure("chat.example.com")
+    assert rejected.value.code == "supervisor.cloudflare.unsafe_directory"
+    assert not (operator / "workspace").exists()
+    assert not (project_root() / ".cloudflared").exists()
+
+
 def test_cancel_and_dns_conflict_leave_no_credentials_or_public_grant(operator):
-    provider = Cloudflare()
+    provider = sharing_provider()
     try:
         setup = provider.configure("https://example.com/")
         assert setup["hostname"] == "example.com"
@@ -170,7 +199,7 @@ def test_cancel_and_dns_conflict_leave_no_credentials_or_public_grant(operator):
         (operator / "authorized").touch()
         (operator / "conflict").touch()
         setup = provider.configure("chat.example.com")
-        with pytest.raises(EigenError) as failed:
+        with pytest.raises(SharingError) as failed:
             finish(lambda: provider.finish(setup["setup_id"]))
         assert failed.value.code == "supervisor.cloudflare.route_failed"
         assert "account-authority" not in str(failed.value)
@@ -185,8 +214,8 @@ def test_cancel_and_dns_conflict_leave_no_credentials_or_public_grant(operator):
                                   "https://chat.example.com/a", "chat.example.com:8080", "*.example.com",
                                   "--config", "test.trycloudflare.com", "chat.example.com?admin"])
 def test_invalid_hostname_never_starts_authorization(operator, bad):
-    with pytest.raises(EigenError) as rejected:
-        Cloudflare().configure(bad)
+    with pytest.raises(SharingError) as rejected:
+        sharing_provider().configure(bad)
     assert rejected.value.code == "supervisor.cloudflare.invalid_hostname"
     assert not (operator / "workspace").exists()
 

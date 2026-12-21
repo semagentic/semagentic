@@ -132,7 +132,7 @@ redeem an invite in that same chat and resend their message without a
 restart. Only the new message reaches the workflow.
 
 **Chat viewer.** Both visitor listeners use the exact asset list and
-policies in `chat_serv/assets.py`. The standalone page loads the shared
+policies in `chat_serv/viewer/assets.py`. The standalone page loads the shared
 Markdown, message, keyboard and polling code in `semagentic-chat.js` with
 `data-core`. Its entry point is `visitor.js`. It exchanges sign-in codes,
 handles account changes across tabs and mounts content handlers according
@@ -189,8 +189,10 @@ uses the same `in_reply_to` guard as images. The server stores the unique
 ID and fallback text. Listings return both. The browser never supplies
 a resource URI, tool name, node or job ID to the server.
 
-1. Root records up to four gateway-verified render results for the interactive
-   task in a turn. Its next open `output` publishes them. An unfinished
+1. For both typed turns and voice calls, the supervisor resolves the
+   runtime's map ID through the gateway using the calling task's session.
+   Root records up to four verified renders per turn for the interactive
+   task. Its next open `output` publishes them. An unfinished
    turn, an internal task result or a result without a reply publishes nothing.
 2. Opening a map requests `GET api/visitor/content/<id>` with the protocol
    header and chat cookies. The server verifies identity, ownership and
@@ -1229,31 +1231,38 @@ bubble adds one request every 2 seconds. A closed one adds one a minute.
 ## Decisions still open
 
 1. **A ready-made chat server in another language, and how developers get it.**
-   The Python implementation ships in the wheel as `chat_serv/`. It runs as-is only on hosts that run Python. PHP runs on more
-   small-business hosting. Developers get it today by copying the folder.
+   The [website download](../../chat_serv/README.md) requires Python with SQLite.
+   A PHP service could use the same HTTP protocol on hosts that only run PHP.
 2. **How long the ready-made chat server keeps chats.** 30 days is a guess.
 
 ## Status
 
 **Built:**
 
-- `supervisor/builtin_chat.py` owns the container, loopback forwarding,
-  sharing and login commands. `chat_serv/builtin.py` serves those connections.
+- `semagentic/root/chat/hosting.py` owns the project container, loopback
+  forwarding, sharing and login commands. `preview.py` handles the editor
+  connection. `sharing.py` supplies the provider in `chat_serv/sharing/`
+  with a project-specific credential location. `chat_serv/builtin/server.py`
+  accepts connections on the three private sockets.
 - In Semagentic: the `chat_server` channel in `relay/spec.py`, `CHAT_SERVER_TOKEN` in
   `secrets.py`, `relay/plugins/chat_server.py`, the size limit in
   `relay/channel_http.py`, the two root requests, the start check, the cap in
   `supervisor/channel_driver.py`, the project file keys, and the editor's Web
   chat panel.
-- In `chat_serv/`: the API endpoints (`app.py`), the SQLite store
-  (`store.py`), the chat page (`static/semagentic-chat.js`), a demo page, the
-  `serve`, `make-token` and `make-identity-secret` commands, and the identity
-  note with one identity per chat.
-  `serve --demo` without `--public-url` starts a Cloudflare quick tunnel
-  (`tunnel.py`), so a copy on one's own machine is reached the real way,
-  through the install's egress proxy, at a public HTTPS address.
+- `chat_serv/core/` holds the WSGI protocol, identity checks and SQLite store.
+  Both servers use `shared/semagentic-chat.js`. The managed server also
+  serves the viewer assets from `viewer/`.
+- `chat_serv/external/` implements the website service, demo, `serve`,
+  `make-token` and `make-identity-secret`. For `serve --demo` without a
+  public URL, `sharing/tunnel.py` opens a temporary Cloudflare tunnel.
+  `sh/build/chat_server.py` packages just the website files, instructions,
+  example and licenses for [external setup](../../chat_serv/README.md).
 
 **Tests:**
 
+- `tests/test_chat_distribution.py` replaces the unpacked website code
+  between a message and its reply, using the same database and the
+  public protocol across restarts.
 - `tests/test_builtin_chat.py` covers the browser, relay process, hosting
   changes, account isolation, limits and visitor-only publishing.
 - `tests/test_relay_chat_server.py`: the plugin against a fake `ctx.http`, and the

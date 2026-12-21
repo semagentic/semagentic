@@ -318,7 +318,7 @@ class LiveCall:
         cfg = self.runtime.cfg
         files = {"published_dirs": cfg.published_dirs, "publish_dir": cfg.publish_dir} if has_tools else {}
         parts = [
-            build_system_prompt(self.spec.prompt, names, memory=self._memory, **files),
+            build_system_prompt(self.spec.prompt, names, rendering=cfg.rendering, memory=self._memory, **files),
             _call_instructions(self.spec, has_tools),
         ]
         if self._memory:
