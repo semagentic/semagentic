@@ -14,7 +14,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
 from ..core.app import (
     ChatServer, Config, HttpError, Identity, MAX_REPLY_BODY_BYTES, PROTOCOL_VERSION, VERSION_HEADER,
-    _body, _cookie_value, _json, protocol_major,
+    _body, _cookie_value, _json, _MESSAGE_ID, protocol_major,
 )
 from ..core.store import Store, _hash
 from ..viewer.assets import FILES, asset
@@ -29,10 +29,27 @@ class BuiltinStore(Store):
 
     def __init__(self, path):
         super().__init__(path)
+        self.activity = {}
         self._db().execute("""CREATE TABLE IF NOT EXISTS logins (
             digest TEXT PRIMARY KEY, account TEXT NOT NULL, kind TEXT NOT NULL, expires INTEGER NOT NULL)""")
         self._db().execute("CREATE INDEX IF NOT EXISTS messages_by_day ON messages (created_at) "
                            "WHERE direction='in' AND NOT ended")
+
+    def set_activity(self, chat, message_id, text):
+        """Keep a single snapshot per active chat, outside its saved messages."""
+        with self.changed:
+            if self.ended_since(chat, message_id):
+                return
+            if text:
+                self.activity[chat] = (secrets.token_hex(8), text)
+            else:
+                self.activity.pop(chat, None)
+            self.changed.notify_all()
+
+    def end_chat(self, chat):
+        with self.changed:
+            self.activity.pop(chat, None)
+            return super().end_chat(chat)
 
     def _db(self):
         if getattr(self._local, "db", None) is None:
@@ -123,7 +140,7 @@ class BuiltinServer(ChatServer):
         return Identity(account)
 
     def _get_chat(self, environ):
-        answer = super()._get_chat(environ)
+        answer = super()._get_chat(environ, activity=lambda chat: self.store.activity.get(chat, ("", "")))
         # A session can be revoked while the request waits for a reply.
         self._identity(environ)
         return answer
@@ -137,6 +154,16 @@ class BuiltinServer(ChatServer):
     def _route(self, environ):
         path = environ["PATH_INFO"].removeprefix(self.prefix + "/api/")
         method = environ["REQUEST_METHOD"]
+        if path == "relay/activity" and method == "POST" and environ.get("semagentic.private"):
+            self._check_token(environ)
+            body = _body(environ)
+            chat, marker, text = body.get("chat"), body.get("in_reply_to"), body.get("text")
+            if (not isinstance(chat, str) or not self.store.chat_exists(chat)
+                    or not isinstance(marker, str) or not _MESSAGE_ID.fullmatch(marker)
+                    or not isinstance(text, str)):
+                raise HttpError(400, "Invalid chat activity.", "bad_activity")
+            self.store.set_activity(chat, int(marker), text)
+            return _json(200, {"version": PROTOCOL_VERSION})
         content = self.interactive_maps and (path == "relay/content" or path.startswith("visitor/content/"))
         call = self.calls and path == "visitor/call"
         if path == "visitor/session" or content or call:

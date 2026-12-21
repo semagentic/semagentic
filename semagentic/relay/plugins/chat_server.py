@@ -128,6 +128,11 @@ class ChatServerChannel(ChannelPlugin):
         if not _CHAT_ID.fullmatch(message.conversation):
             raise ProviderError("a conversation on the chat server channel is named by a chat id", code="plugins.chat_server.conversation_not_chat_id")
         origin = {"in_reply_to": message.reply_to} if _MESSAGE_ID.fullmatch(message.reply_to) else {}
+        if message.activity:
+            if ctx.spec.builtin and origin:
+                self._request("POST", "/relay/activity", timeout=1.0,
+                              body={"chat": message.conversation, "text": message.text, **origin})
+            return
         if ctx.spec.builtin and message.visitor_speech:
             origin["visitor_speech"] = True
         for text in chat_server_chunks(message.text):

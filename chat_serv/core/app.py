@@ -247,18 +247,23 @@ class ChatServer:
         return _json(200, {"version": PROTOCOL_VERSION, "id": str(message_id) if message_id is not None else None},
                      headers)
 
-    def _get_chat(self, environ: dict) -> _Answer:
+    def _get_chat(self, environ: dict, *, activity=None) -> _Answer:
         query = _query(environ)
         after = _after(query)
         chat, headers = self._visitor_chat(environ, self._identity(environ))
         if chat is None:
             # A browser that has never written has no chat. Nothing is made for it.
             return _json(200, {"version": PROTOCOL_VERSION, "items": []}, headers)
+        watching = activity is not None and "activity" in query
         if after is None:
             rows = self.store.chat_recent(chat, RECENT_ROWS)
         else:
-            rows = self._held_open(query, lambda: self.store.chat_after(chat, after, MAX_ROWS_PER_ANSWER))
-        return _json(200, {"version": PROTOCOL_VERSION, "items": [_item(row) for row in rows]})
+            rows = self._held_open(query, lambda: self.store.chat_after(chat, after, MAX_ROWS_PER_ANSWER),
+                                   changed=lambda: watching and activity(chat)[0] != query["activity"][0])
+        answer = {"version": PROTOCOL_VERSION, "items": [_item(row) for row in rows]}
+        if watching:
+            answer["activity_id"], answer["activity"] = activity(chat)
+        return _json(200, answer)
 
     def _visitor_image(self, environ: dict, message_id: str) -> _Answer:
         """An image reply's bytes, for its own chat's visitor only.
@@ -396,8 +401,8 @@ class ChatServer:
         path = self.prefix or "/"
         return f"{COOKIE_NAME}={value}; Path={path}; Max-Age={age}; HttpOnly; Secure; SameSite=Lax"
 
-    def _held_open(self, query: dict, look: Callable[[], List[Row]]) -> List[Row]:
-        """``look``'s rows, waiting up to ``wait`` seconds for there to be some."""
+    def _held_open(self, query: dict, look: Callable[[], List[Row]], *, changed=None) -> List[Row]:
+        """Wait for rows or a change in the viewer's transient activity."""
         wait = min(_wait(query), self.config.max_wait)
         rows = look()
         if rows or wait <= 0 or not self._held.acquire(blocking=False):
@@ -411,6 +416,8 @@ class ChatServer:
                 # Woken by a write in this process; another process's write is
                 # seen within the second.
                 with self.store.changed:
+                    if changed and changed():
+                        break
                     self.store.changed.wait(timeout=min(1.0, remaining))
                 rows = look()
             return rows

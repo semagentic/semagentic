@@ -841,7 +841,7 @@ it; a background task that listens is not woken, because it runs only on its
 schedule. Root's `event_targets` reads the active channel's
 `channels/<channel>/chats.json`. `ChannelDriver` records each chat on
 admission, including each built-in visitor chat. This list survives
-conversation trimming. A visitor's explicit **End this chat** removes
+conversation trimming. A visitor pressing **End this chat** or **Hang up** removes
 that chat from delivery until it is admitted again. An empty list means
 no listener runs. Delivery submits `event_message` with `wake` once for
 each chat. The pass sends no seeds. It names the tasks in `wake`, and the runner
@@ -1083,6 +1083,11 @@ For built-in hosting, root uses the same single open input as
 `ChannelDriver` to identify the interactive task at startup. The Chat viewer
 gets the task name from its session and labels replies as it renders
 them. The message store and relay keep the `agent` role.
+
+Root maps the interactive task's events to a [temporary status](chat-server.md#built-in-hosting)
+for the active visitor request or call. The viewer receives only a short
+label, which can include the MCP server name. History keeps the full
+workflow events, including thinking text, tool arguments and results.
 
 **Max concurrent chats** sets `ChannelSpec.max_open_chats` to a whole number
 from 1 to 1,000. All relay channels share `DEFAULT_MAX_OPEN_CHATS` (100).
@@ -3879,8 +3884,9 @@ is unlogged and goes only to that visitor. Spoken text is recorded as
 current profile through the session's memory grant. A reconnect within
 the same call keeps the same prompt. GPT-Live receives explicit instructions
 to delegate introductions and memory lookups to its tool model when memory
-is available. Hanging up finishes the pass and leaves the conversation open
-until the visitor ends the chat or it times out.
+is available. **Hang up** closes the call and sends the same end marker as
+**End this chat**. A dropped socket alone ends the call while keeping
+the conversation open for the visitor to resume.
 
 **Voice has its own code path.** The rule to keep is that a workflow with no voice
 task runs no voice code, and that typed code has no branch for a call:

@@ -141,9 +141,15 @@ and status rows.
   On the standalone page, label replies with the interactive task's name
   as written in the workflow. Place **Chat settings** with the copy and
   sign-out actions. Use labelled selects in a native modal, with immediate preview,
-  **Reset settings** and **Done**. For a voice task, put **Call** next to
-  **End this chat** and change it to **Hang up** while the microphone is
-  open. Keep the call status visible and allow the footer to wrap.
+  **Reset settings** and **Done**. Use one footer action. Text chats show
+  **End this chat**. Voice chats show **Call**, which changes to **Hang up**
+  during a call. Hanging up ends the chat. Keep the call status visible and
+  allow the footer to wrap.
+  Reserve one line above the message box for a short activity label in
+  secondary text. Wait 500 ms before showing it and allow 1.5 seconds
+  between changes. Animate only the ellipsis and respect reduced motion.
+  Clear the label immediately when a reply starts or the request ends.
+  Keep it separate from errors and the copyable conversation.
   Start with the conversation centered. Keep **Open interactive map** and
   the Mapbox connection notice in the reply. Open one viewer pane to the
   left of chat, or above it on narrow screens. Highlight the active reply.

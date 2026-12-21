@@ -8,7 +8,41 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const SOURCE = path.join(__dirname, "../chat_serv/shared/semagentic-chat.js");
-const { renderMarkdown, safeLink, later, imagePath } = require(SOURCE);
+const { renderMarkdown, safeLink, later, imagePath, activityUpdates } = require(SOURCE);
+
+test("activity skips quick replies, holds each label and clears pending changes on reply", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const changes = [];
+  const show = activityUpdates((label) => changes.push(label));
+  show("Working");
+  t.mock.timers.tick(499);
+  show("");
+  t.mock.timers.tick(1500);
+  assert.deepEqual(changes, []);
+
+  show("Working");
+  t.mock.timers.tick(400);
+  show("Thinking");
+  t.mock.timers.tick(100);
+  assert.deepEqual(changes, ["Thinking"]);
+  show("Working");
+  show("Using mapbox");
+  t.mock.timers.tick(1499);
+  assert.deepEqual(changes, ["Thinking"]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(changes, ["Thinking", "Using mapbox"]);
+
+  show("Working");
+  show("Using mapbox");
+  t.mock.timers.tick(1500);
+  assert.deepEqual(changes, ["Thinking", "Using mapbox"]);
+  show("Working");
+  show("Thinking");
+  show("");
+  assert.deepEqual(changes, ["Thinking", "Using mapbox", "Working", ""]);
+  t.mock.timers.tick(2000);
+  assert.equal(changes.length, 4);
+});
 
 /** A document that records the elements made with it, and has no way to parse HTML. */
 function fakeDocument() {

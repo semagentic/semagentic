@@ -487,7 +487,7 @@ keep the call tab open.
 **Stopping `serve`.** Press **q** or Ctrl-C in its terminal, or send SIGTERM.
 The **q** key works only when `serve` runs in a terminal. Stopping suspends
 chats but does not erase them. To end one chat and keep the server running,
-use **End this chat**.
+use **End this chat** or, during a voice call, **Hang up**.
 
 **From another machine.** The server listens only on loopback. Forward its
 port over SSH:
@@ -1634,7 +1634,7 @@ An **invite** controls who may use the workflow. A **sign-in link**
 identifies whose memory to use. With **Invited users only** and memory
 enabled, a new visitor needs both. The invite admits the current browser
 chat. A different browser can need another invite for the same account.
-**End this chat** keeps admission in the same browser chat.
+Ending a chat or hanging up keeps admission in the same browser.
 
 1. Open **Workflow > Channels > Chat server** and set **Who can use
    this bot** to **Invited users only**.
@@ -1658,11 +1658,17 @@ the personal link and send the invite command separately.
 
 The conversation starts centered up to 1,200 pixels wide. The upper left
 shows **Chat viewer** for anonymous visitors or the signed-in visitor's account
-ID. Replies, progress messages, images and maps show the interactive
+ID. Replies, images and maps show the interactive
 task's name, such as `navigator`. The clipboard icon in the upper right
 copies the conversation with those labels.
 Signed-in visitors can also click **Sign out** to end their session in
 this browser.
+
+While you wait for a reply, you may see **Working…**, **Thinking…** or
+the name of an MCP server, such as **Using mapbox…**, above the message
+box. The status clears when the agent answers. Saved chats and clipboard
+copies omit it. You can review the model's thinking text and tool calls
+in the editor's **History**.
 
 Click **Open interactive map** in a reply to see the map on the left.
 During a voice call, look for the same button in the written reply.
@@ -1673,9 +1679,11 @@ or talk. Opening a different map replaces the one on display. Each map
 remains available from its original message.
 
 For a [voice task](#voice-calls), press **Call** and allow microphone
-access. You can send an invitation code before calling. Other typed messages
-stay in the box until you send them during a call. **Hang up** stops the
-microphone and leaves the conversation open.
+access. Opening the viewer alone leaves the microphone off.
+You can send an invitation code before calling. Other typed messages
+stay in the box until you send them during a call. Once you start a call,
+the button changes to **Hang up**. Press it to stop the microphone and
+end the conversation.
 
 ![Chat viewer with green circles around the account ID alex at the upper left, Sign out and the clipboard icon at the upper right, and End this chat below the message box.](images/chat_visitor.jpg)
 
@@ -1690,8 +1698,9 @@ Preferences stay in this browser for this address, project and account or
 guest profile. A different sharing address or local port has its own settings.
 Changing them leaves the workflow and other visitors' settings alone.
 
-**End this chat** clears the conversation. The next message starts a
-new one. The visitor stays signed in and keeps their saved memory.
+**End this chat** in a text chat and **Hang up** in a voice call clear
+the conversation. The next message or call starts a new one.
+The visitor stays signed in and keeps their saved memory.
 Closing the tab leaves the chat available in the same browser while its
 cookie and the saved records are available.
 
@@ -2062,8 +2071,8 @@ Deleting saved memory cannot retract text already in an open chat, message
 history, an audit log or a request sent to a model.
 
 At the start of each signed-in chat or voice call, the task receives the memory
-instructions and the visitor's current profile. Redialing in the same chat
-also reloads the profile. If the profile is empty, the task also receives
+instructions and the visitor's current profile. Reconnecting after a dropped
+call also reloads the profile. If the profile is empty, the task also receives
 up to five recent facts that have no expiration date and fit within the
 profile size limit. This lets it use a saved preference, such as what to
 call the visitor, before the first profile update. It can search the other
@@ -2291,9 +2300,10 @@ To set one up:
 Both local and shared links support calls. Use the
 visitor sign-in link when memory is on. If the chat requires an invitation,
 send `/invite CODE` in the message box first. The page shows both sides of
-the conversation. **Hang up** releases the microphone and leaves the transcript
-open. Press **Call** to continue or **End this chat** to clear the page and
-finish the conversation. Reloading the page stops the call.
+the conversation. **Hang up** releases the microphone, ends the chat and
+clears the page. If the server can't confirm the end of the chat, press
+**Retry ending chat**. The microphone stays off. Press **Call** again to
+start a new conversation.
 
 Open **System > History** in the editor to read the transcript.
 
@@ -2350,6 +2360,8 @@ the entry to that file, or type the name under **Local model…**.
 
 ### What happens during a call
 
+![Chat viewer showing a visitor asking the concierge about a tour. Green circles highlight the on a call status at the lower left and the Hang up button at the lower right.](images/voice_call.png)
+
 - **The chat shows the conversation.** Speech appears as text after the
   exchange ends. On Gemini, speaking over the model interrupts its reply.
 - **The task can use its tools on a call.** The task carries on talking while a tool runs, and
@@ -2369,18 +2381,18 @@ the entry to that file, or type the name under **Local model…**.
   task. The task then tells you what it says. With no edge back, nothing comes back.
   Images in a message are not passed on to the call.
 - **Typing works during a call.** A message you type goes into the call. It does not queue.
-- **A call is one pass.** Work handed to connected tasks finishes after you hang up.
-  What those tasks publish is published then. A reply that
-  arrives after you hang up has nobody to go to.
-  If any task fails during the call, nothing is published, as with any pass.
+- **A call is one pass.** Wait for any results you need before pressing
+  **Hang up**. Ending the chat stops work in progress. If the call drops,
+  connected tasks can finish the pass. If any task fails during the call,
+  nothing is published, as with any pass.
 - **A call started while the chat is working waits** for that work to finish.
 
 Only one call can be open per chat and per browser page. Calls go to
 the workflow's single interactive task.
 
-Closing the page is the same as hanging up. A call can also end without you hanging up: a
-call that gets no audio for 30 seconds ends itself, and so does one the model's provider
-closes. The chat then stays open, with **Call** to carry on and **End this chat** to finish.
+Closing or reloading the page disconnects the call. A call also disconnects
+if it gets no audio for 30 seconds or the provider closes it. After a
+disconnect, the chat stays open. Press **Call** to continue.
 
 ### Testing a voice task
 
@@ -2395,9 +2407,9 @@ A voice task works only during a call, because a voice model cannot take a typed
 turn. So:
 
 - Visitors can enter invitation codes before a call and type messages during it.
-- If a call ended without you hanging up, a message that reaches the task before you call
-  again waits and goes into that call. Calls in one chat share one conversation history.
-  What the model keeps of a call is the transcript, not the audio.
+- If a call drops, a message that reaches the task before you reconnect
+  waits and goes into the next call in that chat. The model keeps the
+  transcript, not the audio.
 - Workflow calls require **Chat server** with **Built-in** hosting.
   A voice task cannot have a schedule.
 
@@ -2929,7 +2941,7 @@ has admitted. The scheduled task runs once, even if there are many chats.
 
 - On **Chat server**, each visitor who has started a chat can see the
   announcement on their page without sending another message. Opening
-  the page alone does not start a chat. If a visitor clicks **End this chat**,
+  the page alone does not start a chat. If a visitor clicks **End this chat** or **Hang up**,
   delivery stops for that chat until they start another one.
 - On **Telegram**, **Discord** and **Slack**, the bot or app must have
   accepted a message in the chat first. If the conversation ended or was

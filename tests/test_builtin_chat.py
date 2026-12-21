@@ -206,6 +206,32 @@ def test_existing_one_use_link_cannot_be_reused_after_upgrade(tmp_path):
         store.redeem("once")
 
 
+def test_activity_is_local_to_one_live_chat_and_does_not_advance_the_message_cursor(tmp_path):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    app = BuiltinServer(Config(database=store.path), store)
+    cookie, chat = store.new_visitor("")
+    other, _ = store.new_visitor("")
+    marker = store.add_message(chat, "route")
+
+    def poll(session, query):
+        reply = app._get_chat({"HTTP_COOKIE": f"semagentic_chat={session}", "QUERY_STRING": query})
+        return json.loads(reply.body)
+
+    store.set_activity(chat, marker, "Using mapbox")
+    update = poll(cookie, f"after={marker}&activity=&wait=10")
+    assert update["activity"] == "Using mapbox" and update["items"] == []
+    assert poll(other, "activity=")["activity"] == ""
+    assert "activity" not in poll(cookie, "")
+    store.set_activity(chat, marker, "")
+    cleared = poll(cookie, f"after={marker}&activity={update['activity_id']}&wait=10")
+    assert cleared["activity"] == "" and cleared["items"] == []
+    store.set_activity(chat, marker, "another call")
+    store.end_chat(chat)
+    store.add_message(chat, "new chat")
+    store.set_activity(chat, marker, "late update")
+    assert poll(cookie, "activity=")["activity"] == ""
+
+
 def test_revocation_blocks_a_reply_waiting_in_an_open_browser(tmp_path, monkeypatch):
     store = BuiltinStore(str(tmp_path / "chats.db"))
     app = BuiltinServer(Config(database=store.path), store)
@@ -213,15 +239,17 @@ def test_revocation_blocks_a_reply_waiting_in_an_open_browser(tmp_path, monkeypa
     token = store.redeem("personal")
     cookie, chat = store.new_visitor("ana")
 
-    def during_poll(query, look):
+    def during_poll(query, look, *, changed):
         store.revoke_account("ana")
-        store.add_message(chat, "private")
+        marker = store.add_message(chat, "private")
+        store.set_activity(chat, marker, "private update")
+        assert changed()
         return look()
 
     monkeypatch.setattr(app, "_held_open", during_poll)
     with pytest.raises(HttpError) as refused:
         app._get_chat({"HTTP_COOKIE": f"semagentic_session={token}; semagentic_chat={cookie}",
-                       "QUERY_STRING": "after=0&wait=25"})
+                       "QUERY_STRING": "after=0&wait=25&activity="})
     assert refused.value.code == "identity_expired"
 
 
@@ -793,6 +821,8 @@ def test_visitor_call_with_a_real_microphone_worklet_and_relay(docker_chat, monk
                 page.goto(url)
                 call = page.get_by_role("button", name="Call", exact=True)
                 call.wait_for()
+                assert page.locator("footer button").all_text_contents() == ["Call"]
+                assert not FakeProcess.instances
                 message = page.get_by_role("textbox", name="Message")
                 message.fill("And in Paris?")
                 page.get_by_role("button", name="Send message").click()
@@ -819,28 +849,55 @@ def test_visitor_call_with_a_real_microphone_worklet_and_relay(docker_chat, monk
                 child.on_event({"type": "call_audio", "data": "AAAAAA==", "unlogged": True})
                 page.locator("body[data-played='24000']").wait_for(state="attached")
                 event("call_said", role="user", text="What time is it?")
+                activity = page.locator(".activity")
+                assert activity.is_hidden()
+                log_height = page.locator(".log").bounding_box()["height"]
+                event("tool_call", name="mcp__mapbox__directions_tool", input={"private": "argument"})
+                child.on_event({"type": "call_audio", "data": "AAAAAA==", "unlogged": True})
+                activity.wait_for()
+                assert activity.text_content() == "Using mapbox…"
+                assert page.locator(".log").bounding_box()["height"] == log_height
+                event("tool_result", name="mcp__mapbox__directions_tool", output="private result")
+                event("tool_call", name="mcp__mapbox__render_map_tool")
+                child.on_event({"type": "call_audio", "data": "AAD/Pw==", "unlogged": True})
+                activity.wait_for(state="hidden")
                 event("call_said", role="model", text="Noon.")
+                activity.wait_for(state="hidden")
                 page.locator(".visitor").filter(has_text="What time is it?").wait_for()
                 page.get_by_text("Noon.", exact=True).wait_for()
                 assert not any(f["method"] == "call_input" for f in frames)
                 page.get_by_role("button", name="Send message").click()
                 assert wait_for("call_input")["params"]["text"] == "And in Paris?"
+                activity.filter(has_text="Working…").wait_for()
+                event("tool_call", name="mcp__mapbox__search_and_geocode_tool")
+                activity.filter(has_text="Using mapbox…").wait_for()
+                message.fill("unfinished draft")
+                assert page.locator("footer button").all_text_contents() == ["Hang up"]
                 page.get_by_role("button", name="Hang up").click()
-                wait_for("call_end")
                 assert page.evaluate("window.mic.getTracks().every(track => track.readyState === 'ended')")
-                event("call_ended")
-                event("pass_complete")
+                page.get_by_text("Chat ended. Press Call to start a new one.").wait_for()
+                assert activity.is_hidden() and not message.input_value()
+                assert not page.locator(".msg").count()
                 page.reload()
-                page.get_by_text("Noon.", exact=True).wait_for()
+                page.get_by_text("new", exact=True).wait_for()
+                assert not page.locator(".msg").count()
                 assert len(child.requests) == 1
                 page.evaluate("window.allowed = true")
                 call.click()
-                assert _wait_for_turn(turn=1) is child
-                assert len(child.requests) == 2
+                previous = child
+                child = _wait_for_turn(visitor=1)
+                assert child.execution_root != previous.execution_root
+                assert len(child.requests) == 1
                 event("call_started")
-                page.get_by_role("button", name="Hang up").wait_for()
-                page.get_by_role("button", name="End this chat").click()
-                page.get_by_text("Noon.", exact=True).wait_for(state="detached")
+                page.get_by_text("on a call", exact=True).wait_for()
+                # A failed end request must leave a way to retry without reopening the mic.
+                page.route("**/api/visitor/end", lambda route: route.abort(), times=1)
+                page.get_by_role("button", name="Hang up").click()
+                retry = page.get_by_role("button", name="Retry ending chat")
+                retry.wait_for()
+                assert page.evaluate("window.mic.getTracks().every(track => track.readyState === 'ended')")
+                retry.click()
+                page.get_by_text("Chat ended. Press Call to start a new one.").wait_for()
                 assert page.evaluate("window.mic.getTracks().every(track => track.readyState === 'ended')")
                 assert call.is_visible()
             _close(tab)
@@ -1125,6 +1182,20 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                     child.on_event({"type": "workflow_event", "event": {
                         "type": "event", "event": {"node": "navigator", **event}}})
 
+                activity = page.locator(".activity")
+                activity.filter(has_text="Working…").wait_for()
+                publish({"type": "thinking_chunk", "text": "Looking up "})
+                publish({"type": "thinking_chunk", "text": "<stops>"})
+                activity.filter(has_text="Thinking…").wait_for()
+                assert activity.text_content() == "Thinking…"
+                publish({"type": "tool_call", "name": tool, "id": "call", "input": {"token": SECRET}})
+                activity.filter(has_text="Using mapbox…").wait_for()
+                assert activity.text_content() == "Using mapbox…"
+                page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")
+                page.get_by_role("button", name="Copy text to clipboard").click()
+                copied = page.evaluate("window.copied")
+                assert "Directions from A to B" in copied and "Working on your request." not in copied
+                assert tool not in copied and "Looking up" not in copied and "Using mapbox" not in copied
                 publish({"type": "tool_result", "name": tool, "id": "call", "app": app})
                 publish({"type": "tool_result", "name": tool, "id": "alternate", "app": app})
                 publish({"type": "output", "output": {"node": "navigator", "port": "output", "text": "12 miles"}})
@@ -1132,9 +1203,9 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                 button = cards.first.get_by_role("button", name="Open interactive map")
                 alternate = cards.nth(1).get_by_role("button", name="Open interactive map")
                 alternate.wait_for()
+                assert activity.is_hidden()
                 labels = page.locator(".msg.agent .msg-label")
                 assert set(labels.all_text_contents()) == {"navigator"}
-                page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")
                 page.get_by_role("button", name="Copy text to clipboard").click()
                 copied = page.evaluate("window.copied")
                 assert "navigator" in copied and "mapbox://" not in copied and SECRET not in copied
@@ -1142,6 +1213,7 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                 history = page.evaluate("""fetch('api/visitor/chat', {headers: {'Semagentic-Chat-Server': '0.1.0'}})
                     .then(r => r.json())""")
                 assert "mapbox://" not in json.dumps(history)
+                assert tool not in json.dumps(history) and "Looking up" not in json.dumps(history)
                 key = history["items"][-1]["content"]["id"]
                 lookup = """key => fetch('api/visitor/content/' + key,
                     {headers: {'Semagentic-Chat-Server': '0.1.0'}}).then(r => r.status)"""

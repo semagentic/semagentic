@@ -144,6 +144,27 @@ display preferences in a versioned local storage entry scoped by origin,
 project path and a digest of the account ID or the guest profile. Storage
 failure leaves in-memory preferences usable.
 
+**Live activity.** Root sends a label only when the interactive task's
+status changes. Typed requests and built-in tools use **Working**.
+A `thinking_chunk` signals **Thinking** without sending its text.
+An MCP `tool_call` supplies the server name for **Using mapbox** or the
+equivalent label for that server. Root tracks calls by ID so a
+`tool_result` restores the latest outstanding tool's label, or **Working**
+when all tools finish. Opening a voice call alone shows no activity.
+
+The viewer waits 500 ms before showing the latest label. It holds each
+label for 1.5 seconds, skipping any intermediate changes. A written or
+spoken reply, cancellation or the end of the request clears both the
+visible label and pending updates immediately. Silent PCM frames during
+a full-duplex call leave the label in place.
+
+For typed chats the relay posts each update to `/relay/activity` on the
+private socket. The built-in store keeps one snapshot per chat in memory,
+checks the originating message against chat end markers and wakes held
+requests. The viewer passes the last opaque `activity` ID on its chat poll
+so a change can wake it without advancing the message cursor. Calls use
+the calling tab's WebSocket instead. Neither path adds a message to SQLite.
+
 The Chat viewer mounts one content pane and divider beside the chat.
 `viewer.js` owns positioning, resizing, fullscreen and the lifetime of the
 selected reply. The chat stays mounted throughout. Each renderer gets an
@@ -179,6 +200,11 @@ Both speakers' transcripts travel as ordinary relay replies, keyed to the
 call request. A visitor speech row displays as the visitor's words while
 its outbound direction keeps it out of the relay's input queue. Ending
 the chat invalidates late replies through the usual message ID check.
+**Hang up** releases the microphone, closes the call socket and posts to
+`api/visitor/end` through the same handler as **End this chat**. The
+end marker follows any typed message in flight. A failed request can
+be retried without reopening the microphone. A socket disconnect alone
+leaves the conversation available for reconnection.
 The external protocol has no call endpoint.
 
 **Interactive maps.** Built-in hosting with `rendering: html` advertises
@@ -353,9 +379,9 @@ a reply with no message before it. The relay posts it the same way. It waits in
 the table until the visitor's chat page next asks.
 
 **Root's short notices travel the same way.** Root tells a chat when a message
-is queued, when work starts, and when a request ends without a reply. These
-reach the chat server as ordinary replies, and the chat page shows them like
-any other.
+is queued and when a request ends without a reply. External chats also
+receive a notice when work starts. The built-in viewer shows live activity
+while the visitor waits.
 
 ## The protocol
 
