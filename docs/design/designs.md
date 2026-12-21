@@ -454,6 +454,23 @@ provider. A permanent request must match the configured hostname and the
 returned origin. Provider failure closes the listener without switching
 to another address.
 
+**Installing a sharing client.** When a supported client is missing, the
+provider advertises its name and pinned `install_version`. The editor
+requests `install_chat_client` only after the author confirms the download.
+Root checks that the client and version still match the offer. Installation
+doesn't grant remote access. The editor resumes the requested action after
+installation succeeds. Status checks, local chat, workflow settings and
+visitor requests cannot trigger a download.
+
+The Cloudflare provider prefers `cloudflared` on `PATH` or at `~/cloudflared`.
+For managed installs it selects an official GitHub release asset for the
+host OS and CPU. The wheel pins SHA-256 digests for the executable and
+the macOS archive in `chat_serv/sharing/cloudflared.py`. Only a verified
+binary replaces `~/.semagentic/bin/cloudflared`, atomically, with mode
+`0700`. The provider verifies the cached file again after a change or a
+restart. A missing or mismatched binary requires fresh consent. The cache
+belongs to the host user across projects. No system service is registered.
+
 Cloudflare handles anonymous quick tunnels and locally managed named
 tunnels. `configure_chat` starts browser authorization in a private CLI
 home. Only the initiating editor receives the unlogged link and setup ID.

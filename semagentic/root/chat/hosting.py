@@ -18,7 +18,7 @@ import time
 
 import chat_serv
 from chat_serv.core.app import check_public_url
-from chat_serv.sharing.provider import SharingError, SharingProvider
+from chat_serv.sharing.provider import SharingError, SharingProvider, client_directory
 
 from ...constants import AGENT_RUNTIME_IMAGE
 from ...graph import confined
@@ -265,6 +265,7 @@ class BuiltinChat:
             return {"public_url": self.public_url,
                     "port": self.remote.port if self.remote else None,
                     "provider": state.provider, "client": state.client, "hostname": state.hostname,
+                    "install_version": state.install_version,
                     "temporary": self.temporary,
                     "expires_at": self.remote.expires_at if self.remote else None}
 
@@ -286,6 +287,17 @@ class BuiltinChat:
         if self.status()["public_url"]:
             raise EigenError("Stop sharing before changing the remote address.",
                              code="supervisor.builtin_chat.already_sharing")
+
+    def install_client(self, client, version):
+        with self._sharing_lock, provider_errors():
+            state = self.provider.status()
+            if not state.install_version or client != state.client or version != state.install_version:
+                raise EigenError("Refresh chat settings before installing the sharing client.",
+                                 code="root.chat.invalid_client")
+            if client_directory().resolve().is_relative_to(project_root()):
+                raise EigenError("Use a project folder outside the sharing client's installation directory.",
+                                 code="root.chat.unsafe_directory")
+            self.provider.install_client()
 
     def configure(self, hostname):
         with self._sharing_lock, provider_errors():

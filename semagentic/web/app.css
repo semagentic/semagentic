@@ -2157,6 +2157,9 @@ select.settings-input { width: auto; }
   box-shadow: var(--shadow-modal);
 }
 
+dialog.confirm-card { margin: auto; width: min(420px, 100% - 32px); }
+dialog.confirm-card::backdrop { background: var(--scrim); }
+
 .confirm-title {
   font-size: 17px;
   font-weight: 500;

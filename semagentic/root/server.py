@@ -397,7 +397,7 @@ def _new_served_session(
 
 
 _CHAT_METHODS = {
-    "configure_chat", "finish_chat_setup", "cancel_chat_setup", "disconnect_chat",
+    "install_chat_client", "configure_chat", "finish_chat_setup", "cancel_chat_setup", "disconnect_chat",
     "publish_chat", "unpublish_chat", "chat_signin", "revoke_chat_signin", "open_chat",
 }
 
@@ -686,6 +686,13 @@ class Root:
                 channel_spec = spec or default_channel_spec(channel)
                 if not chat or not channel_spec.builtin:
                     raise EigenError("Choose built-in chat hosting first.", code="root.server.chat_not_builtin")
+                if method == "install_chat_client":
+                    if params.get("confirmed") is not True:
+                        raise EigenError("Confirm the sharing client download first.",
+                                         code="root.server.client_consent_required")
+                    chat.install_client(params.get("client"), params.get("version"))
+                    self.dispatcher.send_result(rid, {})
+                    return
                 if method == "configure_chat":
                     setup = chat.configure(params.get("hostname"))
                     self.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True,

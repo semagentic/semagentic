@@ -107,6 +107,9 @@ and status rows.
   **Permanent**, show the hostname and the account owner's responsibility
   for charges. Separate authorization and **Finish setup** from **Start
   sharing**. Show **Disconnect** only when the saved address is offline.
+  When an action needs a client download, show a confirmation with the
+  client, provider, version and install location. Give **Cancel** initial
+  focus. Cancel and Escape keep the underlying chat options and draft.
 - **Link lifetime** offers **24 hours** (default), **48 hours** and **72 hours**.
   Share the selection between the dialog and channel page. With memory off,
   place the dropdown beside **Start sharing** for temporary addresses only. Show
