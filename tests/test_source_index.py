@@ -189,8 +189,9 @@ def test_native_indexes_use_the_same_passages_for_keywords_and_vectors(folder, t
     assert [hit.path for hit in search_index(index, "ERR_4012", 3)] == ["ops/codes.txt"]
     assert [hit.heading for hit in search_index(index, "money back", 1, _vector("money back"))] == ["Policy > Refunds"]
     assert search_index(index, "ERR_4012", 3, _vector("money back"))[0].path == "ops/codes.txt"
-    with pytest.raises(SourceIndexError, match="different size"):
+    with pytest.raises(SourceIndexError) as raised:
         search_index(index, "money back", 1, struct.pack("<2f", 1, 2))
+    assert raised.value.code == "index.store.vector_size_mismatch"
 
 
 def test_an_index_missing_its_strategy_requires_a_rebuild(folder, tmp_path):
@@ -200,8 +201,9 @@ def test_an_index_missing_its_strategy_requires_a_rebuild(folder, tmp_path):
         db.execute("DELETE FROM meta WHERE key = 'vector_strategy'")
 
     assert index_status(folder, index) is None
-    with pytest.raises(SourceIndexError, match="Build it again"):
+    with pytest.raises(SourceIndexError) as raised:
         search_index(index, "money back", 1, _vector("money back"))
+    assert raised.value.code == "index.store.other_version"
 
 
 def test_a_query_uses_one_snapshot_even_if_the_native_index_is_rebuilt_while_embedding(folder, tmp_path, monkeypatch):
@@ -246,8 +248,9 @@ def test_a_native_rebuild_that_fails_during_a_later_batch_keeps_the_previous_ind
     build_index(folder, index, "test/old", _embed)
     batches = iter((_vector("refund"), struct.pack("<2f", 1, 2)))
 
-    with pytest.raises(SourceIndexError, match="vectors of different sizes"):
+    with pytest.raises(SourceIndexError) as raised:
         build_index(folder, index, "test/new", lambda texts: [next(batches)])
+    assert raised.value.code == "index.store.embedding_sizes_differ"
 
     assert index_embedding(index) == "test/old"
     assert list(tmp_path.glob(".docs.sqlite.*")) == []

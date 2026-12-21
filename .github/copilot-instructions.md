@@ -12,7 +12,7 @@ Comments and docstrings describe the code as it is. Do not explain how it used t
 
 Every error names where it was raised. Raise an `EigenError` subclass with `code="<area>.<name>"`, or with the code of the error or reply it comes from (`error_code`, `reply_code`); only `ToolError` and `SandboxError`, which go to the model, carry none. Every error reply includes `code` beside `error`, and `send_error` requires it. In the browser, show an error through `errorText`, and turn a server reply into one only with `ProtocolError.fromReply`. `tests/test_error_codes.py` and `tests/test_messages_ui.js` check this. The design guide's "Every error names where it was raised" explains why.
 
-When modifying code, check nearby tests first and add or update tests when behavior changes. Validate the touched area with the narrowest useful command or test before widening scope.
+Before changing code or working on tests, read and follow the [test development guide](../docs/design/test-development.md). Check nearby tests first. Add coverage for new behavior. Keep tests of unchanged contracts and design invariants stable across feature work. Explain any changed or removed expectations. Run the narrowest relevant tests before widening scope.
 
 Documentation is split by audience, and a change that outdates one of these updates it in the same step. Which one is decided by who reads it, not by which file you edited:
 

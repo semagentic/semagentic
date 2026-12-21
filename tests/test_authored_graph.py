@@ -39,6 +39,7 @@ import pytest  # noqa: E402
 from semagentic.graph.workflow_config import load_workflow  # noqa: E402
 from semagentic.runtime.errors import GraphError  # noqa: E402
 from semagentic.root.server import Root  # noqa: E402
+from semagentic.supervisor.proxy_process import EgressProxy  # noqa: E402
 from semagentic.supervisor.transport import SupervisorListener  # noqa: E402
 from semagentic.supervisor.workspace import (  # noqa: E402
     check_graph,
@@ -469,7 +470,6 @@ def test_a_client_deletes_a_node_over_the_seam():
 def _serving():
     listener = SupervisorListener("127.0.0.1:0")
     backends: list = []
-    served: dict = {}
 
     def build() -> FakeBackend:
         backends.append(FakeBackend())
@@ -479,8 +479,10 @@ def _serving():
         transport = listener.accept()
         if transport is None:
             return
-        served["code"] = Root(
-            build(), transport=transport, gateway=FakeGateway(), backend_factory=build
+        Root(
+            build(), transport=transport, gateway=FakeGateway(), backend_factory=build,
+            # The fake runtime makes no outbound requests. Authoring needs no Docker network.
+            proxy=EgressProxy(url="http://proxy.test:3128"),
         ).serve()
 
     thread = threading.Thread(target=serve, name="supervisor", daemon=True)

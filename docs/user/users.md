@@ -1434,6 +1434,7 @@ sign-in link in this editor tab. **Open chat** reuses the existing link.
 | --- | --- | --- |
 | Try it on this computer | Click **…** and choose **Open chat** beside **Local only**. | Choose **Local only** and create a [visitor sign-in link](#visitor-sign-in). |
 | Let someone try it on another device | Under **Remote access**, choose a **Link lifetime**, click **Start sharing** and copy the [shared link](#sharing-the-chat-viewer). | Under **Visitor sign-in** on the channel page, create a private link for that visitor. |
+| Use the same address after restarting | [Connect your domain](#permanent-chat-address), then click **Start sharing**. | Connect your domain and issue a private sign-in link. Start sharing again to reuse unexpired links. |
 | Open it again from the sidebar | **Open chat** uses the shared address while sharing is active and the local preview otherwise. | **Open chat** uses the latest valid link for the selected visitor and connection. If there isn't one, it opens the options. |
 
 **Local only** opens a project-specific `chat-….localhost` address on the
@@ -1443,8 +1444,9 @@ The Chat viewer has its own cookies and browser storage. A `localhost`
 link opened on a phone points to the phone itself. Use **Remote access**
 to test from the phone.
 
-**Remote access** uses a temporary Cloudflare tunnel for short tests.
-Traffic passes through Cloudflare. Only the Chat viewer and its chat API
+**Remote access** offers **Temporary** for short tests and **Permanent**
+for a reusable address on [your own domain](#permanent-chat-address).
+Both use Cloudflare Tunnel. Traffic passes through Cloudflare. Only the Chat viewer and its chat API
 are shared. Keep the editor address and token private. Install
 [`cloudflared`](../../chat_serv/README.md#try-it-on-your-own-machine) on
 the machine running Semagentic, on its `PATH` or at `~/cloudflared`.
@@ -1458,7 +1460,7 @@ If a URL fails, see [Troubleshooting visitor links](#troubleshooting-visitor-lin
 ### Sharing the Chat viewer
 
 With **memory off**, go to **Remote access** on the Chat server page or
-in the sidebar's **…** dialog. Set **Link lifetime** to **24 hours**
+in the sidebar's **…** dialog. For **Temporary**, set **Link lifetime** to **24 hours**
 (default), **48 hours** or **72 hours**, then click **Start sharing**.
 The clock starts when the address is created, even before server startup.
 
@@ -1481,6 +1483,46 @@ Anyone with this link can reach the page. Each browser has its own chat.
 Review [admission and invites](#admission-and-invites) before distributing
 the link. Messages can incur model charges. Each chat allows 10 messages
 per minute, and each address can open 30 chats per hour.
+
+### Permanent chat address
+
+The workflow author needs a [Cloudflare account and a domain using
+Cloudflare DNS](https://developers.cloudflare.com/tunnel/get-started/).
+If you registered your domain elsewhere, you can keep your registrar.
+[Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/) is available
+on the Free plan. You pay your registrar for the domain and Cloudflare
+for any paid services you choose. Semagentic uses your account and
+doesn't purchase a subscription. Visitors need only a browser.
+
+1. Install [`cloudflared`](../../chat_serv/README.md#try-it-on-your-own-machine)
+   on the machine running Semagentic.
+2. In **Workflow > Channels > Chat server**, choose **Built-in** hosting.
+   Under **Remote access**, set **Address** to **Permanent**.
+3. Enter an unused hostname such as `chat.example.com`. Click
+   **Connect Cloudflare**, then **Open Cloudflare**. Sign in and authorize
+   the matching domain, such as `example.com`. Keep the authorization link private.
+4. Return to the editor within five minutes and click **Finish setup**.
+   Semagentic creates a named tunnel and DNS record in your account.
+   Existing DNS records are never overwritten. Sharing is still off.
+5. Click **Start sharing**. With memory off, visitors can open
+   `https://chat.example.com` or use **Copy link**. With memory on, give
+   each visitor their own [sign-in link](#visitor-sign-in). Creating a
+   remote sign-in link also starts sharing.
+
+The address has no automatic expiry. **Stop sharing** or **Stop server**
+takes it offline. After restarting, click **Start sharing** to bring it
+back on the same machine and project. A permanent address keeps the usual
+admission rules, sign-in deadlines and session limits. To withdraw an
+individual visitor's access, use **Revoke sign-in**.
+
+Setup uses a temporary Cloudflare account certificate. Semagentic keeps
+only the tunnel credential and hostname under `~/.cloudflared/semagentic/`
+on the host. Keep that folder private. A copied or exported project does
+not include the connection. To retire the address, stop sharing and click
+**Disconnect**. This removes the local credential. Remove the DNS record
+and matching `semagentic-…` tunnel in your Cloudflare dashboard to release
+the hostname and revoke any other copies of the credential. The tunnel ID
+is the first part of the DNS record's `….cfargotunnel.com` target.
 
 ### Visitor sign-in
 
@@ -1544,9 +1586,9 @@ the next day. Changing the dropdown affects the next link you create.
 | Create another link for the same ID | The old link stops accepting sign-ins. Existing sessions continue. Other accounts keep their links. |
 | Click **Sign out** in the Chat viewer | Ends that browser's session. The visitor can use the original link again while it is valid. |
 | Click **Revoke sign-in** in the editor | Enter or select the account ID and confirm by typing `revoke`. This disables its link and signs it out on all devices. Saved memory remains. |
-| Click **Stop sharing** | Remote links through that tunnel stop working immediately, even before their expiry. Starting sharing again gives you a new address. |
+| Click **Stop sharing** | Remote links through that tunnel stop working immediately, even before their expiry. Temporary sharing gives you a new address next time. Resuming a permanent address allows still-valid links and sessions to work again. |
 | Switch to **External** hosting or turn memory on or off before startup | Semagentic closes the prepared tunnel. Create fresh links after changing how visitors sign in. |
-| Click **Stop server** | Local and remote access stop. Use fresh links after restarting. |
+| Click **Stop server** | Local and remote access stop. After restarting, resume a permanent address or create a fresh temporary link. |
 
 ### Inviting visitors
 
@@ -1585,6 +1627,8 @@ Signed-in visitors can also click **Sign out** to end their session in
 this browser.
 
 Click **Open interactive map** in a reply to see the map on the left.
+During a voice call, look for the same button in the written reply.
+The agent cannot see whether your browser opened the map.
 On a phone in portrait orientation, the map opens above the conversation.
 You can [explore the map](#interactive-maps-from-mcp-servers) while you type
 or talk. Opening a different map replaces the one on display. Each map
@@ -1634,7 +1678,8 @@ memory leaves chat history intact.
 | **Open chat** is missing | Check that **Workflow > Settings > Channel** is **Chat server**, **Hosting** is **Built-in** and **Status** is **Running**. |
 | I want a local preview while sharing | Click **…** and choose **Local only**. With memory off, use **Open chat** in that row. With memory on, use a local sign-in link. |
 | The visitor sees “Chat is offline” | Start the workflow with **Chat server** selected. The visitor can reload the same link. |
-| The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **Workflow > Channels > Chat server** for the current address. If sharing stopped, create and send a fresh remote link. |
+| The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **Workflow > Channels > Chat server** for the current address. If sharing stopped, resume the permanent address or create and send a fresh temporary link. |
+| Permanent setup fails | Check that the domain uses Cloudflare DNS, authorize that same domain and choose an unused hostname. If setup expired, click **Cancel setup** and connect again. After a failed DNS change, check the Cloudflare dashboard for leftover records or tunnels before retrying. |
 | The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** on the channel page or in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
 | The page says “sender is not allowed” or asks for an invitation | Have the host [create an invite](#inviting-visitors). Send `/invite CODE` with that code in the same visitor tab. After “You're connected,” resend the original message. The server can keep running. |
 | The sign-in link is invalid or expired | Check the account and connection. Create a new link for the same ID if the old one expired, was replaced or was revoked. |
@@ -1727,28 +1772,42 @@ same site at `/chat/api` to collect messages and deliver replies.
 
 - You need a server you can install programs on, with Python 3.10 or later.
 - The website must already be served over HTTPS, here by nginx. Another web
-  server works the same way; the chat server's
-  [README](../../chat_serv/README.md) has the details.
+  server can forward the same paths. See the
+  [website guide](../../chat_serv/README.md) for details.
 - You need permission to run a Python service and configure forwarding
   for `/chat/`. If your hosting plan doesn't allow that, use
   [built-in hosting](#built-in-hosting) for testing.
 
-**1. Copy the chat server code to your server**
+**1. Download the website chat server**
 
-Copy the `chat_serv` folder from the Semagentic repository to `/srv/chat_serv` on the
-server.
+Choose `semagentic-chat-server-<version>.zip` from the matching
+[Semagentic release](https://github.com/semagentic/semagentic/releases).
+The [website guide](../../chat_serv/README.md#set-it-up) also covers building
+the ZIP from source. Transfer that one file to your host and extract it,
+using your downloaded filename.
+
+```bash
+python3 -m zipfile -e semagentic-chat-server-0.1.0.zip /srv
+```
+
+This creates `/srv/chat_serv/`. The service uses Python's standard library
+and serves the bubble script itself. Your site can run it without installing
+Semagentic, Docker or Cloudflare. Use a dedicated service account, called
+`semagentic-chat` here. Give it read access to the code and a private,
+writable directory at `/srv/chat-data/`. Keep both outside the web root.
+Run the Python commands below as that account.
 
 **2. Start it once, and save the token and the address**
 
 ```
 cd /srv
-python3 -m chat_serv serve --database /srv/chats.sqlite3 --port 8080 \
+python3 -m chat_serv serve --database /srv/chat-data/chats.sqlite3 --port 8080 \
     --public-url https://shop.example --trust-forwarded-for
 ```
 
 | Part | What it is |
 | --- | --- |
-| `--database /srv/chats.sqlite3` | The file the chats are kept in. It is made on the first start. |
+| `--database /srv/chat-data/chats.sqlite3` | The file the chats are kept in. It is made on the first start. |
 | `--port 8080` | Where the chat server listens. Only the server itself can reach it there; visitors reach it through the website. |
 | `--public-url https://shop.example` | The website's address, so it can tell you its own full address. |
 | `--trust-forwarded-for` | Count visitors by their own address, which nginx passes along in step 4. Its limit of 30 new chats an hour from one address needs it. |
@@ -1767,7 +1826,7 @@ To make a new token later, such as when the old one is lost, run
 `make-token` in `/srv`:
 
 ```
-python3 -m chat_serv make-token --database /srv/chats.sqlite3
+python3 -m chat_serv make-token --database /srv/chat-data/chats.sqlite3
 ```
 
 The new token appears once and replaces the old one immediately. The chat
@@ -1786,8 +1845,9 @@ Description=Semagentic chat server
 After=network.target
 
 [Service]
+User=semagentic-chat
 WorkingDirectory=/srv
-ExecStart=/usr/bin/python3 -m chat_serv serve --database /srv/chats.sqlite3 --port 8080 --public-url https://shop.example --trust-forwarded-for
+ExecStart=/usr/bin/python3 -m chat_serv serve --database /srv/chat-data/chats.sqlite3 --port 8080 --public-url https://shop.example --trust-forwarded-for
 Restart=on-failure
 
 [Install]
@@ -1868,14 +1928,15 @@ README's "Try it on your own machine" has the steps.
 
 **Looking after it**
 
-- Keep the chat server running. When Semagentic publishes a newer `chat_serv`
-  folder, copy it over the old one and restart the chat server. It keeps working
-  with any install of the same major version, such as any two 0.x versions.
-- The chats are your customers' messages, in `/srv/chats.sqlite3`. Decide
+- For an [upgrade](../../chat_serv/README.md#upgrade-the-service), stop the
+  service, back up the data directory and replace only `/srv/chat_serv/`
+  with the folder from the new ZIP. Restart with the same database path,
+  token and API address. The relay and server need the same major protocol version.
+- The chats are your customers' messages, in `/srv/chat-data/chats.sqlite3`. Decide
   who may read the file. Messages are deleted 30 days after they are sent;
   add `--retention-days` to the command to change that.
 - Keep the token secret. If it leaks, make a new one: in `/srv`, run
-  `python3 -m chat_serv make-token --database /srv/chats.sqlite3`. The old one
+  `python3 -m chat_serv make-token --database /srv/chat-data/chats.sqlite3`. The old one
   stops working, and the Semagentic owner needs the new one.
 - Where the law asks for it, tell visitors they are talking to an automated
   assistant. `data-greeting` is one place to say so.
@@ -1985,7 +2046,7 @@ with a short note it signs.
 1. In `/srv`, make the secret the notes are signed with:
 
    ```
-   python3 -m chat_serv make-identity-secret --database /srv/chats.sqlite3
+   python3 -m chat_serv make-identity-secret --database /srv/chat-data/chats.sqlite3
    ```
 
    It prints the secret. Store it on your website's server as you would a

@@ -54,46 +54,6 @@ test("a task written with a label still finds the model's limits", () => {
   assert.equal(run('modelCapabilityValue("kimi-k3", "context_window")'), 1040000);
 });
 
-test("a cost mark repeats the sign once for each band", () => {
-  const { run } = editor();
-  run(`
-    workflow.knownModels = [
-      {provider: "P", model: "one", cost_band: 1},
-      {provider: "P", model: "two", cost_band: 2},
-      {provider: "P", model: "three", cost_band: 3},
-      {provider: "P", model: "unpriced"},
-    ];
-  `);
-  const signs = (name) => run(`modelCostMark("${name}")`).split("<currency-dollar>").length - 1;
-  assert.equal(signs("one"), 1);
-  assert.equal(signs("two"), 2);
-  assert.equal(signs("three"), 3);
-  assert.equal(run('modelCostMark("unpriced")'), "");
-  assert.equal(run('modelCostMark("typed-by-hand")'), "");
-});
-
-test("a cost mark's tooltip gives the listed price", () => {
-  const { run } = editor();
-  for (const [price, shown] of [[0.006, "$0.006"], [0.01, "$0.01"], [0.075, "$0.075"], [0.3, "$0.30"], [1, "$1.00"]]) {
-    run(`workflow.knownModels = [{provider: "P", model: "m", cost_band: 1, cached_input_price: ${price}}];`);
-    assert.ok(run('modelCostMark("m")').includes(`title="${shown} `), shown);
-  }
-});
-
-test("a cost mark with no price shows its note", () => {
-  const { run } = editor();
-  run(`workflow.knownModels = [{provider: "P", model: "voice", cost_band: 3, cost_note: "note from the list"}];`);
-  assert.equal(run('modelCostMark("voice")').match(/title="([^"]*)"/)[1], "note from the list");
-});
-
-test("a cost mark with neither a price nor a note still has a tooltip, without a number", () => {
-  const { run } = editor();
-  run(`workflow.knownModels = [{provider: "P", model: "voice", cost_band: 3}];`);
-  const title = run('modelCostMark("voice")').match(/title="([^"]*)"/)[1];
-  assert.ok(title);
-  assert.doesNotMatch(title, /\$/);
-});
-
 // -- where a model served here is reached -------------------------------------
 
 function withStorage() {

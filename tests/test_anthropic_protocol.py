@@ -87,9 +87,10 @@ def test_usage_is_cumulative_not_added(monkeypatch):
 ])
 def test_truncated_stream_fails(monkeypatch, frames):
     _stream(monkeypatch, frames)
-    with pytest.raises(ProviderError, match="ended before"):
+    with pytest.raises(ProviderError) as raised:
         list(anthropic_mod.AnthropicProvider().stream(
             StreamRequest(model=MODEL, messages=[]), rid=1))
+    assert raised.value.code == "providers.anthropic.anthropic_stream_ended_before"
 
 
 def test_stream_error_is_not_success(monkeypatch):
@@ -104,9 +105,10 @@ def test_stream_error_is_not_success(monkeypatch):
 @pytest.mark.parametrize("budget", [0, 1024])
 def test_opus_55_rejects_unsupported_thinking_settings(monkeypatch, budget):
     _stream(monkeypatch, [{"type": "message_stop"}])
-    with pytest.raises(ProviderError, match="adaptive thinking"):
+    with pytest.raises(ProviderError) as raised:
         list(anthropic_mod.AnthropicProvider().stream(
             _request(MODEL, thinking_budget=budget), rid=1))
+    assert raised.value.code == ("providers.thinking.always_on" if budget == 0 else "providers.thinking.no_numeric_budget")
 
 
 def test_a_thinking_level_is_refused_by_a_claude_model_that_takes_none(monkeypatch):
@@ -127,9 +129,10 @@ def test_a_claude_thinking_level_is_sent_as_output_effort(monkeypatch):
 @pytest.mark.parametrize("model", [MODEL, "claude-fable-5-2"])
 def test_models_without_sampling_settings_reject_custom_temperature(monkeypatch, model):
     _stream(monkeypatch, [{"type": "message_stop"}])
-    with pytest.raises(ProviderError, match="custom temperature"):
+    with pytest.raises(ProviderError) as raised:
         list(anthropic_mod.AnthropicProvider().stream(
             _request(model, temperature=0.3), rid=1))
+    assert raised.value.code == "providers.anthropic.does_not_support_custom"
 
 
 @pytest.mark.parametrize("model,budget", [
@@ -145,9 +148,10 @@ def test_models_without_sampling_settings_reject_custom_temperature(monkeypatch,
 ])
 def test_curated_adaptive_models_reject_incompatible_budgets(monkeypatch, model, budget):
     _stream(monkeypatch, [{"type": "message_stop"}])
-    with pytest.raises(ProviderError, match="adaptive thinking"):
+    with pytest.raises(ProviderError) as raised:
         list(anthropic_mod.AnthropicProvider().stream(
             _request(model, thinking_budget=budget), rid=1))
+    assert raised.value.code == ("providers.thinking.always_on" if budget == 0 else "providers.thinking.no_numeric_budget")
 
 
 @pytest.mark.parametrize("model", ["claude-sonnet-5", "claude-haiku-5-5"])

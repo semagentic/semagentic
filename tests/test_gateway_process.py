@@ -43,12 +43,9 @@ def test_gateway_worker_invoke_unknown_tool_errors():
     try:
         first_pid = gw.process.pid
 
-        try:
+        with pytest.raises(GatewayClientError) as excinfo:
             gw.link.invoke(1, "DoesNotExist", {})
-        except Exception as e:
-            assert "unknown tool" in str(e)
-        else:
-            raise AssertionError("expected unknown-tool error")
+        assert excinfo.value.code == "gateway.worker.unknown_tool"
 
         # Same worker process services follow-up requests.
         assert gw.process.is_running() is True
@@ -61,7 +58,7 @@ def test_gateway_worker_describe_serves_the_credentialed_catalog():
     gw = RunningGateway()
     try:
         rows = gw.link.describe(rid=1)
-        assert [row["name"] for row in rows] == ["WebSearch", "WebFetch"]
+        assert sorted(row["name"] for row in rows) == ["WebFetch", "WebSearch"]
         for row in rows:
             assert row["description"]
             assert row["input_schema"]["type"] == "object"
@@ -80,7 +77,7 @@ def test_credentialed_calls_are_refused_before_a_session_is_registered():
     try:
         with pytest.raises(GatewayClientError) as excinfo:
             gw.link.describe(rid=1)
-        assert "no session is registered" in str(excinfo.value)
+        assert excinfo.value.code == "gateway.worker.no_session_registered_gateway"
     finally:
         gw.close(rid=0)
 
@@ -93,7 +90,7 @@ def test_a_stale_token_cannot_spend_credentials():
 
         with pytest.raises(GatewayClientError) as excinfo:
             gw.link.describe(rid=3)
-        assert "no session is registered" in str(excinfo.value)
+        assert excinfo.value.code == "gateway.worker.no_session_registered_gateway"
     finally:
         gw.close(rid=0)
 
@@ -128,7 +125,7 @@ def test_a_session_token_is_no_good_for_another_session():
         try:
             with pytest.raises(GatewayClientError) as excinfo:
                 borrowed.describe(rid=2)
-            assert "not valid" in str(excinfo.value)
+            assert excinfo.value.code == "gateway.worker.session_token_not_valid"
         finally:
             borrowed.close()
     finally:
@@ -180,7 +177,7 @@ def test_a_forged_token_is_refused_while_a_session_is_live():
     try:
         with pytest.raises(GatewayClientError) as excinfo:
             forged.describe(rid=1)
-        assert "not valid" in str(excinfo.value)
+        assert excinfo.value.code == "gateway.worker.session_token_not_valid"
     finally:
         forged.close()
         gw.close(rid=0)
@@ -203,14 +200,14 @@ def test_the_handle_refuses_to_talk_to_a_gateway_it_has_not_started():
     process = GatewayProcess()
     with pytest.raises(GatewayClientError) as excinfo:
         process.ping()
-    assert "not running" in str(excinfo.value)
+    assert excinfo.value.code == "supervisor.gateway_process.tool_gateway_not_running"
 
 
 def test_a_runtime_link_cannot_reach_a_gateway_that_is_not_listening():
     link = SocketGatewayLink("127.0.0.1", 1, "s", "t", timeout=2.0)
     with pytest.raises(GatewayClientError) as excinfo:
         link.describe(rid=1)
-    assert "cannot reach the tool gateway" in str(excinfo.value)
+    assert excinfo.value.code == "runtime.socket_gateway_link.cannot_reach_tool_gateway"
 
 
 # -- worker internals -------------------------------------------------------
@@ -257,7 +254,7 @@ def test_the_tool_channel_stays_alive_after_a_secret_store_fatal():
         name = "WebSearch"
 
         def call_multimodal(self, _input):
-            raise SecretStoreError("keychain access failed: unavailable")
+            raise SecretStoreError("keychain access failed: unavailable", code="test.keychain_unavailable")
 
     registry = ToolRegistry()
     registry.register(FailingTool())
@@ -271,12 +268,12 @@ def test_the_tool_channel_stays_alive_after_a_secret_store_fatal():
     try:
         with pytest.raises(FatalError) as excinfo:
             link.invoke(1, "WebSearch", {})
-        assert "keychain access failed" in str(excinfo.value)
+        assert excinfo.value.code == "test.keychain_unavailable"
 
         # Still serving, on the same connection.
         with pytest.raises(GatewayClientError) as excinfo:
             link.invoke(2, "DoesNotExist", {})
-        assert "unknown tool" in str(excinfo.value)
+        assert excinfo.value.code == "gateway.worker.unknown_tool"
     finally:
         link.close()
 
@@ -315,7 +312,7 @@ def test_a_tool_raising_something_unexpected_does_not_end_the_session():
         # The session is still good for the next call, which is the whole point.
         with pytest.raises(GatewayClientError) as excinfo:
             link.invoke(2, "DoesNotExist", {})
-        assert "unknown tool" in str(excinfo.value)
+        assert excinfo.value.code == "gateway.worker.unknown_tool"
     finally:
         link.close()
 
@@ -548,7 +545,7 @@ def test_the_gateway_writes_a_full_set_of_secrets_from_the_control_channel(monke
 def test_a_failed_set_secrets_is_answered_not_fatal(monkeypatch):
     """A wrong passphrase must leave every secret untouched and the gateway serving."""
     def refuse(values, passphrase):
-        raise SecretStoreError("the keychain did not open with that passphrase")
+        raise SecretStoreError("the keychain did not open with that passphrase", code="test.unlock_failed")
 
     monkeypatch.setattr(worker_mod, "set_secrets", refuse)
     monkeypatch.setattr(worker_mod, "gateway_default", ToolRegistry)
@@ -565,51 +562,50 @@ def test_a_failed_set_secrets_is_answered_not_fatal(monkeypatch):
 
     first, second = [json.loads(line) for line in fake_out.getvalue().splitlines()]
     assert first["ok"] is False
-    assert "did not open with that passphrase" in first["error"]
+    assert first["code"] == "test.unlock_failed"
     assert second["ok"] is True and second["result"] == "pong"
 
 
-def test_the_tool_channel_will_not_unlock_the_keychain():
-    """A sandbox must not be able to submit passphrases to the gateway.
+@pytest.mark.parametrize("method", [
+    "register_session", "end_session", "grant_voice", "set_memory_embedding", "take_mcp_app",
+    "unlock", "get_secrets", "set_secrets", "secret_present", "shutdown",
+])
+def test_a_live_tool_session_cannot_use_control_methods(method):
+    """Only the control pipe can change grants, access secrets or shut down the gateway."""
+    gateway = RunningGateway()
+    try:
+        with socket.create_connection((gateway.link.host, gateway.link.port), timeout=5) as conn:
+            auth = {"session_id": gateway.session_id, "token": gateway.token}
+            frame = {"rid": 1, "method": method, **auth}
+            if method == "unlock":
+                frame["passphrase"] = "test passphrase"
+            conn.sendall((json.dumps(frame) + "\n").encode("utf-8"))
+            with conn.makefile("r", encoding="utf-8") as reader:
+                reply = json.loads(reader.readline())
+                assert reply["ok"] is False
+                assert reply["rid"] == 1
+                assert reply["code"] == "gateway.worker.not_served_tool_channel"
+                assert "result" not in reply
+                conn.sendall((json.dumps({"rid": 2, "method": "describe", **auth}) + "\n").encode("utf-8"))
+                follow_up = json.loads(reader.readline())
+                assert follow_up["rid"] == 2 and follow_up["ok"] is True
+    finally:
+        gateway.close(rid=3)
 
-    Unlocking is the supervisor's route for the same reason registration is:
-    the pipe has one writer, and the socket serves whoever presents a token.
-    """
-    assert "unlock" not in worker_mod._TOOL_METHODS
 
-    sessions = worker_mod._Sessions()
-    sessions.register("s1", "t1")
-    channel = worker_mod.ToolChannel(ToolRegistry(), sessions)
-    channel.start()
-
-    with socket.create_connection((channel.host, channel.port), timeout=5) as conn:
-        frame = {"rid": 1, "method": "unlock", "session_id": "s1", "token": "t1",
-                 "passphrase": "open sesame"}
-        conn.sendall((json.dumps(frame) + "\n").encode("utf-8"))
-        reply = json.loads(conn.makefile("r", encoding="utf-8").readline())
-
-    assert reply["ok"] is False
-
-
-def test_the_tool_channel_will_not_register_a_session():
-    """The boundary that makes the two routes worth having.
-
-    Registration is how tokens come to exist, so a sandbox able to ask for one
-    could issue itself a grant. The channel does not serve the verb at all.
-    """
-    sessions = worker_mod._Sessions()
-    channel = worker_mod.ToolChannel(ToolRegistry(), sessions)
-    channel.start()
-
-    with socket.create_connection((channel.host, channel.port), timeout=5) as conn:
-        frame = {"rid": 1, "method": "register_session", "session_id": "mine", "token": "mine"}
-        conn.sendall((json.dumps(frame) + "\n").encode("utf-8"))
-        with conn.makefile("r", encoding="utf-8") as reader:
-            resp = json.loads(reader.readline())
-
-    assert resp["ok"] is False
-    assert "not served on the tool channel" in resp["error"]
-    assert sessions.live() == 0
+def test_the_tool_channel_cannot_create_its_own_first_session():
+    gateway = RunningGateway(register=False)
+    try:
+        with socket.create_connection((gateway.link.host, gateway.link.port), timeout=5) as conn:
+            frame = {"rid": 1, "method": "register_session", "session_id": gateway.session_id, "token": gateway.token}
+            conn.sendall((json.dumps(frame) + "\n").encode("utf-8"))
+            with conn.makefile("r", encoding="utf-8") as reader:
+                assert json.loads(reader.readline())["code"] == "gateway.worker.not_served_tool_channel"
+        with pytest.raises(GatewayClientError) as refused:
+            gateway.link.describe(rid=2)
+        assert refused.value.code == "gateway.worker.no_session_registered_gateway"
+    finally:
+        gateway.close(rid=3)
 
 
 def test_the_tool_channel_tags_entries_from_the_session_not_the_frame(monkeypatch):

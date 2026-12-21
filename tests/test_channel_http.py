@@ -39,16 +39,18 @@ def test_a_connection_closed_before_the_reply_is_a_provider_error():
     """What a long poll sees when the egress proxy it runs through is stopped."""
     url = _server(lambda connection: None)
 
-    with pytest.raises(ProviderError, match="connection to the channel provider failed"):
+    with pytest.raises(ProviderError) as raised:
         ChannelHttp().request(method="POST", url=url, body={}, timeout=5.0)
+    assert raised.value.code == "relay.channel_http.connection_channel_provider_failed"
 
 
 def test_a_reply_that_never_comes_is_a_provider_error():
     released = threading.Event()
     url = _server(lambda connection: released.wait(5.0))
     try:
-        with pytest.raises(ProviderError, match="connection to the channel provider failed"):
+        with pytest.raises(ProviderError) as raised:
             ChannelHttp().request(method="POST", url=url, body={}, timeout=0.2)
+        assert raised.value.code == "relay.channel_http.connection_channel_provider_failed"
     finally:
         released.set()
 
@@ -58,8 +60,9 @@ def test_a_reply_cut_short_is_a_provider_error():
         b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial"
     ))
 
-    with pytest.raises(ProviderError, match="connection to the channel provider failed"):
+    with pytest.raises(ProviderError) as raised:
         ChannelHttp().request(method="POST", url=url, body={}, timeout=5.0)
+    assert raised.value.code == "relay.channel_http.connection_channel_provider_failed"
 
 
 def test_an_error_status_keeps_its_status_and_how_long_to_wait():
@@ -68,8 +71,9 @@ def test_an_error_status_keeps_its_status_and_how_long_to_wait():
         b"Connection: close\r\n\r\nslow"
     ))
 
-    with pytest.raises(ProviderStatusError, match="HTTP 429 from channel provider: slow") as raised:
+    with pytest.raises(ProviderStatusError, match="slow") as raised:
         ChannelHttp().request(method="POST", url=url, body={}, timeout=5.0)
+    assert raised.value.code == "relay.channel_http.http_channel_provider"
 
     assert raised.value.status == 429
     assert raised.value.retry_after == 1.5

@@ -5,9 +5,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
+const editorScript = require("./helpers/editor");
 
 const WEB = path.join(__dirname, "../semagentic/web");
-const shared = (name) => fs.readFileSync(path.join(__dirname, "../chat_serv/static", name), "utf8");
+const shared = (name) => fs.readFileSync(path.join(__dirname, "../chat_serv/viewer/voice", name), "utf8");
 const read = (name) => fs.readFileSync(path.join(WEB, name), "utf8");
 
 function worklet(rate, outRate = 16000) {
@@ -134,19 +135,14 @@ function voicePage({ mic = true, refuseStart = false } = {}) {
 
 const TASK = '{node: "front", authored: true, agent: {prompt: "p"}}';
 
-test("the editor only exposes node-scoped test calling", () => {
-  const page = voicePage();
-  assert.equal(page.run("typeof beginCall"), "undefined");
-  assert.equal(page.run("typeof toggleCall"), "undefined");
-  assert.equal(page.run("typeof startTestCall"), "function");
-  assert.equal(page.micAsks(), 0);
-});
-
 test("opening a test microphone never creates a History job", async () => {
   const page = voicePage();
+  assert.equal(page.micAsks(), 0);
+  const history = page.run("JSON.stringify(session.jobs)");
   const running = page.run(`startTestCall(${TASK})`);
   await page.settle();
-  assert.equal(page.run("session.jobs.length"), 1);
+  assert.equal(page.micAsks(), 1);
+  assert.equal(page.run("JSON.stringify(session.jobs)"), history);
   assert.equal(page.run("testCallOpen()"), true);
   assert.equal(page.requests[0][1].node, "front");
   assert.ok(page.requests.every(([, params]) => !params.job_id));
@@ -387,14 +383,13 @@ function appPage() {
   const said = [];
   const context = vm.createContext({
     window: { addEventListener() {} },
-    document: { getElementById: () => null },
+    document: { addEventListener() {}, getElementById: () => null },
     console,
     workflow: { recentModels: [], input: "local" },
     view: { panel: "run", jobId: "job-1" },
   });
   vm.runInContext(read("messages.js"), context);
-  const source = read("app.js");
-  vm.runInContext(source.slice(0, source.lastIndexOf("/* -- wiring")), context);
+  editorScript.runInContext(context);
   context.record = (text, kind, label) => said.push([text, kind, label]);
   vm.runInContext("say = record; view = {panel: 'run'};", context);
   return { said, run: (code) => vm.runInContext(code, context) };
@@ -438,7 +433,25 @@ test("the copied transcript has what was said on the call", () => {
   assert.ok(String(out).includes("front: hi"));
 });
 
-test("audio frames are not reported back to the log", () => {
-  const page = appPage();
-  assert.equal(page.run('isUnlogged({type: "call_audio", data: "x", unlogged: true})'), true);
+test("the editor delivers call audio in both directions without recording either frame", () => {
+  const { run } = appPage();
+  run(`
+    globalThis.WebSocket = { OPEN: 1 };
+    const conn = new Connection("ws://editor.test");
+    const sent = [];
+    const received = [];
+    conn.socket = { readyState: WebSocket.OPEN, send: raw => sent.push(JSON.parse(raw)) };
+    conn.onCallAudio = frame => received.push(frame.data);
+    conn.sendTestCallAudio("front", "mic-sample");
+    conn._dispatch(JSON.stringify({ type: "call_audio", node: "front", data: "speaker-sample", unlogged: true }));
+  `);
+  assert.deepEqual(JSON.parse(run("JSON.stringify(sent)")), [
+    { method: "call_audio", params: { node: "front", data: "mic-sample" }, unlogged: true },
+  ]);
+  assert.deepEqual(Array.from(run("received")), ["speaker-sample"]);
+
+  // A normal update on the same connection still reaches the audit log.
+  run('conn._dispatch(JSON.stringify({type: "schedules", schedules: []}));');
+  assert.equal(run("sent[1].method"), "log");
+  assert.equal(run("sent[1].params.entry.message.type"), "schedules");
 });

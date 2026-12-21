@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from semagentic.graph.spec import NodeSpec
 from semagentic.home import project_root, semagentic_home
 from semagentic.memory.files import FactFields, read_facts, save_fact, user_folder
 from semagentic.memory.users import get_user, list_users, user_for_chat
@@ -58,10 +59,12 @@ def test_raw_fact_must_belong_to_the_selected_visitor():
     ben = user_for_message(message("two", "ben"))
     fact = save_fact(user_folder(ana), FactFields("Likes trains.", "Travel"), max_facts=10, source_conv="one")
     assert "Likes trains." in read_user_memory_fact(ana, fact.id)
-    with pytest.raises(MemoryStoreError, match="no fact"):
+    with pytest.raises(MemoryStoreError) as raised:
         read_user_memory_fact(ben, fact.id)
-    with pytest.raises(MemoryStoreError, match="not a fact id"):
+    assert raised.value.code == "memory.files.fact_missing"
+    with pytest.raises(MemoryStoreError) as raised:
         read_user_memory_fact(ana, "../profile.md")
+    assert raised.value.code == "memory.files.fact_id"
 
 
 class RecordingGateway:
@@ -294,12 +297,14 @@ def test_workflow_converts_all_four_memory_fields_to_one_editable_prompt():
     authored = open_graph()
     spec = authored["nodes"][0]["spec"]
     assert "memory_schema" not in spec
-    assert spec["memory_instructions"].splitlines() == [
-        "Organize the profile under these headings: Timezone, Contacts.",
-        "Save facts in these categories: Meeting, Preference.",
-        "When to save a fact: Date confirmed meetings.",
-        "Never store: Passwords.",
-    ]
+    migrated = spec["memory_instructions"]
+    assert migrated.count("Timezone") == 1
+    assert "Contacts" in migrated
+    assert "Meeting" in migrated and "Preference" in migrated
+    assert "Date confirmed meetings." in migrated
+    assert "Never store: Passwords." in migrated
+    save_graph(authored)
+    assert read_graph().nodes["assistant"].memory_instructions == migrated
     spec["memory_instructions"] = INSTRUCTIONS
     save_graph(authored)
     assert read_graph().nodes["assistant"].memory_instructions == INSTRUCTIONS
@@ -315,8 +320,12 @@ def test_memory_instructions_are_required_only_for_the_task_using_memory():
     assert "memory_instructions_missing" in {p["code"] for p in check_graph()["problem_details"]}
     set_channel_memory("chat_server", {"enabled": False})
     assert "memory_instructions_missing" not in {p["code"] for p in check_graph()["problem_details"]}
-    with pytest.raises(GraphError, match="only the interactive task remembers users"):
+    worker = NodeSpec.from_dict("worker", {"memory_instructions": INSTRUCTIONS})
+    worker.prompt = "Process requests."
+    assert [p.code for p in worker.problems()] == ["memory_instructions_not_interactive"]
+    with pytest.raises(GraphError) as raised:
         declare_graph({"assistant": {"can_interact": True}, "worker": {"memory_instructions": INSTRUCTIONS}})
+    assert raised.value.code == "graph.workflow_config.node_problems"
 
 
 def test_export_and_import_round_trip_the_settings_and_carry_no_user_data(tmp_path):

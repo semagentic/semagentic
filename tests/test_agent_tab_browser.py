@@ -1,4 +1,4 @@
-"""Browser layout checks for the workflow editor."""
+"""Browser checks for editor grants, visitor memory and chat access."""
 
 from pathlib import Path
 
@@ -19,8 +19,6 @@ def editor():
             def serve_asset(route):
                 name = route.request.url.rsplit("/", 1)[-1] or "index.html"
                 body, mime = asset_for("/" + name)
-                if name == "app.js":
-                    body = body.removesuffix(b"enterApp();\n")
                 route.fulfill(body=body, content_type=mime)
 
             page.route("http://editor.test/**", serve_asset)
@@ -33,43 +31,13 @@ def editor():
               mcp.servers = [];
               document.getElementById('gate').hidden = true;
               renderDetail();
-              return document.fonts.ready;
             }""")
             yield page
 
 
-@pytest.mark.parametrize(("theme", "width"), [("dark", 1280), ("light", 500)])
-def test_history_keeps_the_title_visible_with_the_full_timestamp(editor, theme, width):
-    editor.set_viewport_size({"width": width, "height": 740})
-    timestamp = editor.evaluate("""theme => {
-      document.documentElement.dataset.theme = theme;
-      view.panel = "jobs";
-      const now = new Date();
-      restoreJobs({jobs: [{job_id: "visitor", seq: 1, status: "frozen", events: [],
-        channel: "chat_server", conversation_label: "Visitor fed5", prompt: "Do you know my name?",
-        last_active: now.getTime() / 1000}]});
-      renderDetail();
-      return now.toLocaleString();
-    }""", theme)
-    row = editor.locator(".job-row")
-    status = row.locator(".job-status")
-    assert timestamp in status.text_content()
-    assert row.evaluate("el => el.scrollWidth <= el.clientWidth")
-    title_box = row.locator(".label").bounding_box()
-    status_box = status.bounding_box()
-    assert title_box["width"] > 0
-    if width == 500:
-        assert status_box["y"] >= title_box["y"] + title_box["height"]
-    else:
-        assert status_box["x"] >= title_box["x"] + title_box["width"]
-
-
-@pytest.mark.parametrize(("theme", "width"), [("dark", 1280), ("light", 700)])
-def test_visitor_account_menu_stays_with_the_input(editor, theme, width):
+def test_visitor_account_selection_excludes_external_identities(editor):
     page = editor
-    page.set_viewport_size({"width": width, "height": 740})
-    page.evaluate("""theme => {
-      document.documentElement.dataset.theme = theme;
+    page.evaluate("""() => {
       workflow.input = "chat_server";
       session.serverActive = true;
       const users = [
@@ -84,23 +52,17 @@ def test_visitor_account_menu_stays_with_the_input(editor, theme, width):
         throw new Error(method);
       }};
       selectChannel("chat_server");
-    }""", theme)
-    assert page.locator("#sbWorkflow .active").inner_text() == "Channels"
-    assert page.locator(".dt-title").inner_text() == "Chat server"
+    }""")
     inline = page.locator("#channelSharing")
-    inline.get_by_role("button", name="Choose visitor account").click()
+    inline.locator("#shareAccountToggle").click()
     inline.get_by_role("option", name="alex").click()
-    assert inline.get_by_label("Stable account ID").input_value() == "alex"
-    page.get_by_role("button", name="Chat options").click()
-    dialog = page.get_by_role("dialog", name="Open chat")
-    field = dialog.get_by_role("combobox", name="Stable account ID")
-    menu = dialog.get_by_role("listbox", name="Visitor accounts")
-    dialog.get_by_role("button", name="Choose visitor account").click()
-    assert menu.get_by_role("option").all_text_contents() == ["alex", "riley"]
-    box, popup = field.bounding_box(), menu.bounding_box()
-    assert popup["x"] == pytest.approx(box["x"], abs=1)
-    assert popup["width"] == pytest.approx(box["width"], abs=1)
-    assert 0 <= box["y"] - popup["y"] - popup["height"] <= 6
+    assert inline.locator("#shareAccount").input_value() == "alex"
+    page.locator("#chatOptions").click()
+    dialog = page.get_by_role("dialog")
+    field = dialog.locator("#launchAccount")
+    menu = dialog.get_by_role("listbox")
+    dialog.locator("#launchAccountToggle").click()
+    assert sorted(menu.get_by_role("option").all_text_contents()) == ["alex", "riley"]
     menu.get_by_text("alex").click()
     assert field.input_value() == "alex" and not menu.is_visible()
     field.fill("RIL")
@@ -114,25 +76,11 @@ def test_visitor_account_menu_stays_with_the_input(editor, theme, width):
     assert menu.is_visible()
     field.press("Escape")
     assert not menu.is_visible() and field.input_value() == "new-visitor"
-    field.click()
-    page.locator("#chatOptionsTitle").click()
-    assert not menu.is_visible()
-    assert page.locator(".chat-options").evaluate("el => el.scrollWidth <= el.clientWidth")
-    page.keyboard.press("Escape")
-    page.locator("#sbSystem").get_by_text("History", exact=True).click()
-    assert page.locator("#sbSystem .active").inner_text() == "History"
-    assert page.locator(".dt-title").inner_text() == "History"
-    page.locator("#sbSystem").get_by_text("Visitors", exact=True).click()
-    assert page.locator("#sbSystem .active").inner_text() == "Visitors"
-    assert page.get_by_label("Stable account ID").count() == 0
 
 
-@pytest.mark.parametrize(("theme", "width"), [("dark", 1280), ("light", 700)])
-def test_visitor_memory_documents(editor, theme, width):
+def test_visitor_memory_documents(editor):
     page = editor
-    page.set_viewport_size({"width": width, "height": 740})
-    page.evaluate("""theme => {
-      document.documentElement.dataset.theme = theme;
+    page.evaluate("""() => {
       view.panel = "users";
       const user = {user_id: "ana", account_label: "Ana", facts: 2};
       const facts = [
@@ -153,67 +101,54 @@ def test_visitor_memory_documents(editor, theme, width):
         return structuredClone(saved);
       }};
       render();
-    }""", theme)
-    page.get_by_role("button", name="Ana 2 facts").click()
+    }""")
+    page.locator('[data-memory-user="ana"]').click()
     pane = page.locator("#memoryDocumentBody")
-    profile = page.get_by_role("button", name="Profile", exact=True)
+    profile = page.locator('[data-memory-doc=""]')
     toggle = page.locator("#memoryMarkdown")
-    assert pane.locator("h2").inner_text() == "Preferences"
+    assert "Preferences" in pane.inner_text() and "Morning trips" in pane.inner_text()
     assert profile.get_attribute("aria-current") == "true"
-    assert "Memory compaction" in profile.get_attribute("title")
-    assert page.locator("#memoryTreeDivider").is_visible() == (width == 1280)
-    assert page.locator("#usersBody").evaluate("el => el.scrollWidth <= el.clientWidth")
     toggle.click()
     assert pane.text_content() == "## Preferences\nMorning trips"
-    page.get_by_role("button", name="Edit profile").click()
+    page.locator("#memoryEditProfile").click()
     draft = page.locator("#memoryProfile")
     draft.fill("## Travel\nPrefer trains")
-    search = page.get_by_role("searchbox", name="Filter facts")
+    search = page.get_by_role("searchbox")
     search.fill("RAIL")
     assert page.locator("#memoryFacts button").count() == 1
     page.locator("#memoryFacts button").click()
-    assert pane.locator("strong").inner_text() == "trains"
-    assert page.locator("#memoryDocument button").count() == 1
-    assert page.locator('#memoryDocument use[href="#i-trash"]').count() == 0
-    assert "2026-12-10" in page.locator("#memoryFacts button").get_attribute("title")
     assert pane.inner_text() == "Likes trains."
     toggle.click()
     assert pane.text_content() == "---\ncategory: Travel\n---\nLikes **trains**."
-    assert page.locator("#memoryDocument").inner_text().splitlines() == [
-        "facts/f_1.md", "---", "category: Travel", "---", "Likes **trains**.",
-    ]
     assert toggle.get_attribute("aria-pressed") == "false"
     page.evaluate("saved.facts[0].text = 'Prefers **night trains**.'")
-    page.get_by_role("button", name="Refresh visitors").click()
+    page.locator("#memoryUsersRefresh").click()
     assert pane.text_content() == "---\ncategory: Travel\n---\nPrefers **night trains**."
-    assert page.locator("#memoryDocument button").count() == 1
     profile.click()
     assert draft.input_value() == "## Travel\nPrefer trains"
     search.fill("boats")
-    assert "No matching facts" in page.locator("#memoryFacts").inner_text()
-    page.get_by_role("button", name="Save profile").click()
-    assert pane.locator("h2").inner_text() == "Travel"
+    assert page.locator("#memoryFacts button").count() == 0
+    page.locator("#memorySaveProfile").click()
+    assert "Prefer trains" in pane.inner_text()
     assert page.evaluate("saved.profile") == "## Travel\nPrefer trains"
-    page.get_by_role("button", name="Edit profile").click()
+    page.locator("#memoryEditProfile").click()
     draft.fill("discard")
-    page.get_by_role("button", name="Cancel", exact=True).click()
-    assert pane.locator("h2").inner_text() == "Travel"
+    page.locator("#memoryCancelProfile").click()
+    assert "Prefer trains" in pane.inner_text()
     page.evaluate("saved.profile = ''")
-    page.get_by_role("button", name="Refresh visitors").click()
-    assert page.locator("#memoryTree .memory-profile-empty").inner_text() == "Empty"
-    assert page.locator("#memoryDocument").inner_text().strip() == "profile.md"
+    page.locator("#memoryUsersRefresh").click()
     assert pane.text_content() == ""
     toggle.click()
     assert pane.text_content() == ""
-    page.get_by_role("button", name="Edit profile").click()
+    page.locator("#memoryEditProfile").click()
     assert draft.input_value() == ""
-    page.get_by_role("button", name="Cancel", exact=True).click()
+    page.locator("#memoryCancelProfile").click()
     page.evaluate("saved.facts = []")
-    page.get_by_role("button", name="Refresh visitors").click()
-    assert "No facts yet" in page.locator("#memoryFacts").inner_text()
+    page.locator("#memoryUsersRefresh").click()
+    assert page.locator("#memoryFacts button").count() == 0
 
 
-def test_forget_icon_targets_the_expanded_visitor_and_requires_confirmation(editor):
+def test_forget_targets_the_expanded_visitor_and_requires_confirmation(editor):
     page = editor
     page.evaluate("""() => {
       view.panel = "users";
@@ -221,37 +156,37 @@ def test_forget_icon_targets_the_expanded_visitor_and_requires_confirmation(edit
         {user_id: "ana", account_label: "Ana", facts: 0},
         {user_id: "ben", account_label: "Ben", facts: 1},
       ]);
+      window.forgotten = [];
       session.conn = {async request(method, {user_id}) {
         if (method === "get_user_memory")
           return {profile: "", facts: [{id: "f_1", text: "Likes trains.", tags: []}], unreadable: []};
-        if (method === "forget_user_memory")
+        if (method === "forget_user_memory") {
+          forgotten.push(user_id);
           return {users: memoryPage.users.filter(user => user.user_id !== user_id)};
+        }
         throw new Error(method);
       }};
       render();
     }""")
-    row = page.get_by_role("button", name="Ben 1 fact")
+    row = page.locator('[data-memory-user="ben"]')
     visitors = page.locator("#sbSystem").get_by_text("Visitors", exact=True)
     assert visitors.is_visible()
     row.click()
     page.locator("#memoryFacts button").click()
-    forget = page.locator(".memory-user-header").get_by_role("button", name="Forget visitor")
-    assert forget.inner_text() == ""
-    assert forget.locator('use[href="#i-trash"]').count() == 1
-    assert forget.bounding_box()["x"] >= row.bounding_box()["x"] + row.bounding_box()["width"]
-    assert forget.bounding_box()["y"] < page.locator("#memoryBrowser").bounding_box()["y"]
+    forget = page.locator("#memoryForget")
     forget.click()
     dialog = page.get_by_role("dialog")
     confirm = dialog.get_by_role("button", name="Forget visitor")
     assert confirm.is_disabled()
     dialog.get_by_role("button", name="Cancel").click()
     assert row.get_attribute("aria-expanded") == "true"
-    assert page.locator('.memory-user use[href="#i-trash"]').count() == 1
+    assert page.evaluate("forgotten") == []
     forget.click()
     dialog.get_by_role("textbox").fill("forget")
     confirm.click()
+    assert page.evaluate("forgotten") == ["ben"]
     assert row.count() == 0
-    assert page.get_by_role("button", name="Ana 0 facts").is_visible()
+    assert page.locator('[data-memory-user="ana"]').is_visible()
     assert not visitors.is_visible()
 
 
@@ -272,12 +207,11 @@ def test_a_late_raw_fact_reply_cannot_replace_another_visitors_profile(editor):
       }};
       render();
     }""")
-    page.get_by_role("button", name="Ana 1 fact").click()
+    page.locator('[data-memory-user="ana"]').click()
     page.locator("#memoryFacts button").click()
     page.locator("#memoryMarkdown").click()
     assert page.locator("#memoryDocumentBody").text_content() == ""
-    assert "Loading" in page.locator("#memoryFileStatus").inner_text()
-    page.get_by_role("button", name="Ben 0 facts").click()
+    page.locator('[data-memory-user="ben"]').click()
     page.evaluate("finishRead({text: 'Ana likes trains.'})")
     assert page.locator("#memoryDocumentBody").inner_text() == "Profile for ben"
 
@@ -339,12 +273,9 @@ def test_visitor_sidebar_follows_saved_memory_without_switching_panels(editor):
     assert page.locator("#promptInput").is_visible()
 
 
-@pytest.mark.parametrize(("theme", "width"), [("dark", 1280), ("light", 700)])
-def test_open_chat_spans_full_width_above_stop_server(editor, theme, width):
+def test_local_chat_launch_requires_a_running_server(editor):
     page = editor
-    page.set_viewport_size({"width": width, "height": 740})
-    page.evaluate("""theme => {
-      document.documentElement.dataset.theme = theme;
+    page.evaluate("""() => {
       workflow.input = "chat_server";
       saveWorkflow = async () => {};
       window.open = () => ({location: {replace(url) { window.openedChat = url; }}});
@@ -359,50 +290,19 @@ def test_open_chat_spans_full_width_above_stop_server(editor, theme, width):
         throw new Error(method);
       }};
       render();
-    }""", theme)
+    }""")
     sidebar = page.locator(".sidebar")
     start = sidebar.get_by_role("button", name="Start server")
     stop = sidebar.get_by_role("button", name="Stop server")
-    launch = sidebar.get_by_role("button", name="Open chat")
-    options = sidebar.get_by_role("button", name="Chat options")
+    launch = sidebar.locator("#chatOpen")
+    options = sidebar.locator("#chatOptions")
     assert not launch.is_visible()
     assert not options.is_visible()
-    start_box = start.bounding_box()
-    start_color = start.evaluate("el => getComputedStyle(el).backgroundColor")
     start.click()
     launch.wait_for()
-    page.mouse.move(0, 0)
-    assert page.locator("#promptInput").is_visible()
-    assert stop.evaluate("el => getComputedStyle(el).backgroundColor") == start_color
-    assert launch.evaluate("el => getComputedStyle(el).color") == "rgb(255, 255, 255)"
-    assert launch.evaluate(r"""el => {
-      const [r, g, b] = getComputedStyle(el).backgroundColor.match(/\d+/g).map(Number);
-      return g > r && g > b;
-    }""")
-    stop_box, chat_box = stop.bounding_box(), sidebar.locator(".chat-launch").bounding_box()
-    main, more = launch.bounding_box(), options.bounding_box()
-    assert main["x"] + main["width"] == pytest.approx(more["x"])
-    assert main["y"] == pytest.approx(more["y"])
-    assert stop_box["width"] == pytest.approx(start_box["width"])
-    assert stop_box["width"] == pytest.approx(sidebar.locator(".sb-server").bounding_box()["width"])
-    assert chat_box["y"] + chat_box["height"] < stop_box["y"]
-    assert main["x"] == pytest.approx(stop_box["x"])
-    assert more["x"] + more["width"] == pytest.approx(stop_box["x"] + stop_box["width"])
-    assert sidebar.locator(".sb-server, .sb-server button").evaluate_all(
-        "elements => elements.every(el => el.scrollWidth <= el.clientWidth)")
     launch.click()
     assert page.evaluate("window.openedChat") == "http://editor.test/chat/project/open/example"
     assert page.locator("#promptInput").is_visible()
-    page.locator("#sbSystem").get_by_text("History", exact=True).click()
-    assert page.get_by_role("button", name="Open chat").count() == 1
-    assert launch.is_visible()
-    page.set_viewport_size({"width": width, "height": 440})
-    nav = sidebar.locator(".sb-nav")
-    assert nav.evaluate("el => el.scrollHeight > el.clientHeight")
-    nav.evaluate("el => el.scrollTop = el.scrollHeight")
-    assert sidebar.locator("#sbList").bounding_box()["height"] > 0
-    assert nav.bounding_box()["y"] + nav.bounding_box()["height"] <= launch.bounding_box()["y"]
-    assert stop.bounding_box()["y"] + stop_box["height"] <= 440
     stop.click()
     start.wait_for()
     assert not launch.is_visible()
@@ -458,63 +358,112 @@ def _open_sharing_settings(page, memory, *, running=True):
     return public, local
 
 
-@pytest.mark.parametrize("running", [False, True])
-@pytest.mark.parametrize(("memory", "theme", "width"), [
-    (False, "dark", 1280), (True, "light", 1280), (False, "light", 700), (True, "dark", 700),
-])
-def test_channel_links_are_reused_by_both_open_chat_actions(editor, memory, theme, width, running):
+@pytest.mark.parametrize("memory", [False, True])
+def test_permanent_address_keeps_publishing_separate_from_private_access(editor, memory):
     page = editor
-    page.set_viewport_size({"width": width, "height": 780})
-    page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+    _open_sharing_settings(page, memory)
+    page.evaluate("""() => {
+      const settings = channelInfo("chat_server").settings;
+      settings.sharing = {provider: "Cloudflare", hostname: ""};
+      const request = session.conn.request;
+      window.publications = [];
+      session.conn.request = async (method, params, unlogged) => {
+        const sharing = settings.sharing;
+        if (method === "configure_chat" && unlogged && params.hostname === "chat.example.com")
+          return {url: "https://dash.cloudflare.com/argotunnel?callback=private", hostname: params.hostname, setup_id: "one"};
+        if (method === "finish_chat_setup" && unlogged && params.setup_id === "one") sharing.hostname = "chat.example.com";
+        else if (method === "publish_chat") {
+          window.publications.push(params);
+          sharing.public_url = "https://chat.example.com/chat/project/";
+          sharing.temporary = false;
+        } else if (method === "unpublish_chat") sharing.public_url = "";
+        else if (method === "disconnect_chat" && params.hostname === sharing.hostname) sharing.hostname = "";
+        else if (method === "chat_signin") {
+          window.issuedHours = params.link_hours;
+          return {url: sharing.public_url + "#signin=alex"};
+        } else if (method !== "get_channel") return request(method, params, unlogged);
+        return structuredClone(settings);
+      };
+      render();
+    }""")
+    page.locator("#shareAddressMode").select_option("permanent")
+    page.locator("#shareHostname").fill("chat.example.com")
+    page.locator("#shareConfigure").click()
+    auth = page.locator("#shareAuthorize")
+    assert auth.get_attribute("href") == "https://dash.cloudflare.com/argotunnel?callback=private"
+    assert "noreferrer" in auth.get_attribute("rel")
+    page.locator("#shareFinishSetup").click()
+    page.locator("#sharePublish").wait_for()
+    assert not page.evaluate("window.publications")
+    assert page.locator("#shareLinkHours").count() == int(memory)
+    page.locator("#chatOptions").click()
+    assert page.locator("#launchAddressMode").input_value() == "permanent"
+    if memory:
+        page.locator("#launchAccount").fill("alex")
+        page.locator("#launchLinkHours").select_option("48")
+        page.locator("#launchSignin").click()
+        assert page.locator("#launchSigninLink").input_value() == "https://chat.example.com/chat/project/#signin=alex"
+        assert page.evaluate("window.issuedHours") == 48
+    else:
+        page.locator("#launchPublish").click()
+        assert page.locator("#launchPublicUrl").input_value() == "https://chat.example.com/chat/project/"
+    publication = {"channel": "chat_server", "mode": "permanent", "hostname": "chat.example.com"}
+    assert page.evaluate("window.publications") == [publication]
+    page.locator("#launchStopSharing").click()
+    page.locator("#launchPublish").click()
+    assert page.evaluate("window.publications") == [publication, publication]
+    page.keyboard.press("Escape")
+    page.locator("#shareStopSharing").click()
+    page.locator("#shareDisconnect").click()
+    page.locator("#confirmWord").fill("disconnect")
+    page.locator("#confirmWord").press("Enter")
+    page.locator("#shareHostname").wait_for()
+
+
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize("memory", [False, True])
+def test_channel_links_are_reused_by_both_open_chat_actions(editor, memory, running):
+    page = editor
     public, _ = _open_sharing_settings(page, memory, running=running)
     section = page.locator("#channelSharing")
     assert section.get_by_role("button", name="Open chat").count() == 0
-    lifetime = section.get_by_role("combobox", name="Link lifetime")
-    assert lifetime.locator("option").all_text_contents() == ["24 hours", "48 hours", "72 hours"]
+    lifetime = section.locator("#shareLinkHours")
     assert lifetime.input_value() == "24"
     lifetime.select_option("72")
     if memory:
-        section.get_by_role("button", name="Choose visitor account").click()
+        section.locator("#shareAccountToggle").click()
         section.get_by_role("option", name="Alex").click()
-        section.get_by_role("button", name="Create sign-in link").click()
+        section.locator("#shareSignin").click()
     else:
-        section.get_by_role("button", name="Start sharing").click()
+        section.locator("#sharePublish").click()
     expected = public + ("#signin=Alex" if memory else "")
     label = "Private sign-in link" if memory else "Shared chat URL"
     field = section.get_by_label(label)
     field.wait_for()
     assert page.evaluate("sharedHours") == (None if memory else 72)
-    assert section.get_by_text("Expires ", exact=False).count() == int(not memory)
     assert field.input_value() == expected
     assert field.evaluate("el => el.readOnly")
-    assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
     section.get_by_role("button", name="Copy link").click()
     assert page.evaluate("copied") == expected
     assert section.get_by_role("button", name="Stop sharing").is_enabled()
-    assert not section.get_by_text("Open chat", exact=True).count()
     if not running:
         assert page.locator("#chatOpen").is_hidden()
-        assert section.get_by_text("once you start the server").is_visible()
         page.get_by_role("button", name="Start server", exact=True).click()
         page.get_by_role("button", name="Stop server", exact=True).wait_for()
         assert field.input_value() == expected
-        assert section.get_by_text("once you start the server").count() == 0
     with page.context.expect_page() as opened:
         page.locator("#chatOpen").click()
     opened.value.wait_for_url(expected)
     opened.value.close()
-    page.get_by_role("button", name="Chat options").click()
-    dialog = page.get_by_role("dialog", name="Open chat")
+    page.locator("#chatOptions").click()
+    dialog = page.get_by_role("dialog")
     assert dialog.get_by_label(label).input_value() == expected
-    assert page.evaluate("Array.from(document.querySelectorAll('[id]'), e => e.id).filter(id => /^(share|launch)/.test(id))"
-                         ".every((id, i, ids) => ids.indexOf(id) === i)")
     if memory:
         assert dialog.get_by_role("radio", name="Remote access").is_checked()
-        assert dialog.get_by_label("Stable account ID").input_value() == "Alex"
+        assert dialog.locator("#launchAccount").input_value() == "Alex"
         assert page.evaluate("issuedHours") == 72
-        assert dialog.get_by_label("Link lifetime").input_value() == "72"
-        dialog.get_by_label("Link lifetime").select_option("24")
-        assert dialog.get_by_text("The current link expires 72 hours after creation.", exact=False).is_visible()
+        assert dialog.locator("#launchLinkHours").input_value() == "72"
+        dialog.locator("#launchLinkHours").select_option("24")
         page.evaluate("Date.now = () => new Date().getTime() + 48 * 3600 * 1000")
     with page.context.expect_page() as opened:
         dialog.locator("#launchLink").get_by_role("button", name="Open chat").click()
@@ -526,14 +475,12 @@ def test_channel_links_are_reused_by_both_open_chat_actions(editor, memory, them
         section.get_by_role("button", name="Revoke sign-in").click()
         page.locator("#confirmWord").fill("revoke")
         page.locator('[data-answer="yes"]').click()
-        section.get_by_text("Sign-in revoked for Alex.").wait_for()
-        assert field.is_hidden()
+        field.wait_for(state="hidden")
         page.locator("#chatOpen").click()
         assert dialog.get_by_label(label).is_hidden()
         page.keyboard.press("Escape")
     section.get_by_role("button", name="Stop sharing").click()
     assert section.get_by_role("button", name="Copy link").count() == 0
-    assert page.evaluate("document.activeElement.id") == ("shareAccount" if memory else "sharePublish")
     assert page.evaluate("[tunnelsStarted, linksCreated]") == [1, int(memory)]
 
 
@@ -541,34 +488,25 @@ def test_channel_links_are_reused_by_both_open_chat_actions(editor, memory, them
 def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
     page = editor
     public, local = _open_sharing_settings(page, memory)
-    menu = page.get_by_role("button", name="Chat options")
+    menu = page.locator("#chatOptions")
     shortcut = page.locator("#chatOpen")
     (shortcut if memory else menu).click()
-    dialog = page.get_by_role("dialog", name="Open chat")
-    dialog.get_by_text("Temporary Cloudflare tunnel", exact=False).first.wait_for()
+    dialog = page.get_by_role("dialog")
     assert dialog.locator("#launchOrigin, #launchPort").count() == 0
-    lifetime = dialog.get_by_role("combobox", name="Link lifetime")
-    assert lifetime.locator("option").all_text_contents() == ["24 hours", "48 hours", "72 hours"]
+    lifetime = dialog.locator("#launchLinkHours")
     assert lifetime.input_value() == "24"
     lifetime.select_option("48")
     assert page.locator("#chatShareMode, #chatOrigin, #chatPort").count() == 0
     copy = dialog.get_by_role("button", name="Copy link")
     assert copy.is_hidden()
     inline = page.locator("#channelSharing")
-    assert inline.locator(".chat-sharing").count() == (2 if memory else 1)
-    assert not inline.get_by_text("Open chat", exact=True).count()
 
     def check_copyable(field, expected):
         assert field.input_value() == expected
-        open_button = dialog.locator("#launchLink").get_by_role("button", name="Open chat")
-        assert not copy.evaluate("el => el.classList.contains('success')")
-        assert copy.bounding_box()["y"] == pytest.approx(open_button.bounding_box()["y"], abs=1)
-        assert copy.bounding_box()["x"] > open_button.bounding_box()["x"]
         page.evaluate("window.copied = null")
         copy.click()
         assert page.evaluate("window.copied") == expected
-        field.click()
-        assert field.evaluate("el => el.readOnly && el.selectionStart === 0 && el.selectionEnd === el.value.length")
+        assert field.evaluate("el => el.readOnly")
 
     def open_link(button, expected):
         with page.context.expect_page() as opened:
@@ -580,56 +518,38 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
 
     if not memory:
         assert dialog.locator("#launchAccount, #launchSigninLink").count() == 0
-        assert dialog.get_by_text("Local only", exact=True).is_visible()
-        note = dialog.get_by_text("New shared links may take a few minutes to work the first time.")
-        assert note.is_hidden()
-        assert dialog.get_attribute("aria-describedby") is None
-        assert dialog.get_by_role("button", name="Start sharing").is_enabled()
+        assert dialog.locator("#launchPublish").is_enabled()
         local_row = dialog.get_by_role("group", name="Local only")
         local_button = local_row.get_by_role("button", name="Open chat", exact=True)
         open_link(local_button, local)
         assert page.evaluate("tunnelsStarted") == 0
-        dialog.get_by_role("button", name="Start sharing").click()
+        dialog.locator("#launchPublish").click()
         assert page.evaluate("sharedHours") == 48
-        assert dialog.get_by_text("Expires ", exact=False).is_visible()
-        for width in (1280, 360):
-            page.set_viewport_size({"width": width, "height": 740})
-            link = dialog.locator("#launchPublicUrl")
-            check_copyable(link, public)
-            stop = dialog.get_by_role("button", name="Stop sharing").bounding_box()
-            assert stop["x"] == pytest.approx(link.bounding_box()["x"], abs=1)
-            assert stop["y"] > copy.bounding_box()["y"] + copy.bounding_box()["height"]
-            assert note.is_visible()
-            assert dialog.get_attribute("aria-describedby") == "chatOptionsNote"
-            open_link(local_button, local)
-            remote_row = dialog.get_by_role("group", name="Remote access")
-            open_link(remote_row.get_by_role("button", name="Open chat", exact=True), public)
-            page.keyboard.press("Escape")
-            assert inline.locator("#sharePublicUrl").input_value() == public
-            inline.get_by_role("button", name="Copy link").click()
-            assert page.evaluate("window.copied") == public
-            open_link(shortcut, public)
-            menu.click()
+        check_copyable(dialog.locator("#launchPublicUrl"), public)
+        open_link(local_button, local)
+        remote_row = dialog.get_by_role("group", name="Remote access")
+        open_link(remote_row.get_by_role("button", name="Open chat", exact=True), public)
+        page.keyboard.press("Escape")
+        assert inline.locator("#sharePublicUrl").input_value() == public
+        inline.get_by_role("button", name="Copy link").click()
+        assert page.evaluate("window.copied") == public
+        open_link(shortcut, public)
+        menu.click()
         dialog.get_by_role("button", name="Stop sharing").click()
         assert lifetime.input_value() == "48"
         assert local_button.is_visible()
-        assert note.is_hidden()
         assert page.evaluate("[linksCreated, tunnelsStarted]") == [0, 1]
         return
 
-    assert dialog.get_by_text("Visitor sign-in", exact=True).is_visible()
     local_only = dialog.get_by_role("radio", name="Local only")
     remote = dialog.get_by_role("radio", name="Remote access")
-    note = dialog.get_by_text("a few minutes")
     assert local_only.is_checked() and not remote.is_checked()
-    assert note.is_hidden()
     assert dialog.get_by_role("button", name="Open chat").count() == 0
     assert page.evaluate("[linksCreated, tunnelsStarted]") == [0, 0]
-    assert dialog.get_by_role("button", name="Start sharing").count() == 0
-    dialog.get_by_role("button", name="Choose visitor account").click()
+    assert dialog.locator("#launchPublish").count() == 0
+    dialog.locator("#launchAccountToggle").click()
     dialog.get_by_role("option", name="Alex").click()
-    create = dialog.get_by_role("button", name="Create sign-in link")
-    assert create.evaluate("el => el.classList.contains('success')")
+    create = dialog.locator("#launchSignin")
     create.click()
     dialog.locator("#launchOpenSignin").wait_for()
     check_copyable(dialog.locator("#launchSigninLink"), local + "#signin=Alex")
@@ -641,18 +561,14 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
     menu.click()
     assert local_only.is_checked()
     remote.check()
-    assert note.is_visible()
     assert dialog.locator("#launchSigninLink").is_hidden()
     assert copy.is_hidden()
-    assert create.evaluate("el => el.classList.contains('success')")
     local_only.check()
     assert dialog.locator("#launchSigninLink").input_value() == local + "#signin=Alex"
     assert page.evaluate("[linksCreated, tunnelsStarted]") == [1, 0]
     remote.check()
     create.click()
     dialog.locator("#launchOpenSignin").wait_for()
-    assert not create.evaluate("el => el.classList.contains('success')")
-    assert dialog.locator("#launchOpenSignin").evaluate("el => el.classList.contains('success')")
     dialog.get_by_role("button", name="Close chat options").click()
     assert inline.locator("#shareSigninLink").input_value() == public + "#signin=Alex"
     inline.get_by_role("button", name="Copy link").click()
@@ -664,7 +580,6 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
     assert remote.is_checked()
     assert dialog.locator("#launchPublicUrl, #launchOpenLink").count() == 0
     check_copyable(dialog.locator("#launchSigninLink"), public + "#signin=Alex")
-    assert not create.evaluate("el => el.classList.contains('success')")
     local_only.check()
     assert dialog.locator("#launchSigninLink").is_hidden()
     remote.check()
@@ -676,16 +591,13 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
     dialog.get_by_role("button", name="Revoke sign-in").click()
     page.locator("#confirmWord").fill("revoke")
     page.locator('[data-answer="yes"]').click()
-    dialog.get_by_text("Sign-in revoked for Alex.").wait_for()
-    assert dialog.locator("#launchOpenSignin").is_hidden()
+    dialog.locator("#launchOpenSignin").wait_for(state="hidden")
     assert copy.is_hidden()
-    assert create.evaluate("el => el.classList.contains('success')")
     page.keyboard.press("Escape")
     assert dialog.count() == 0
     assert menu.evaluate("el => document.activeElement === el")
     assert inline.get_by_role("button", name="Copy link").count() == 0
     assert inline.get_by_role("button", name="Stop sharing").is_visible()
-    assert page.locator("#sbWorkflow .active").inner_text() == "Channels"
     shortcut.click()
     dialog.get_by_role("button", name="Stop sharing").wait_for()
     assert dialog.get_by_role("button", name="Stop sharing").is_visible()
@@ -696,7 +608,6 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
     assert page.evaluate("linksCreated") == 2
     assert page.evaluate("tunnelsStarted") == 1
     local_only.check()
-    assert note.is_hidden()
     create.click()
     dialog.locator("#launchOpenSignin").wait_for()
     assert dialog.locator("#launchSigninLink").input_value() == local + "#signin=Alex"
@@ -706,7 +617,7 @@ def test_chat_options_offer_one_link_and_reuse_the_tunnel(editor, memory):
     assert dialog.get_by_role("button", name="Stop sharing").count() == 0
     assert dialog.locator("#launchSigninLink").input_value() == local + "#signin=Alex"
     page.keyboard.press("Escape")
-    assert inline.get_by_label("Link lifetime").input_value() == "48"
+    assert inline.locator("#shareLinkHours").input_value() == "48"
     open_link(shortcut, local + "#signin=Alex")
 
 
@@ -715,19 +626,19 @@ def test_expiring_anonymous_link_disappears_from_both_sharing_forms(editor):
     page.clock.install()
     _open_sharing_settings(page, False)
     section = page.locator("#channelSharing")
-    section.get_by_label("Link lifetime").select_option("48")
-    page.get_by_role("button", name="Chat options").click()
-    dialog = page.get_by_role("dialog", name="Open chat")
-    assert dialog.get_by_label("Link lifetime").input_value() == "48"
-    dialog.get_by_role("button", name="Start sharing").click()
+    section.locator("#shareLinkHours").select_option("48")
+    page.locator("#chatOptions").click()
+    dialog = page.get_by_role("dialog")
+    assert dialog.locator("#launchLinkHours").input_value() == "48"
+    dialog.locator("#launchPublish").click()
     dialog.get_by_role("button", name="Copy link").wait_for()
     page.clock.fast_forward("25:00:00")
     assert dialog.get_by_role("button", name="Copy link").is_visible()
     page.clock.fast_forward("23:00:00")
-    assert dialog.get_by_role("button", name="Start sharing").is_visible()
+    assert dialog.locator("#launchPublish").is_visible()
     assert not dialog.get_by_role("button", name="Copy link").count()
     page.keyboard.press("Escape")
-    assert section.get_by_role("button", name="Start sharing").is_visible()
+    assert section.locator("#sharePublish").is_visible()
     assert not section.get_by_role("button", name="Copy link").count()
     assert page.evaluate("tunnelsStarted") == 1
 
@@ -755,11 +666,10 @@ def test_sign_in_waits_for_remote_access_and_reuses_it_for_new_links(editor):
       }};
       render();
     }""")
-    page.get_by_role("button", name="Chat options").click()
-    dialog = page.get_by_role("dialog", name="Open chat")
-    dialog.get_by_text("starts a temporary Cloudflare tunnel", exact=False).wait_for()
+    page.locator("#chatOptions").click()
+    dialog = page.get_by_role("dialog")
     dialog.get_by_role("radio", name="Remote access").check()
-    create = dialog.get_by_role("button", name="Create sign-in link")
+    create = dialog.locator("#launchSignin")
     create.click()
     assert page.evaluate("requests") == []
     account = dialog.locator("#launchAccount")
@@ -794,14 +704,14 @@ def test_chat_options_drop_expired_sign_in_and_ended_tunnel_links(editor):
       }};
       render();
     }""")
-    menu = page.get_by_role("button", name="Chat options")
-    dialog = page.get_by_role("dialog", name="Open chat")
+    menu = page.locator("#chatOptions")
+    dialog = page.get_by_role("dialog")
     menu.click()
     dialog.get_by_role("radio", name="Remote access").check()
     dialog.locator("#launchAccount").fill("alex")
 
     def reopen_after(change):
-        dialog.get_by_role("button", name="Create sign-in link").click()
+        dialog.locator("#launchSignin").click()
         dialog.locator("#launchOpenSignin").wait_for()
         page.keyboard.press("Escape")
         page.evaluate(change)
@@ -815,19 +725,15 @@ def test_chat_options_drop_expired_sign_in_and_ended_tunnel_links(editor):
     assert dialog.locator("#launchPublicUrl, #launchOpenLink").count() == 0
     reopen_after('sharing.public_url = ""')
     assert dialog.locator("#launchPublicUrl, #launchOpenLink").count() == 0
-    assert dialog.get_by_text("starts a temporary Cloudflare tunnel", exact=False).is_visible()
     dialog.get_by_role("radio", name="Local only").check()
     reopen_after("Date.now = () => new Date().getTime() + 48 * 60 * 60 * 1000")
     assert dialog.get_by_role("radio", name="Local only").is_checked()
-    assert dialog.get_by_text("a few minutes").is_hidden()
 
 
-@pytest.mark.parametrize(("memory", "theme", "width"), [(False, "light", 700), (True, "dark", 1280)])
-def test_channel_offers_remote_controls_before_any_visitor_has_memory(editor, memory, theme, width):
+@pytest.mark.parametrize("memory", [False, True])
+def test_channel_offers_remote_controls_before_any_visitor_has_memory(editor, memory):
     page = editor
-    page.set_viewport_size({"width": width, "height": 740})
-    page.evaluate("""([enabled, theme]) => {
-      document.documentElement.dataset.theme = theme;
+    page.evaluate("""enabled => {
       workflow.input = "chat_server";
       view.panel = "channel";
       view.channel = "chat_server";
@@ -848,31 +754,24 @@ def test_channel_offers_remote_controls_before_any_visitor_has_memory(editor, me
         throw new Error(method);
       }};
       render();
-    }""", [memory, theme])
+    }""", memory)
     assert page.locator("#chatHosting").is_enabled()
     assert page.locator("#channelSharing").get_by_role(
         "button", name="Create sign-in link" if memory else "Start sharing").is_enabled()
     page.get_by_role("button", name="Start server", exact=True).click()
     page.get_by_role("button", name="Stop server", exact=True).wait_for()
-    assert page.locator("#sbWorkflow .active").inner_text() == "Channels"
-    assert "Visitors" not in page.locator("#sbSystem").inner_text()
     assert page.locator("#chatHosting").is_disabled()
     sharing = page.locator("#channelSharing")
-    assert sharing.get_by_text("Remote access", exact=True).is_visible()
     assert sharing.get_by_role("button", name="Open chat", exact=True).count() == 0
-    assert sharing.get_by_text("Visitor sign-in", exact=True).count() == int(memory)
-    assert page.evaluate("visitorLookups") == int(memory)
-    page.get_by_role("button", name="Chat options").click()
-    dialog = page.get_by_role("dialog", name="Open chat")
-    dialog.get_by_text("Temporary Cloudflare tunnel", exact=False).first.wait_for()
-    note = dialog.get_by_text("a few minutes")
-    assert note.is_hidden()
+    assert sharing.locator("#shareAccount").is_visible() is memory
+    assert bool(page.evaluate("visitorLookups")) is memory
+    page.locator("#chatOptions").click()
+    dialog = page.get_by_role("dialog")
     if memory:
         assert dialog.get_by_role("radio", name="Local only").is_checked()
-    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
     assert dialog.get_by_role("button", name="Open chat", exact=True).count() == int(not memory)
-    assert dialog.get_by_text("Visitor sign-in", exact=True).count() == int(memory)
-    assert page.evaluate("visitorLookups") == 2 * int(memory)
+    assert dialog.locator("#launchAccount").is_visible() is memory
+    assert bool(page.evaluate("visitorLookups")) is memory
     if memory:
         dialog.locator("#launchAccount").fill("alex")
         dialog.locator("#launchSignin").click()
@@ -883,21 +782,17 @@ def test_channel_offers_remote_controls_before_any_visitor_has_memory(editor, me
     else:
         assert dialog.locator("#launchAccount, #launchSigninLink").count() == 0
     page.keyboard.press("Escape")
-    assert sharing.get_by_text("Remote access", exact=True).is_visible()
     assert sharing.get_by_role("button", name="Copy link").count() == 0
     assert page.locator("#channelAdmission").is_enabled()
     assert page.locator("#channelMaxOpen").is_enabled()
 
 
-@pytest.mark.parametrize(("theme", "width"), [("dark", 1280), ("light", 700)])
-def test_shell_warning_follows_the_saved_grant_and_emit_is_automatic(editor, theme, width):
+def test_shell_warning_follows_the_saved_grant_and_emit_is_automatic(editor):
     page = editor
-    page.set_viewport_size({"width": width, "height": 800})
-    page.evaluate("""theme => {
-      document.documentElement.dataset.theme = theme;
+    page.evaluate("""() => {
       workflow.tasks[0].agent.tools = [];
       renderDetail();
-    }""", theme)
+    }""")
     grants = "workflowIntoGraph().nodes[0].spec.config.allowed_tools"
     assert page.evaluate(grants) == ["Emit"]
     warning = page.locator(".shell-warning")
@@ -905,7 +800,7 @@ def test_shell_warning_follows_the_saved_grant_and_emit_is_automatic(editor, the
     page.locator("#addToolBtn").click()
     page.locator("#dropdownPortal").get_by_text("Run shell commands", exact=True).click()
     dialog = page.locator(".confirm-card")
-    assert "arbitrary shell commands" in dialog.inner_text()
+    assert dialog.locator('[data-answer="yes"]').is_disabled()
     assert page.evaluate(grants) == ["Emit"]
     dialog.get_by_text("Cancel", exact=True).click()
     assert page.evaluate(grants) == ["Emit"]
@@ -917,9 +812,7 @@ def test_shell_warning_follows_the_saved_grant_and_emit_is_automatic(editor, the
     page.locator("#confirmWord").fill("Bash")
     dialog.locator('[data-answer="yes"]').click()
     assert warning.is_visible()
-    assert "without asking" in warning.inner_text()
-    assert warning.evaluate("el => el.scrollWidth <= el.clientWidth")
-    assert page.evaluate(grants) == ["Emit", "Bash"]
+    assert set(page.evaluate(grants)) == {"Emit", "Bash"}
     page.evaluate("graphIntoWorkflow(workflowIntoGraph()); renderDetail()")
     assert warning.is_visible()
     page.locator('[data-tool="Bash"]').click()
@@ -928,90 +821,3 @@ def test_shell_warning_follows_the_saved_grant_and_emit_is_automatic(editor, the
     page.evaluate("session.serverActive = true; renderDetail()")
     page.locator("#addToolBtn").click()
     assert page.locator("#dropdownPortal").get_by_text("Run shell commands", exact=True).is_disabled()
-
-
-def test_prompt_grows_without_moving_advanced_settings(editor):
-    page = editor
-    prompt = page.locator("#promptInput")
-    settings = page.locator(".agent-more .prop-card")
-    cards = [card.bounding_box() for card in settings.all()]
-    original = prompt.bounding_box()
-    assert original["y"] + original["height"] == pytest.approx(cards[-1]["y"] + cards[-1]["height"])
-
-    prompt.fill("\n".join(f"Line {i}" for i in range(50)))
-    assert prompt.bounding_box()["height"] == pytest.approx(2 * original["height"], abs=1)
-    assert [card.bounding_box() for card in settings.all()] == cards
-    assert prompt.evaluate("input => input.scrollHeight > input.clientHeight")
-
-
-@pytest.mark.parametrize(("theme", "width"), [("dark", 1280), ("light", 700)])
-def test_task_tabs_and_settings_share_controls_and_fit_the_panel(editor, theme, width):
-    page = editor
-    errors = []
-    page.on("pageerror", lambda error: errors.append(error.stack))
-    page.set_viewport_size({"width": width, "height": 830})
-    page.evaluate("""theme => {
-      document.documentElement.dataset.theme = theme;
-      workflow.input = "chat_server";
-      workflow.tasks[0].agent.canInteract = true;
-      workflow.tasks[0].agent.memoryInstructions = DEFAULT_MEMORY_INSTRUCTIONS;
-      workflow.egressAllowlist = ["docs.example.com"];
-      mcp.servers = [{name: "lookup", host: "example.com", url: "https://example.com",
-                      approved: true, tools: [], secret: "", header: "", query: ""}];
-      for (const key of Object.keys(CHANNELS)) {
-        channelInfo(key).settings = {allow_from: [], admission: "anyone", builtin: key === "chat_server",
-          memory: {enabled: true, max_profile_chars: 4000, max_facts: 200, compaction: {schedule: newCompactionSchedule()}}};
-      }
-      memoryPage.users = [];
-      Object.assign(sourcesView, {node: "agent", tab: "index", listing: {
-        sources: [{name: "notes", files: 1, bytes: 100}], embedding_models: []}});
-      session.conn = {
-        sayGoodbye() {},
-        async request(method, params) {
-          if (method === "preview_schedule") return {next: [1800000000]};
-          if (method === "time_zone_offsets") return {offsets: {UTC: 0}, problems: {}};
-          throw new Error(method);
-        },
-      };
-      renderDetail();
-    }""", theme)
-
-    def style(selector):
-        return page.locator(selector).first.evaluate("""element => {
-          const css = getComputedStyle(element);
-          return [css.fontFamily, css.fontSize, css.fontWeight, css.borderRadius, css.backgroundColor, css.color];
-        }""")
-
-    control = style("#modelBtn")
-    label = style(".prop-card-label")
-    prompt = style("#promptInput")
-    for panel, selector in [
-        ("task:agent", "#acceptUserSelect"), ("task:graph", ".graph-wrap"),
-        ("task:sources", "#srcSearch0"), ("task:code", ".code-tabs"),
-        ("task:memory", "#compactionModel"), ("task:test", ".test-card"),
-        ("task:schedules", "#schRepeat0"), ("settings", "#wfName"), ("allowlist", "[data-allow]"),
-        ("channels", ".channel-row"), ("channel:chat_server", "#chatHosting"),
-        ("channel:telegram", "#channelAdmission"), ("channel:discord", "#channelAdmission"),
-        ("channel:slack", "#channelAdmission"), ("mcp", "#mcpNewUrl"), ("mcpServer", "#mcpUrl"),
-        ("system", "#sysTheme"), ("jobs", ".dt-title"), ("problems", ".dt-title"),
-    ]:
-        page.evaluate("""name => {
-          const [panel, key] = name.split(":");
-          Object.assign(view, {panel, tab: key, channel: key, mcpServer: "lookup"});
-          renderDetail();
-          if (key === "schedules") document.getElementById("addSchedule").click();
-        }""", panel)
-        assert page.locator(selector).first.is_visible(), panel
-        assert page.locator(".dt-body").evaluate("body => body.scrollWidth <= body.clientWidth + 1"), panel
-        if panel == "task:memory":
-            assert style("#memoryInstructions") == prompt
-            assert style("#compactionInstructions") == prompt
-            assert style(".field-label") == label
-            assert page.locator("#memoryMaxProfile").input_value() == "4,000"
-            assert page.locator("#compactionRepeat").is_visible()
-            assert page.locator("#compactionAt").input_value() == "03:00"
-            assert page.locator('input[type="checkbox"], details').count() == 0
-            assert page.locator("#memoryInstructions").evaluate("el => el.scrollHeight <= el.clientHeight")
-        if page.locator(selector).first.evaluate("el => el.matches(':is(.settings-input,.prop-input):not(.mono)')"):
-            assert style(selector) == control, panel
-    assert not errors

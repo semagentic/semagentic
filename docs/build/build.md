@@ -13,11 +13,31 @@ A release is separate. See [Release Semagentic](release.md).
 
 ## Contents
 
+- [Build the website chat server](#build-the-website-chat-server)
 - [Before you start](#before-you-start)
 - [Test a change](#test-a-change)
   - [1. Build a bundle](#1-build-a-bundle)
   - [2. Install it on the test machine](#2-install-it-on-the-test-machine)
   - [3. Run it](#3-run-it)
+
+## Build the website chat server
+
+For [external hosting](../../chat_serv/README.md), use Python 3.10 or later
+from the repository root. This separate build reads the working tree
+and needs only the Python standard library.
+
+```bash
+python3 sh/build/chat_server.py
+```
+
+The command writes `dist/semagentic-chat-server-<version>.zip`. Use
+`--out-dir DIR` to choose another directory. The archive expands into one
+`chat_serv/` folder. The builder lists each file explicitly so the website
+gets no project data, editor, managed viewer or permanent tunnel credentials.
+
+To exercise a clean install and replacement of the code directory, run
+`python -m pytest -q tests/test_chat_distribution.py` in the development
+environment. The service under test runs with site packages disabled.
 
 ## Before you start
 

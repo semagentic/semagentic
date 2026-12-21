@@ -1363,7 +1363,7 @@ def test_a_graph_run_requires_a_backend_factory_for_retained_node_runtimes():
 
     result = [frame for frame in transport.sent if frame.get("type") == "result"][-1]
     assert result["ok"] is False
-    assert "requires a backend factory" in result["error"]
+    assert result["code"] == "supervisor.session.running_workflow_requires_backend"
     assert recorder.started == []
 
 

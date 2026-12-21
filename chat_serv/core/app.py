@@ -10,10 +10,9 @@ A WSGI application. Under the prefix it is mounted at, by default ``/chat``:
 | ``GET api/visitor/images/<id>`` | the chat page's ``<img>`` | the visitor's cookie |
 | ``GET api/relay/messages`` | the relay | the chat server token |
 | ``POST api/relay/replies`` | the relay | the chat server token |
-| ``GET semagentic-chat.js`` | the store's pages | nothing: it is the chat page's script |
 
 The protocol is in Semagentic's ``docs/design/chat-server.md``, under "The
-protocol". Every API request carries ``Semagentic-Chat-Server: 1``. The chat server
+protocol". API requests carry ``Semagentic-Chat-Server: <version>``. The chat server
 sends no CORS headers, so a browser will not send that header from another
 site's page, and another site cannot post as a visitor. The one request
 without it is an image's, because an ``<img>`` cannot send a header. It only
@@ -33,7 +32,6 @@ import base64
 import binascii
 import hashlib
 import hmac
-import html
 import ipaddress
 import json
 import re
@@ -44,7 +42,6 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
-from pathlib import Path
 from typing import Callable, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
@@ -63,7 +60,6 @@ VERSION_HEADER = "HTTP_SEMAGENTIC_CHAT_SERVER"
 _VERSION = re.compile(r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})[0-9A-Za-z.+-]{0,40}")
 COOKIE_NAME = "semagentic_chat"
 IDENTITY_HEADER = "HTTP_SEMAGENTIC_IDENTITY"
-STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # What the chat server accepts.
 MAX_MESSAGE_CHARS = 8000          # the install refuses longer, too
@@ -114,12 +110,6 @@ class Config:
     # as a reverse proxy in front of the chat server writes it. Set only when one
     # is, or a visitor could claim any address.
     trust_forwarded_for: bool = False
-    # Whether ``demo`` serves a page with the bubble on it, for trying the chat server.
-    demo: bool = False
-    # The HTTPS address the chat server is reached at from outside, through the
-    # site's web server or a tunnel, such as ``https://shop.example``. The
-    # chat server listens behind it and cannot find it out. Empty when not given.
-    public_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -165,11 +155,6 @@ class ChatServer:
         prefix = "/" + config.prefix.strip("/") if config.prefix.strip("/") else ""
         self.config = config
         self.prefix = prefix
-        # What a Semagentic install is given as the chat server address, or empty
-        # until the public address is known.
-        self.server_address = ""
-        if config.public_url:
-            self.set_public_url(config.public_url)
         self.store = store or Store(config.database, retention_days=config.retention_days)
         self._held = threading.BoundedSemaphore(MAX_HELD_REQUESTS)
         # New chats opened by each address, as the times they were opened.
@@ -208,12 +193,6 @@ class ChatServer:
         if not path.startswith(self.prefix + "/"):
             raise HttpError(404, "nothing here", "not_found")
         route = path[len(self.prefix):]
-        if route == "/semagentic-chat.js":
-            _method(method, "GET")
-            return _file("semagentic-chat.js", "text/javascript; charset=utf-8")
-        if route == "/demo" and self.config.demo:
-            _method(method, "GET")
-            return self._demo()
         if route.startswith(_IMAGE_ROUTE):
             _method(method, "GET")
             return self._visitor_image(environ, route[len(_IMAGE_ROUTE):])
@@ -280,23 +259,6 @@ class ChatServer:
         else:
             rows = self._held_open(query, lambda: self.store.chat_after(chat, after, MAX_ROWS_PER_ANSWER))
         return _json(200, {"version": PROTOCOL_VERSION, "items": [_item(row) for row in rows]})
-
-    def set_public_url(self, url: str) -> None:
-        """Take the HTTPS address the chat server is reached at, once it is known: from the start, or from a tunnel."""
-        self.server_address = check_public_url(url) + self.prefix + "/api"
-
-    def _demo(self) -> _Answer:
-        """The demo page, saying the chat server address a Semagentic install is given."""
-        if self.server_address:
-            line = ("<p>Chat server address for Semagentic: <code>" + html.escape(self.server_address) +
-                    "</code></p>")
-        else:
-            line = ("<p>No chat server address yet. Start the chat server with <code>--public-url</code> "
-                    "and the HTTPS address it is reached at, or with <code>--demo</code> alone for a "
-                    "quick tunnel.</p>")
-        answer = _file("demo.html", "text/html; charset=utf-8")
-        answer.body = answer.body.replace(b"<!-- chat server address -->", line.encode("utf-8"))
-        return answer
 
     def _visitor_image(self, environ: dict, message_id: str) -> _Answer:
         """An image reply's bytes, for its own chat's visitor only.
@@ -595,15 +557,6 @@ def _json(status: int, data: dict, headers: Optional[List[Tuple[str, str]]] = No
     )
 
 
-def _file(name: str, content_type: str) -> _Answer:
-    return _Answer(
-        status=200,
-        body=(STATIC_DIR / name).read_bytes(),
-        content_type=content_type,
-        headers=[("Cache-Control", "max-age=300")],
-    )
-
-
 def read_identity_note(note: str, secret: Optional[str], now: float) -> Identity:
     """The identity a signed note names, or the ``HttpError`` that refuses it.
 
@@ -685,8 +638,3 @@ def _is_loopback(host: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
-
-
-def make_app(config: Config) -> ChatServer:
-    """The chat server's WSGI application for ``config``."""
-    return ChatServer(config)

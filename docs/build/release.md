@@ -17,9 +17,12 @@ A release starts when a version tag such as `v0.2.0` reaches GitHub. The
 steps:
 
 1. It checks that the tag matches the version in `pyproject.toml`, in
-   `semagentic/__init__.py`, and in the chat server's `chat_serv/app.py` and
-   `chat_serv/static/semagentic-chat.js`.
-2. It runs `sh/build/build.sh --release` on the tagged commit. The script
+   `semagentic/__init__.py`, and in the chat server's `chat_serv/core/app.py` and
+   `chat_serv/shared/semagentic-chat.js`.
+2. It builds the [website chat server](build.md#build-the-website-chat-server),
+   extracts the ZIP in a clean folder and checks the standalone command with
+   site packages disabled. The ZIP stays outside the PyPI upload directory.
+3. It runs `sh/build/build.sh --release` on the tagged commit. The script
    builds the runtime and proxy images for both platforms and pushes them to
    GitHub Container Registry (GHCR). The built-in chat server uses the runtime
    image in a separate container and loads `chat_serv` from the wheel.
@@ -28,10 +31,13 @@ steps:
    packages whose licenses require it to be published beside the images.
    [NOTICE.md](../../NOTICE.md) describes it. Then the script builds a wheel
    that names the runtime and proxy images.
-3. It uploads the wheel to PyPI.
+4. It uploads the wheel to PyPI.
+5. The `website-chat` job attaches `semagentic-chat-server-<version>.zip`
+   to the tag's GitHub Release. It creates the release if necessary and marks
+   preview versions as pre-releases. Only this job needs `contents: write`.
 
-This is the same script that builds a test bundle, and it runs the same
-steps. A release differs in three ways:
+The wheel and image build uses the same script as a test bundle. Its
+release mode makes three changes.
 
 - It pushes the images to GHCR instead of saving them into a bundle.
 - The wheel names the images by their GHCR digest instead of by local tags.
@@ -100,7 +106,7 @@ Run these steps from your Semagentic checkout.
 
 The version appears in four files: `version` in `pyproject.toml`,
 `__version__` in `semagentic/__init__.py`, and `PROTOCOL_VERSION` in
-`chat_serv/app.py` and in `chat_serv/static/semagentic-chat.js`. All four must hold the
+`chat_serv/core/app.py` and in `chat_serv/shared/semagentic-chat.js`. All four must hold the
 new version. The last two are the chat server protocol version the chat
 service speaks, which follows Semagentic's version.
 It must not be on [PyPI](https://pypi.org/project/semagentic/) yet.
@@ -126,7 +132,8 @@ starts a release.
 ### 3. Watch the workflow
 
 On GitHub, open **Actions > Release** and select the run for your tag. The
-release is done when every step passes, including the PyPI upload.
+release is done when both jobs pass. If only the website upload fails,
+re-run that failed job so the accepted wheel stays untouched.
 
 If the run fails, read its log.
 
@@ -143,6 +150,10 @@ Once PyPI has accepted a wheel, its version is used up. Any change needs a
 new version.
 
 ### 4. Check the public install
+
+Open the tag under [GitHub Releases](https://github.com/semagentic/semagentic/releases)
+and download the website ZIP. Extract it into a clean directory. From that
+directory, run `python3 -E -S -m chat_serv serve --help`.
 
 Use a machine that isn't signed in to GHCR. A signed-in machine can download
 private images, so it would hide a package that is still private.

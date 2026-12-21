@@ -75,8 +75,9 @@ def test_a_rename_stops_before_writing_when_the_name_is_taken():
     node_source_dir("reporter").mkdir()
     (node_source_dir("reporter") / "theirs.py").write_text("theirs", encoding="utf-8")
 
-    with pytest.raises(Exception, match="source folder"):
+    with pytest.raises(GraphError) as raised:
         rename_node({"from": NODE, "to": "reporter"})
+    assert raised.value.code == "supervisor.workspace.already_source_folder_left"
 
     assert node_source_dir(NODE).is_dir(), "the node being renamed still has its own"
 
@@ -111,7 +112,7 @@ def test_deleting_a_node_restores_its_sources_if_the_workflow_cannot_be_written(
         raise error
 
     monkeypatch.setattr(workspace, "write_workflow", fail)
-    with pytest.raises(type(error), match="save failed") as raised:
+    with pytest.raises(type(error)) as raised:
         remove_node({"name": NODE})
 
     assert raised.value is error

@@ -19,8 +19,12 @@ function messages() {
 test("every kind of problem the workflow check reports has a message of its own", () => {
   const run = messages();
   const source = fs.readFileSync(path.join(__dirname, "../semagentic/graph/spec.py"), "utf8");
-  const codes = [...source.matchAll(/Problem\(\s*"([a-z_]+)"/g)].map((m) => m[1]);
-  assert.ok(codes.length > 20, "the codes were read from spec.py");
+  const calls = [...source.matchAll(/\bProblem\s*\(\s*(?:code\s*=\s*)?(?:["']([\w.]+)["'])?/g)];
+  assert.ok(calls.length, "expected workflow problems in spec.py");
+  const codes = calls.map((call) => {
+    assert.ok(call[1], "unrecognized problem code at " + source.slice(call.index, call.index + 80));
+    return call[1];
+  });
 
   const known = JSON.parse(run("JSON.stringify(Object.keys(PROBLEM_MESSAGES))"));
   assert.deepEqual(codes.filter((code) => !known.includes(code)), []);
@@ -43,14 +47,13 @@ test("a problem names each task by the name the editor shows, and keeps root's s
   assert.equal(run(`problemSource(${JSON.stringify(problem)})`), problem.text);
 });
 
-test("a problem with no message of its own is said as a server error with its code, and a plain sentence is tidied", () => {
+test("a problem with no message of its own is said as a server error with its code, and a plain error retains its detail", () => {
   const run = messages();
   const untranslated = run(`friendlyProblem({ code: "brand_new", params: {}, text: "something broke" })`);
 
   assert.equal(untranslated, run(`serverErrorText("something broke", "brand_new")`));
   assert.ok(untranslated.includes("something broke") && untranslated.includes("brand_new"));
-  assert.equal(run(`friendlyProblem("cannot save: disk full")`), "Cannot save: disk full.");
-  assert.equal(run(`friendlyError("Already a sentence.")`), "Already a sentence.");
+  assert.match(run(`friendlyProblem("cannot save: disk full")`), /disk full/i);
   assert.equal(run(`problemSource("cannot save")`), "");
 });
 

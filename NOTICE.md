@@ -9,13 +9,13 @@ license. The table lists them. The wheel includes the runtime assets under
 | Work | Files | License |
 | --- | --- | --- |
 | [CodeMirror 6](https://codemirror.net/) and [Lezer](https://lezer.codemirror.net/), by Marijn Haverbeke and others | `semagentic/web/code-editor.js` | MIT |
-| [Tabler Icons 3.6.0](https://github.com/tabler/tabler-icons/tree/v3.6.0), by Paweł Kuna | `semagentic/web/icons.js`, `chat_serv/static/semagentic-chat.js` | MIT |
+| [Tabler Icons 3.6.0](https://github.com/tabler/tabler-icons/tree/v3.6.0), by Paweł Kuna | `semagentic/web/icons.js`, `chat_serv/shared/semagentic-chat.js` | MIT |
 | [Font Awesome Free 7.3.1](https://github.com/FortAwesome/Font-Awesome/tree/7.3.1/svgs/brands) brand icons, by Fonticons, Inc. | `semagentic/web/icons.js`, `images/*.svg` | CC BY 4.0 |
 | [Inter 4.001](https://github.com/rsms/inter/tree/66647c0bb), by The Inter Project Authors | `semagentic/web/inter.woff2` | SIL OFL 1.1 |
 | [JetBrains Mono 2.211](https://github.com/JetBrains/JetBrainsMono), by The JetBrains Mono Project Authors | `semagentic/web/jetbrains-mono.woff2` | SIL OFL 1.1 |
 | [models.dev model catalog](https://github.com/sst/models.dev) | `semagentic/known_models.yaml` | MIT |
-| [Leaflet 1.9.4](https://github.com/Leaflet/Leaflet/tree/v1.9.4), by Volodymyr Agafonkin and CloudMade | `chat_serv/static/vendor/leaflet.js` and `leaflet.css` | [BSD 2-Clause](chat_serv/static/vendor/leaflet.LICENSE.txt) |
-| Mapbox attribution logo, from the Mapbox GL JS 3.14.0 stylesheet | `chat_serv/static/vendor/mapbox-logo.css` | [Mapbox attribution](https://docs.mapbox.com/help/dive-deeper/attribution/) |
+| [Leaflet 1.9.4](https://github.com/Leaflet/Leaflet/tree/v1.9.4), by Volodymyr Agafonkin and CloudMade | `chat_serv/viewer/vendor/leaflet.js` and `leaflet.css` | [BSD 2-Clause](chat_serv/viewer/vendor/leaflet.LICENSE.txt) |
+| Mapbox attribution logo, from the Mapbox GL JS 3.14.0 stylesheet | `chat_serv/viewer/vendor/mapbox-logo.css` | [Mapbox attribution](https://docs.mapbox.com/help/dive-deeper/attribution/) |
 
 ## CodeMirror and Lezer
 
@@ -27,8 +27,8 @@ full license text at the top of the bundle. The build uses [esbuild](https://git
 
 ## Tabler Icons
 
-`semagentic/web/icons.js` holds the Tabler Icons outline symbols that the page
-uses, from https://tabler.io/icons. The license is also at the top of that file.
+`semagentic/web/icons.js` and `chat_serv/shared/semagentic-chat.js` use outline
+symbols from https://tabler.io/icons.
 
 ```text
 MIT License

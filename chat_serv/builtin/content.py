@@ -8,7 +8,7 @@ import secrets
 import threading
 import time
 
-from .app import HttpError
+from ..core.app import HttpError
 
 
 @dataclass

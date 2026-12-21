@@ -11,11 +11,11 @@ import socket
 from http import HTTPStatus
 from typing import IO
 
-from chat_serv.app import IMAGE_TYPES, MAX_BODY_BYTES, MAX_REPLY_BODY_BYTES, _cookie_value
-from chat_serv.assets import FILES, asset
+from chat_serv.core.app import IMAGE_TYPES, MAX_BODY_BYTES, MAX_REPLY_BODY_BYTES, _cookie_value
+from chat_serv.viewer.assets import FILES, asset
 
-from ..relay.channel_http import ChatSocket, connect_chat_socket
-from .httprequest import HttpRequest, handshake_response, http_response
+from ...relay.channel_http import ChatSocket, connect_chat_socket
+from ...supervisor.httprequest import HttpRequest, handshake_response, http_response
 
 
 _HEADERS = (

@@ -251,7 +251,12 @@ class Session:
             self.test_call = None
             on_end(failure)
 
-        self.test_call = TestCall(self.backend, spec, rid, on_event, audio, ended)
+        session_id = self.session_id
+
+        def forward(event):
+            on_event(with_gateway_app(event, self.gateway, session_id, rid))
+
+        self.test_call = TestCall(self.backend, spec, rid, forward, audio, ended)
         self.test_call.start()
 
     def _refuse_during_call(self) -> None:

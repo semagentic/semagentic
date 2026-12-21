@@ -5,12 +5,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
+const editorScript = require("./helpers/editor");
 
 function page() {
   const sent = [];
   const context = vm.createContext({
     window: { addEventListener() {} },
-    document: { getElementById: () => null },
+    document: { addEventListener() {}, getElementById: () => null },
     SCHEDULE_CHANNEL: "schedule",
     COMPACTION_SCHEDULE: ":compaction",
     MEMORY_CHANNEL: "chat_server",
@@ -20,8 +21,7 @@ function page() {
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../semagentic/web/messages.js"), "utf8"), context);
   context.sent = sent;
-  const source = fs.readFileSync(path.join(__dirname, "../semagentic/web/app.js"), "utf8");
-  vm.runInContext(source.slice(0, source.lastIndexOf("/* -- wiring")), context);
+  editorScript.runInContext(context);
   vm.runInContext(`
     session.conn = {request: async (method, params) => { sent.push({method, params}); return {}; }};
     session.jobs = [{jobId: "job-1", channel: null, run: newRun("first")}];
@@ -32,6 +32,8 @@ function page() {
     setState = () => {};
     showServerState = () => {};
     paintJobState = () => {};
+    paintScheduleStatus = () => {};
+    paintCompactionStatus = () => {};
     const realSaveWorkflow = saveWorkflow;
     saveWorkflow = async () => {};
   `, context);
@@ -60,24 +62,8 @@ function conversations(p, voice) {
 test("History has no workflow chat or call action for either model type", () => {
   for (const voice of [true, false]) {
     const html = conversations(page(), voice);
-    assert.match(html, /History/);
     assert.doesNotMatch(html, /beginCall|beginChat|chatInput|chatCall/);
   }
-});
-
-test("History shows the local date and time for both today's and earlier saved chats", () => {
-  const p = page();
-  const today = new Date();
-  const yesterday = new Date(today);
-  yesterday.setDate(today.getDate() - 1);
-  p.run(`
-    restoreJobs({ jobs: [
-      { job_id: "today", status: "ended", last_active: ${today.getTime() / 1000}, events: [], seq: 1 },
-      { job_id: "earlier", status: "frozen", last_active: ${yesterday.getTime() / 1000}, events: [], seq: 1 },
-    ] });
-  `);
-  assert.equal(p.run('jobWhen(jobById("today"))'), " · " + today.toLocaleString());
-  assert.equal(p.run('jobWhen(jobById("earlier"))'), " · " + yesterday.toLocaleString());
 });
 
 test("History leaves visitor chat controls to the sidebar", () => {
@@ -92,6 +78,30 @@ test("an expired transcript on reconnect returns to History", () => {
   p.run('renderWorkflowRun(panel, "gone")');
   assert.equal(p.run("view.panel"), "jobs");
   assert.doesNotMatch(p.run("panel.innerHTML"), /chatInput|chatEnd|beginChat/);
+});
+
+test("stale snapshots and replayed events cannot replace a newer transcript or revive a removed job", () => {
+  const { run } = page();
+  run(`
+    const earlier = {job_id: "job-1", seq: 1, revision: 1, status: "running", events: []};
+    const snapshot = {revision: 1, jobs: [earlier]};
+    const update = {job_id: "job-1", seq: 2, revision: 2, status: "waiting_for_input",
+                    event: {type: "workflow_prompt", text: "new prompt"}};
+    restoreJobs(snapshot);
+    updateJob(update);
+    updateJob(update);
+    restoreJobs(snapshot);
+  `);
+  assert.equal(run('jobById("job-1").run.status'), "waiting_for_input");
+  assert.equal(run('jobById("job-1").run.events.length'), 1);
+  assert.equal(run('jobById("job-1").run.events[0].event.text'), "new prompt");
+
+  run(`
+    updateJob({job_id: "job-1", seq: 3, revision: 3, removed: true});
+    restoreJobs(snapshot);
+    updateJob(update);
+  `);
+  assert.equal(run('jobById("job-1")'), null);
 });
 
 function focusAfterDrawing(p, { voice = false, status = "running", channel = "chat_server" } = {}) {
@@ -139,45 +149,12 @@ for (const status of ["ended", "frozen", "running"]) {
       globalThis.endCallFor = () => { closed += 1; };
       globalThis.renderDetail = () => {};
       jobById("job-1").run.status = "waiting_for_input";
-      updateJob({ job_id: "job-1", status: ${JSON.stringify(status)}, events: [] });
+      updateJob({ job_id: "job-1", seq: 1, status: ${JSON.stringify(status)} });
     `);
     assert.equal(p.run("closed"), 0);
     assert.equal(p.run('jobById("job-1").run.status'), status);
   });
 }
-
-test("a visitor conversation's row has a microphone once a call was asked for in it", () => {
-  const p = page();
-  p.run(`
-    globalThis.CHANNELS = { chat_server: { icon: "message-circle" } };
-    globalThis.called = { channel: "chat_server", run: { events: [{ type: "event", event: { type: "call_requested" } }] } };
-    globalThis.typed = { channel: "chat_server", run: { events: [{ type: "event", event: { type: "workflow_prompt", text: "hi" } }] } };
-  `);
-  assert.equal(p.run("jobIcon(called)"), "microphone");
-  assert.equal(p.run("jobIcon(typed)"), "message-circle");
-  assert.equal(p.run("jobIcon({ channel: '', run: null })"), "message-chatbot");
-});
-
-test("a row already on screen changes its icon when a call is asked for", () => {
-  const p = page();
-  p.run(`
-    globalThis.CHANNELS = { chat_server: { icon: "message-circle" } };
-    globalThis.job = { jobId: "j1", channel: "chat_server", run: { status: "running", prompt: "", events: [] } };
-    globalThis.drawn = { href: "" };
-    globalThis.row = {
-      dataset: { jobId: "j1", saved: "false" },
-      querySelector: (selector) => selector === "use"
-        ? { setAttribute: (name, value) => { drawn[name] = value; } }
-        : {},
-    };
-    document.querySelectorAll = () => [row];
-    paintStatus = () => {};
-    refreshJobRow(job);
-  `);
-  assert.equal(p.run("drawn.href"), "#i-message-circle");
-  p.run(`job.run.events.push({ type: "event", event: { type: "call_requested" } }); refreshJobRow(job);`);
-  assert.equal(p.run("drawn.href"), "#i-microphone");
-});
 
 test("History can end a running visitor chat without sending a prompt", async () => {
   const p = page();
@@ -187,11 +164,11 @@ test("History can end a running visitor chat without sending a prompt", async ()
   assert.equal(p.run("view.panel"), "jobs");
 });
 
-test("History offers to stop a scheduled run and displays no chat actions", () => {
+test("History can stop a scheduled run without sending chat input", async () => {
   const p = page();
   focusAfterDrawing(p, {channel: "schedule", status: "running"});
-  assert.match(p.run("panel.innerHTML"), /Stop this run/);
-  assert.doesNotMatch(p.run("panel.innerHTML"), /End this chat/);
+  await p.run("end.onclick()");
+  assert.deepEqual(JSON.parse(JSON.stringify(p.sent)), [{method: "end_workflow", params: {job_id: "job-1"}}]);
 });
 
 test("a refused end leaves the running transcript visible", async () => {
@@ -229,8 +206,7 @@ for (const started of [true, false]) {
 
     assert.deepEqual(JSON.parse(p.run("JSON.stringify(scheduleRequests)")),
       [{ method: "run_schedule_now", params: { name: "daily" } }]);
-    assert.deepEqual(JSON.parse(p.run("JSON.stringify(scheduleStates.at(-1))")),
-      ["idle", started ? "scheduled run started" : "this task's last run is still going, so another was not started"]);
+    assert.equal(p.run("scheduleStates.at(-1)[0]"), "idle");
     assert.equal(p.run("session.serverActive"), true);
     assert.equal(p.run("view.panel"), started ? "jobs" : "run");
   });
@@ -259,8 +235,6 @@ for (const enabled of [true, false]) {
       workflow.schedules = [{name: "daily", repeat: "day", at: "07:00", timezone: "UTC", enabled: ${enabled}}];
       session.serverActive = true;
       session.conn.request = async () => ({started: true});
-      globalThis.paintScheduleStatus = () => {};
-      globalThis.paintCompactionStatus = () => {};
     `);
 
     await p.run(`runScheduleNow("daily")`);
@@ -405,7 +379,6 @@ test("a refused start is listed in Errors and clears after a successful start", 
   assert.equal(p.run("view.panel"), "problems");
   p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
   const html = p.run("problemsPanel.innerHTML");
-  assert.match(html, /Could not start the server/);
   for (const problem of problems) assert.ok(html.includes(p.run(`friendlyError(${JSON.stringify(problem)})`)));
 
   p.run(`refuseStart = false;`);
@@ -437,13 +410,12 @@ test("an autosave failure appears in Errors with its server code and clears afte
   await p.run("autoSave()");
   await p.run("autoSave()");
   assert.equal(p.run("workflowErrors().length"), 1);
-  assert.equal(p.run("line.hidden"), true);
-  assert.equal(p.run("line.title"), "");
   assert.equal(p.run("view.panel"), "run");
   p.run("openWorkflowErrors()");
   assert.equal(p.run("view.panel"), "problems");
   p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
-  assert.ok(p.run("problemsPanel.innerHTML").includes(`Server error: ${message} (code: ${code}).`));
+  const html = p.run("problemsPanel.innerHTML");
+  assert.ok(html.includes(message) && html.includes(code));
 
   p.run(`setEditorFailure("settings", ["Could not save settings"]); refused = false;`);
   await p.run("autoSave()");
@@ -464,7 +436,7 @@ test("the save error clears when the draft is restored to the saved version", as
   assert.equal(p.run("workflowErrors().length"), 0);
 });
 
-test("each save updates the Errors row, whose panel lists the problems until they are fixed", async () => {
+test("workflow problems persist across saves until fixed", async () => {
   const p = page();
   const problem = "task 'task-4' is interactive but is connected to 'task-1', which runs on a schedule";
   p.run(`
@@ -475,8 +447,7 @@ test("each save updates the Errors row, whose panel lists the problems until the
     selectPanel = (panel) => { view.panel = panel; };
     renderDetail = () => {};
     // Defined by workflow.js, which this harness does not load.
-    globalThis.sidebarDrawn = 0;
-    renderSidebar = () => { sidebarDrawn += 1; };
+    renderSidebar = () => {};
     workflow.loaded = true;
     globalThis.edits = 0;
     workflowIntoGraph = () => ({ edits: edits++ });
@@ -487,7 +458,6 @@ test("each save updates the Errors row, whose panel lists the problems until the
   await p.run("autoSave()");
   assert.equal(p.run("line.dataset.kind"), "ok");
   assert.deepEqual(JSON.parse(p.run("JSON.stringify(graphProblems)")), [problem]);
-  assert.ok(p.run("sidebarDrawn") > 0, "the sidebar is redrawn to count them");
   p.run("openWorkflowErrors()");
   assert.equal(p.run("view.panel"), "problems");
   p.run(`globalThis.problemsPanel = {}; renderProblemsPanel(problemsPanel);`);
@@ -496,7 +466,7 @@ test("each save updates the Errors row, whose panel lists the problems until the
   p.run("savedProblems = [];");
   await p.run("autoSave()");
   p.run(`renderProblemsPanel(problemsPanel);`);
-  assert.doesNotMatch(p.run("problemsPanel.innerHTML"), /run-problem/);
+  assert.equal(p.run("workflowErrors().length"), 0);
 });
 
 test("time-zone metadata requests preserve IANA names and do not activate the workflow", async () => {

@@ -607,7 +607,7 @@ def test_a_cancelled_turn_ends_now_and_its_model_request_with_it(session, monkey
             for _ in backend.run_turn(1, "hello"):
                 pass
         except EigenError as e:
-            ended["error"] = str(e)
+            ended["code"] = e.code
 
     try:
         backend.start_session(cfg, endpoint, rid=1)
@@ -620,7 +620,7 @@ def test_a_cancelled_turn_ends_now_and_its_model_request_with_it(session, monkey
         reader.join(timeout=10)
         assert not reader.is_alive()
         assert time.monotonic() - started < 3
-        assert "stopped unexpectedly" in ended["error"]
+        assert ended["code"] == "supervisor.backends.agent_runtime_stopped_unexpectedly"
         assert model.closed.wait(timeout=5), "the model request outlived the turn"
     finally:
         backend.stop_session(rid=2)

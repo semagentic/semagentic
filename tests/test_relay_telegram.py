@@ -252,8 +252,9 @@ def test_the_relay_reads_a_channel_token_and_no_other_secret(monkeypatch, creden
     monkeypatch.setattr(relay_mod, "secret_store_needs_passphrase", lambda: False)
     monkeypatch.setattr(relay_mod, "get_secret", lambda name: read.append(name) or "value")
 
-    with pytest.raises(relay_mod.ReportedError, match="is not a channel token"):
+    with pytest.raises(relay_mod.ReportedError) as raised:
         relay_mod._channel_secret(credential)
+    assert raised.value.code == "relay.relay.not_channel_token"
 
     assert read == []
 

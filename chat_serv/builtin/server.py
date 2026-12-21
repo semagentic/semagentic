@@ -12,13 +12,13 @@ import threading
 import time
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
-from .app import (
+from ..core.app import (
     ChatServer, Config, HttpError, Identity, MAX_REPLY_BODY_BYTES, PROTOCOL_VERSION, VERSION_HEADER,
     _body, _cookie_value, _json, protocol_major,
 )
-from .assets import FILES, asset
+from ..core.store import Store, _hash
+from ..viewer.assets import FILES, asset
 from .content import ContentRequests
-from .store import Store, _hash
 from .voice import Calls
 
 SESSION_SECONDS = 86400
@@ -82,6 +82,7 @@ class BuiltinStore(Store):
 
 
 class BuiltinServer(ChatServer):
+    permanent = False
     public = ""
     require_signin = False
 
@@ -244,7 +245,7 @@ def preview_app(app: BuiltinServer):
 
 
 def public_app(app: BuiltinServer):
-    """The temporary tunnel exposes only the Chat viewer and visitor API."""
+    """The public tunnel exposes only the Chat viewer and visitor API."""
     prefix = app.prefix
 
     def visitor(env, respond):
@@ -262,6 +263,9 @@ def public_app(app: BuiltinServer):
             return []
         if env["REQUEST_METHOD"] == "POST" and origin != expected:
             respond("403 Forbidden", headers)
+            return []
+        if env["REQUEST_METHOD"] == "GET" and path == "/" and app.permanent:
+            respond("303 See Other", [*headers, ("Location", prefix + "/")])
             return []
         if env["REQUEST_METHOD"] == "GET" and path.startswith(prefix) and path[len(prefix):] in FILES:
             body, mime, policy = asset(path[len(prefix):])
@@ -329,11 +333,8 @@ def main():
         for line in sys.stdin:
             command = json.loads(line)
             if "origin" in command:
+                app.permanent = command.get("permanent", False)
                 app.public = command["origin"]
             else:
                 _login(store, command)
             print("ready", flush=True)
-
-
-if __name__ == "__main__":
-    main()

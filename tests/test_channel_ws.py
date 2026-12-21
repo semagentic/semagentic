@@ -125,8 +125,9 @@ def test_a_masked_frame_from_the_provider_is_refused():
 
     sock = ChannelWebSocket().connect(Provider(send_masked).url, timeout=5.0)
     try:
-        with pytest.raises(ProviderError, match="could not read"):
+        with pytest.raises(ProviderError) as raised:
             sock.receive_text()
+        assert raised.value.code == "relay.channel_ws.channel_provider_sent_frame"
     finally:
         sock.close()
 
@@ -136,35 +137,40 @@ def test_the_server_role_still_refuses_an_unmasked_frame():
     with near, far:
         conn = WebSocketConnection(near.makefile("rb"), near.makefile("wb"))
         far.sendall(b"\x81\x02hi")
-        with pytest.raises(WebSocketError, match="must be masked"):
+        with pytest.raises(WebSocketError) as raised:
             conn.receive_text()
+        assert raised.value.code == "websocket.client_frames_must_masked"
 
 
 def test_an_upgrade_the_provider_refuses_is_a_provider_error():
     refuse = lambda request: b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"  # noqa: E731
 
-    with pytest.raises(ProviderError, match="HTTP 403"):
+    with pytest.raises(ProviderError, match="403") as raised:
         ChannelWebSocket().connect(Provider(lambda conn: None, upgrade=refuse).url, timeout=5.0)
+    assert raised.value.code == "relay.channel_ws.channel_provider_refused_websocket"
 
 
 def test_an_accept_key_that_does_not_match_is_a_provider_error():
     wrong = lambda request: handshake_response("bm90IHRoZSBrZXkgeW91IHNlbnQ=")  # noqa: E731
 
-    with pytest.raises(ProviderError, match="did not match"):
+    with pytest.raises(ProviderError) as raised:
         ChannelWebSocket().connect(Provider(lambda conn: None, upgrade=wrong).url, timeout=5.0)
+    assert raised.value.code == "relay.channel_ws.channel_provider_websocket_handshake"
 
 
 def test_a_provider_that_cannot_be_reached_is_a_provider_error():
     with socket.create_server(("127.0.0.1", 0)) as listener:
         port = listener.getsockname()[1]
 
-    with pytest.raises(ProviderError, match="cannot reach channel provider"):
+    with pytest.raises(ProviderError) as raised:
         ChannelWebSocket().connect(f"ws://127.0.0.1:{port}/", timeout=2.0)
+    assert raised.value.code == "relay.channel_ws.cannot_reach_channel_provider"
 
 
 def test_only_websocket_urls_are_dialled():
-    with pytest.raises(ProviderError, match="ws:// or wss://"):
+    with pytest.raises(ProviderError) as raised:
         ChannelWebSocket().connect("https://discord.com/")
+    assert raised.value.code == "relay.channel_ws.channel_websocket_needs_ws"
 
 
 # -- through the egress proxy -----------------------------------------------
@@ -232,10 +238,11 @@ def test_the_socket_is_tunnelled_through_the_proxy_as_the_channels_identity():
 def test_a_destination_the_proxy_refuses_is_a_provider_error():
     proxy = Proxy(status="403 Forbidden")
 
-    with pytest.raises(ProviderError, match=r"egress proxy refused the connection to gateway.discord.gg \(HTTP 403\)"):
+    with pytest.raises(ProviderError, match=r"gateway\.discord\.gg.*403") as raised:
         ChannelWebSocket(f"http://relay%2Fdiscord:tok@127.0.0.1:{proxy.port}").connect(
             "wss://gateway.discord.gg/?v=10&encoding=json", timeout=5.0
         )
+    assert raised.value.code == "relay.channel_ws.egress_proxy_refused_connection"
 
 
 def test_a_client_frame_is_masked_on_the_wire():

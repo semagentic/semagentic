@@ -584,7 +584,7 @@ def test_every_built_in_secret_is_in_exactly_one_group():
     grouped = [name for group in secrets_mod.known_secret_groups() for name in group["fields"]]
 
     assert sorted(grouped) == sorted(secrets_mod.SECRET_NAMES)
-    assert [group["label"] for group in secrets_mod.known_secret_groups()] == ["Models", "Tools", "Channels"]
+    assert len(grouped) == len(set(grouped))
 
 
 # -- custom secrets ---------------------------------------------------------
@@ -641,15 +641,17 @@ def test_a_custom_secret_left_out_of_the_next_save_is_deleted():
 
 @pytest.mark.parametrize("name", ["acme_api_key", "ACME-KEY", "1ST_KEY", "_KEY", "ACME KEY", "A" * 49, ""])
 def test_a_custom_name_has_the_shape_of_an_environment_variable_name(name):
-    with pytest.raises(secrets_mod.SecretStoreError, match="is not a secret name"):
+    with pytest.raises(secrets_mod.SecretStoreError) as raised:
         secrets_mod.check_custom_secret_name(name)
+    assert raised.value.code == "secrets.not_secret_name_use"
 
 
 def test_a_custom_secret_may_not_take_a_built_in_name():
     """Each built-in name has one reader and one place it is sent."""
     for name in secrets_mod.SECRET_NAMES:
-        with pytest.raises(secrets_mod.SecretStoreError, match="is a built-in secret"):
+        with pytest.raises(secrets_mod.SecretStoreError) as raised:
             secrets_mod.check_custom_secret_name(name)
+        assert raised.value.code == "secrets.built_secret_cannot_added"
 
 
 def test_a_refused_custom_name_leaves_the_store_as_it_was():
@@ -661,8 +663,9 @@ def test_a_refused_custom_name_leaves_the_store_as_it_was():
         try:
             secrets_mod.set_secrets({"ANTHROPIC_API_KEY": "sk-1"}, "first-passphrase")
 
-            with pytest.raises(secrets_mod.SecretStoreError, match="is not a secret name"):
+            with pytest.raises(secrets_mod.SecretStoreError) as raised:
                 secrets_mod.set_secrets({"ANTHROPIC_API_KEY": "sk-2", "bad name": "x"}, "second-passphrase")
+            assert raised.value.code == "secrets.not_secret_name_use"
 
             assert backend._file_passphrase == "first-passphrase"
             assert secrets_mod.get_secret("anthropic_api_key") == "sk-1"
@@ -683,8 +686,9 @@ def test_more_custom_secrets_than_the_store_indexes_are_refused():
     old, backend = _use_memory_backend()
     try:
         too_many = {f"KEY_{n}": "v" for n in range(secrets_mod.MAX_CUSTOM_SECRETS + 1)}
-        with pytest.raises(secrets_mod.SecretStoreError, match="at most"):
+        with pytest.raises(secrets_mod.SecretStoreError) as raised:
             secrets_mod.set_secrets(too_many, "")
+        assert raised.value.code == "secrets.most_custom_secrets_can"
         assert backend.data == {}
     finally:
         secrets_mod.configure_secret_backend(old)

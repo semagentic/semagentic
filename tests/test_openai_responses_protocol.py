@@ -257,8 +257,9 @@ def test_sol_sends_xhigh_and_refuses_off(monkeypatch):
 
     req.thinking_level = None
     req.thinking_budget = 0
-    with pytest.raises(ProviderError, match="adaptive thinking"):
+    with pytest.raises(ProviderError) as raised:
         _capture_body(provider, req, monkeypatch)
+    assert raised.value.code == "providers.thinking.always_on"
 
 
 def test_no_budget_leaves_the_choice_to_the_model(monkeypatch):

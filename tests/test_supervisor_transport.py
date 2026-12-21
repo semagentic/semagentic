@@ -188,6 +188,9 @@ class FakeBackend(SandboxBackend):
         self.workspace = None
         self.hold: threading.Event | None = None
 
+    def gateway_bind_host(self) -> str:
+        return "127.0.0.1"
+
     def start_session(self, cfg: AgentConfig, gateway, rid: int, network=None):
         self.started = True
         self.gateway = gateway
@@ -1124,5 +1127,6 @@ def test_supervisor_treats_an_unknown_error_as_fatal():
     assert code == EXIT_FATAL
     assert backend.stopped is True
     assert transport.sent[1]["fatal"] is True
-    # The text names it as unknown rather than dressing it as a known type.
-    assert "unknown" in transport.sent[1]["error"]
+    assert transport.sent[1]["rid"] == 2
+    assert transport.sent[1]["ok"] is False
+    assert transport.sent[1]["code"] == "dispatcher.unexpected"

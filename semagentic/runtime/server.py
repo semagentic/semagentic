@@ -112,6 +112,8 @@ _VISUALS = {
         "Show maps and charts as interactive views. "
         "Use the tool that returns an interactive view unless the user requests a static image. "
         "Send a useful text summary with Emit after rendering the view. "
+        "You cannot see the user's screen. A tool result does not confirm that a view opened. "
+        "Do not claim the view is visible. If the user reports a problem, acknowledge it and offer a fallback. "
         "Do not attach the view, or a reference to it, as an image. "
         "If no tool returns an interactive view, use a tool that returns an image."
     ),

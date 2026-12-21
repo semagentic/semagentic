@@ -121,18 +121,6 @@ models:
       levels: [low, medium, high, xhigh, max]
       default_level: medium
   - provider: OpenAI
-    model: gpt-5.6-sol
-    context_window: 1050000
-    max_output_tokens: 128000
-    default_output_tokens: 32768
-    cached_input_price: 0.4
-    thinking:
-      mode: adaptive
-      can_disable: true
-      supports_budget: true
-      levels: [low, medium, high, xhigh, max]
-      default_level: medium
-  - provider: OpenAI
     model: gpt-6.2-astra
     context_window: 1050000
     max_output_tokens: 128000
@@ -143,6 +131,29 @@ models:
       can_disable: false
       supports_budget: true
       levels: [low, medium, high, xhigh, max]
+  - provider: OpenAI
+    model: gpt-6.3-astra
+    context_window: 1050000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.4
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
+  - provider: OpenAI
+    model: gpt-5.6-sol
+    context_window: 1050000
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.5
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
+      default_level: medium
   - provider: OpenAI
     model: gpt-6-astra
     context_window: 1050000
@@ -155,12 +166,26 @@ models:
       supports_budget: true
       levels: [low, medium, high, xhigh, max]
   - provider: OpenAI
+    model: gpt-live-1.2
+    context_window: 128000
+    max_output_tokens: 32768
+    default_output_tokens: 32768
+    cost_band: 3
+    cost_note: "$0.05 per minute of audio, no cached token rate. Backend model and tools cost extra"
+  - provider: OpenAI
+    model: gpt-live-1.1
+    context_window: 128000
+    max_output_tokens: 32768
+    default_output_tokens: 32768
+    cost_band: 3
+    cost_note: "$0.05 per minute of audio, no cached token rate. Backend model and tools cost extra"
+  - provider: OpenAI
     model: gpt-live-1
     context_window: 128000
     max_output_tokens: 32768
     default_output_tokens: 32768
     cost_band: 3
-    cost_note: "$0.05 per minute, no cached token rate. Backend model and tools cost extra"
+    cost_note: "Deprecated, shuts down June 1, 2027. $0.05 per minute. Backend model and tools cost extra"
   - provider: Anthropic
     model: claude-haiku-5-5
     context_window: 1000000
@@ -252,6 +277,7 @@ models:
     context_window: 1048576
     max_output_tokens: 65536
     default_output_tokens: 32768
+    # The cached rate rises to $0.15 per million tokens on January 1, 2027.
     cached_input_price: 0.075
     thinking:
       mode: adaptive
@@ -272,17 +298,29 @@ models:
       levels: [low, medium, high, xhigh]
       default_level: high
   - provider: Google
-    model: gemini-4-argon
+    model: gemini-helium
     context_window: 1048576
     max_output_tokens: 65536
     default_output_tokens: 32768
-    cached_input_price: 0.1
+    cached_input_price: 0.075
     thinking:
       mode: adaptive
       can_disable: false
       supports_budget: false
-      levels: [low, medium, high]
-      default_level: medium
+      levels: [minimal, low, medium, high, xhigh]
+      default_level: high
+  - provider: Google
+    model: gemini-4-neon
+    context_window: 1048576
+    max_output_tokens: 65536
+    default_output_tokens: 32768
+    cached_input_price: 0.15
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, medium, high, xhigh]
+      default_level: high
   - provider: Google
     model: gemini-4-carbon
     context_window: 1048576
@@ -302,6 +340,31 @@ models:
     default_output_tokens: 32768
     cost_band: 2
     cost_note: "$0.005 per minute of audio in and $0.018 per minute out, no cached token rate"
+  - provider: Fireworks
+    model: accounts/fireworks/models/hy4-flash
+    label: hy4-flash
+    context_window: 524288
+    max_output_tokens: 524288
+    default_output_tokens: 32768
+    cached_input_price: 0.003
+    # The adapter maps a numeric budget to low. This model accepts only none and high.
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: false
+      levels: [high]
+  - provider: Fireworks
+    model: accounts/fireworks/models/deepseek-v4p1-flash-1214
+    label: deepseek-v4p1-flash-1214
+    context_window: 1048576
+    max_output_tokens: 1048576
+    default_output_tokens: 32768
+    cached_input_price: 0.003
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, high, max]
   - provider: Fireworks
     model: accounts/fireworks/models/deepseek-v4p1-flash
     label: deepseek-v4p1-flash
@@ -336,7 +399,7 @@ models:
     default_output_tokens: 32768
     cached_input_price: 0.01
     # Fireworks exposes the chat-template toggle for this model.
-    thinking: {mode: adaptive, can_disable: true, supports_budget: true}
+    thinking: {mode: adaptive, can_disable: true, supports_budget: false}
   - provider: Fireworks
     model: accounts/fireworks/models/minimax-m3p1-flash
     label: minimax-m3p1-flash
@@ -350,6 +413,18 @@ models:
       supports_budget: true
       levels: [low, medium, high, xhigh, max]
   - provider: Fireworks
+    model: accounts/fireworks/models/inkling-2-mini
+    label: inkling-2-mini
+    context_window: 1040000
+    max_output_tokens: 1040000
+    default_output_tokens: 32768
+    cached_input_price: 0.015
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [minimal, low, medium, high, xhigh, max]
+  - provider: Fireworks
     model: accounts/fireworks/models/glm-5p3-flash
     label: glm-5p3-flash
     context_window: 1040000
@@ -362,6 +437,42 @@ models:
       supports_budget: true
       levels: [low, high, max]
   - provider: Fireworks
+    model: accounts/fireworks/models/ultramarine-1-flash
+    label: ultramarine-1-flash
+    context_window: 1040000
+    max_output_tokens: 1040000
+    default_output_tokens: 32768
+    cached_input_price: 0.03
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [low, high, max]
+  - provider: Fireworks
+    model: accounts/fireworks/models/inkling-2-small
+    label: inkling-2-small
+    context_window: 1040000
+    max_output_tokens: 1040000
+    default_output_tokens: 32768
+    cached_input_price: 0.03
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [minimal, low, medium, high, xhigh, max]
+  - provider: Fireworks
+    model: accounts/fireworks/models/minimax-m4
+    label: minimax-m4
+    context_window: 1040000
+    max_output_tokens: 1040000
+    default_output_tokens: 32768
+    cached_input_price: 0.05
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: true
+      levels: [low, medium, high, xhigh, max]
+  - provider: Fireworks
     model: accounts/fireworks/models/minimax-m3
     label: minimax-m3
     context_window: 512000
@@ -373,6 +484,18 @@ models:
       can_disable: false
       supports_budget: true
       levels: [low, medium, high]
+  - provider: Fireworks
+    model: accounts/fireworks/models/qwen4-max
+    label: qwen4-max
+    context_window: 262144
+    max_output_tokens: 262144
+    default_output_tokens: 32768
+    cached_input_price: 0.075
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: true
+      levels: [low, high, xhigh]
   - provider: Fireworks
     model: accounts/fireworks/models/kimi-k3p1-pro
     label: kimi-k3p1-pro
@@ -435,6 +558,42 @@ models:
       supports_budget: true
       levels: [low, medium, high, max]
   - provider: Mistral
+    model: mistral/deepseek-v4-1-flash-1017
+    label: deepseek-v4-1-flash-1017
+    context_window: 1048576
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.007
+    thinking:
+      mode: adaptive
+      can_disable: true
+      supports_budget: false
+      levels: [low, high, max]
+  - provider: Mistral
+    model: mistral/mistral-5-nano
+    label: mistral-5-nano
+    context_window: 1048576
+    max_output_tokens: 256000
+    default_output_tokens: 32768
+    cached_input_price: 0.0125
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, high, max]
+  - provider: Mistral
+    model: mistral/mistral-5-flash
+    label: mistral-5-flash
+    context_window: 1048576
+    max_output_tokens: 256000
+    default_output_tokens: 32768
+    cached_input_price: 0.025
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, high, max]
+  - provider: Mistral
     model: mistral/mistral-large-4
     label: mistral-large-4
     context_window: 1000000
@@ -447,6 +606,18 @@ models:
       supports_budget: false
       levels: [low, medium, high]
       default_level: high
+  - provider: Mistral
+    model: mistral/zai-glm-5-4
+    label: zai-glm-5-4
+    context_window: 1048576
+    max_output_tokens: 128000
+    default_output_tokens: 32768
+    cached_input_price: 0.18
+    thinking:
+      mode: adaptive
+      can_disable: false
+      supports_budget: false
+      levels: [low, high, max]
   - provider: Mistral
     model: mistral/mistral-small-2603
     label: mistral-small-2603
@@ -480,3 +651,8 @@ models:
     kind: unlisted
     thinking: {mode: adaptive, can_disable: true, supports_budget: false, levels: [low, medium, high, xhigh, max], default_level: high}
     supports_temperature: false
+  # Existing projects using Argon are routed to Carbon. New projects cannot use the Argon ID.
+  - provider: Google
+    model: gemini-4-argon
+    kind: unlisted
+    thinking: {mode: adaptive, can_disable: false, supports_budget: false, levels: [low, medium, high], default_level: medium}
