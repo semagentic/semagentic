@@ -1405,7 +1405,7 @@ alongside the conversation. You choose [which tools the task can use](#tool-perm
    your current page open. You can test locally without a website,
    `CHAT_SERVER_TOKEN` or Cloudflare.
 
-![Running built-in Chat server with Link lifetime and Start sharing under Remote access and Open chat above Stop server in the sidebar](images/chat_server_builtin.jpg)
+![Running built-in Chat server with Address set to Temporary, a 24-hour link lifetime and Start sharing under Remote access](images/chat_server_builtin.jpg)
 
 The green button above **Stop server** has two parts. **Open chat** is
 the shortcut. The **…** on its right opens the options from any page in
@@ -1424,7 +1424,7 @@ memory on, **Create sign-in link**. Use **Copy link** to send the address
 to your visitor. Anyone who opens the link early sees an offline message.
 They can reload the same page once you press **Start server**.
 
-![Chat server before startup with a Cloudflare URL, its expiry time, Copy link and Stop sharing under Remote access](images/chat_server_shared.jpg)
+![Chat server before startup with a temporary Cloudflare URL, its expiry time, Copy link and Stop sharing](images/chat_server_shared.jpg)
 
 While the server runs, **…** beside **Open chat** offers the same remote
 controls. The channel page and dialog share the tunnel and the latest
@@ -1433,7 +1433,7 @@ sign-in link in this editor tab. **Open chat** reuses the existing link.
 | What you want to do | Memory off | Memory on |
 | --- | --- | --- |
 | Try it on this computer | Click **…** and choose **Open chat** beside **Local only**. | Choose **Local only** and create a [visitor sign-in link](#visitor-sign-in). |
-| Let someone try it on another device | Under **Remote access**, choose a **Link lifetime**, click **Start sharing** and copy the [shared link](#sharing-the-chat-viewer). | Under **Visitor sign-in** on the channel page, create a private link for that visitor. |
+| Let someone try it on another device | Set **Address** to **Temporary**, choose a **Link lifetime**, click **Start sharing** and copy the [shared link](#sharing-the-chat-viewer). | Under **Visitor sign-in** on the channel page, create a private link for that visitor. |
 | Use the same address after restarting | [Connect your domain](#permanent-chat-address), then click **Start sharing**. | Connect your domain and issue a private sign-in link. Start sharing again to reuse unexpired links. |
 | Open it again from the sidebar | **Open chat** uses the shared address while sharing is active and the local preview otherwise. | **Open chat** uses the latest valid link for the selected visitor and connection. If there isn't one, it opens the options. |
 
@@ -1460,11 +1460,12 @@ If a URL fails, see [Troubleshooting visitor links](#troubleshooting-visitor-lin
 ### Sharing the Chat viewer
 
 With **memory off**, go to **Remote access** on the Chat server page or
-in the sidebar's **…** dialog. For **Temporary**, set **Link lifetime** to **24 hours**
-(default), **48 hours** or **72 hours**, then click **Start sharing**.
+in the sidebar's **…** dialog. Set **Address** to **Temporary** and choose
+a **Link lifetime** of **24 hours** (default), **48 hours** or **72 hours**.
+Click **Start sharing**.
 The clock starts when the address is created, even before server startup.
 
-![Open chat dialog with Open chat beside Local only and Link lifetime and Start sharing beside Remote access](images/chat_open.jpg)
+![Open chat dialog with Local only and Remote access options, Address set to Temporary, Link lifetime and Start sharing](images/chat_open.jpg)
 
 When the shared address appears, click **Copy link** to send the full
 address to a visitor. Click **Open chat** in the sidebar or beside the
@@ -1498,16 +1499,33 @@ doesn't purchase a subscription. Visitors need only a browser.
    on the machine running Semagentic.
 2. In **Workflow > Channels > Chat server**, choose **Built-in** hosting.
    Under **Remote access**, set **Address** to **Permanent**.
-3. Enter an unused hostname such as `chat.example.com`. Click
-   **Connect Cloudflare**, then **Open Cloudflare**. Sign in and authorize
-   the matching domain, such as `example.com`. Keep the authorization link private.
-4. Return to the editor within five minutes and click **Finish setup**.
-   Semagentic creates a named tunnel and DNS record in your account.
-   Existing DNS records are never overwritten. Sharing is still off.
-5. Click **Start sharing**. With memory off, visitors can open
-   `https://chat.example.com` or use **Copy link**. With memory on, give
-   each visitor their own [sign-in link](#visitor-sign-in). Creating a
-   remote sign-in link also starts sharing.
+3. Enter an unused hostname such as `chat.example.com` and click
+   **Connect Cloudflare**.
+
+   ![Chat server settings with Address set to Permanent, chat.example.com in the Hostname field and the Connect Cloudflare button](images/chat_server_permanent.jpg)
+
+4. Click **Open Cloudflare**, sign in and authorize the matching domain,
+   such as `example.com`. Keep the authorization link private. Return to
+   the editor within five minutes and click **Finish setup**.
+
+   ![Remote access during authorization with Open Cloudflare, Finish setup and Cancel setup](images/chat_server_authorize.jpg)
+
+5. Semagentic creates a named tunnel and DNS record in your account.
+   Existing DNS records are never overwritten. The saved address is still
+   offline. Click **Start sharing** to bring it online.
+
+   ![Saved permanent address chat.example.com with Start sharing and Disconnect available while sharing is off](images/chat_server_ready.jpg)
+
+If the workflow is stopped, click **Start server** so visitors can chat.
+
+With **memory off**, visitors can open `https://chat.example.com`. Use
+**Copy link** on the channel page to share the full address. You can also
+click **…** beside **Open chat** in the sidebar to open or copy the link.
+
+![Open chat dialog with the active chat.example.com address, Open chat, Copy link and Stop sharing, with no expiry time](images/chat_permanent.jpg)
+
+With **memory on**, give each visitor their own [sign-in link](#visitor-sign-in).
+Creating a remote sign-in link also starts sharing.
 
 The address has no automatic expiry. **Stop sharing** or **Stop server**
 takes it offline. After restarting, click **Start sharing** to bring it
@@ -1551,20 +1569,27 @@ shortcut goes straight to this visitor's chat.
 
 **Give the same visitor remote access**
 
-On **Workflow > Channels > Chat server**, enter or select the account ID
-under **Visitor sign-in**. If the visitor's link is already there, use
-**Copy link** to share it again. Otherwise, choose the **Link lifetime**
-and click **Create sign-in link**. Semagentic starts a tunnel if needed
+Go to **Workflow > Channels > Chat server**. If sharing is off, set
+**Address** to **Temporary** or choose **Permanent** for a
+[connected domain](#permanent-chat-address).
+
+Under **Visitor sign-in**, enter or select the account ID. If the visitor's
+link is already there, use **Copy link** to share it again. Otherwise,
+choose the **Link lifetime** and click **Create sign-in link**.
+Semagentic starts a tunnel if needed
 and shows one private link for this visitor. The same account ID accesses the
 same memory through either connection. **Creating a new link for `alex`
 replaces the previous link for `alex`, even a local one.**
 
-![Chat server before startup with Link lifetime set to 72 hours and a private sign-in link for alex beside Copy link](images/chat_server_signin.jpg)
+In this example, `chat.example.com` stays the same. The private sign-in link
+for `alex` expires after **72 hours**.
+
+![Chat server before startup with chat.example.com active and a 72-hour private sign-in link for alex beside Copy link](images/chat_server_signin.jpg)
 
 Once the server is running, click **…** beside **Open chat** and select
 **Remote access** to open or copy the same link.
 
-![Open chat dialog over the editor with Remote access selected, an active Cloudflare tunnel and Open chat and Copy link beside the private link for alex](images/chat_signin_remote.jpg)
+![Open chat dialog with Remote access selected, chat.example.com active and Open chat and Copy link beside the private sign-in link for alex](images/chat_signin_remote.jpg)
 
 **Verify the recipient before sending the link.** Anyone with it can sign
 in as that visitor and access their memory through the workflow. Use
