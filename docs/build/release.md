@@ -1,68 +1,63 @@
 # Release Semagentic
 
-You push a version tag, and GitHub builds and publishes everything. You
-release a commit you have already tested with a bundle, as described in
-[Build and test Semagentic](build.md).
+Push one version tag to publish the Python wheel to PyPI, the Docker images
+to GitHub Container Registry (GHCR) and the standalone website chat server
+ZIP to GitHub Releases. GitHub Actions builds all three from the tagged commit.
+
+- **First release** — follow steps 1–8 with a release candidate such as
+  `0.1.0rc1`. A candidate is a real public release.
+- **Candidate already tested** — go to [step 9](#9-publish-the-stable-release)
+  to publish `0.1.0`, then [finish the release notes](#10-finish-the-release-notes).
+- **Later releases** — start at [step 3](#3-prepare-the-version). Skip step 7
+  for packages that are already public.
+
+Use Bash from the root of the checkout, including on Windows through WSL 2.
+Keep the same shell for the commands below. If you open another shell,
+set `version` again without the leading `v`, and set `bundle` to the folder
+containing the tested wheel and `commit.txt`.
 
 ## Contents
 
-- [How a release works](#how-a-release-works)
 - [Set up releases once](#set-up-releases-once)
+  - [1. Prepare GitHub](#1-prepare-github)
+  - [2. Add the PyPI trusted publisher](#2-add-the-pypi-trusted-publisher)
 - [Release a version](#release-a-version)
-
-## How a release works
-
-A release starts when a version tag such as `v0.2.0` reaches GitHub. The
-[release workflow](../../.github/workflows/release.yml) then runs these
-steps:
-
-1. It checks that the tag matches the version in `pyproject.toml`, in
-   `semagentic/__init__.py`, and in the chat server's `chat_serv/core/app.py` and
-   `chat_serv/shared/semagentic-chat.js`.
-2. It builds the [website chat server](build.md#build-the-website-chat-server),
-   extracts the ZIP in a clean folder and checks the standalone command with
-   site packages disabled. The ZIP stays outside the PyPI upload directory.
-3. It runs `sh/build/build.sh --release` on the tagged commit. The script
-   builds the runtime and proxy images for both platforms and pushes them to
-   GitHub Container Registry (GHCR). The built-in chat server uses the runtime
-   image in a separate container and loads `chat_serv` from the wheel.
-   The script also publishes a source-only image, `ghcr.io/semagentic/gpl-source`.
-   Semagentic never runs it. It holds the source of the Debian
-   packages whose licenses require it to be published beside the images.
-   [NOTICE.md](../../NOTICE.md) describes it. Then the script builds a wheel
-   that names the runtime and proxy images.
-4. It uploads the wheel to PyPI.
-5. The `website-chat` job attaches `semagentic-chat-server-<version>.zip`
-   to the tag's GitHub Release. It creates the release if necessary and marks
-   preview versions as pre-releases. Only this job needs `contents: write`.
-
-The wheel and image build uses the same script as a test bundle. Its
-release mode makes three changes.
-
-- It pushes the images to GHCR instead of saving them into a bundle.
-- The wheel names the images by their GHCR digest instead of by local tags.
-- It publishes the source image. A test bundle doesn't need one, because it
-  stays on your own machines.
-
-Your test bundle itself is not uploaded. Don't give a test bundle to anyone
-else. To let someone else test, release a pre-release such as `0.1.0rc2`,
-which publishes the source with it.
-
-A release can't be taken back. PyPI never accepts the same version twice.
+  - [3. Prepare the version](#3-prepare-the-version)
+  - [4. Build and test the merged commit](#4-build-and-test-the-merged-commit)
+  - [5. Push the tag](#5-push-the-tag)
+  - [6. Watch the workflow](#6-watch-the-workflow)
+  - [7. Make the image packages public](#7-make-the-image-packages-public)
+  - [8. Check the public install](#8-check-the-public-install)
+  - [9. Publish the stable release](#9-publish-the-stable-release)
+  - [10. Finish the release notes](#10-finish-the-release-notes)
+- [Which semagentic command am I running?](#which-semagentic-command-am-i-running)
+- [Clean up after testing](#clean-up-after-testing)
 
 ## Set up releases once
 
-Do this before the first release. Skip it if a release has already
-succeeded.
+### 1. Prepare GitHub
 
-### 1. Add the PyPI trusted publisher
+Check that [Actions > Release](https://github.com/semagentic/semagentic/actions/workflows/release.yml)
+is enabled. The [workflow](../../.github/workflows/release.yml) uses GitHub's
+built-in token to publish the images and attach the ZIP.
 
-The workflow uploads to PyPI without a password or token. Instead, PyPI
-trusts uploads from one named workflow. This is called a trusted publisher.
+Check that readers can open the repository's documentation and download
+release assets while signed out. A private repository keeps those files
+private even when its container images are public. Before
+[changing repository visibility](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility),
+review the Git history and Actions logs for secrets and private data.
 
-Before the first release, the `semagentic` project does not exist on PyPI.
-Add a pending publisher on your account's **Publishing** page. Use these
-values.
+PyPI uses the text-only [project description](pypi.md) selected by
+[`pyproject.toml`](../../pyproject.toml). Keep the installation and first
+chat instructions in sync with [README.md](../../README.md). Keep images
+and repository-relative links in the GitHub README. PyPI
+[cannot serve files from the checkout](https://packaging.python.org/en/latest/guides/making-a-pypi-friendly-readme/#adding-images).
+
+### 2. Add the PyPI trusted publisher
+
+Before the first upload, sign in to PyPI and open
+[Account settings > Publishing](https://pypi.org/manage/account/publishing/).
+Under **Add a new pending publisher**, choose **GitHub**.
 
 | Field | Value |
 | --- | --- |
@@ -72,115 +67,322 @@ values.
 | Workflow filename | `release.yml` |
 | Environment | Leave blank |
 
-[First PyPI release](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
-
-### 2. Release a pre-release
-
-Release version `0.1.0rc1` by following [Release a version](#release-a-version).
-The `rc1` makes it a pre-release. Once a normal version exists,
-`uv tool install semagentic` skips pre-releases.
-
-Its run creates three image packages on GHCR: `ghcr.io/semagentic/runtime`,
-`ghcr.io/semagentic/proxy` and `ghcr.io/semagentic/gpl-source`. They start
-private.
-
-### 3. Make the image packages public
-
-Users download the images without signing in, and the source image must be
-open to anyone who gets the images. On the
-[organization's packages page](https://github.com/orgs/semagentic/packages),
-open each package's **Package settings** and set its visibility to
-**Public**.
-[Package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
-
-### 4. Check the pre-release
-
-Follow [Check the public install](#4-check-the-public-install) with
-`version=0.1.0rc1`. If something fails, fix it and release `0.1.0rc2`.
+Select **Add**. The workflow uses [Trusted Publishing](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/).
+The first upload creates the project and converts the pending publisher
+to a regular one. You don't need a PyPI API token for subsequent releases.
 
 ## Release a version
 
-Run these steps from your Semagentic checkout.
+### 3. Prepare the version
 
-### 1. Set the version
-
-The version appears in four files: `version` in `pyproject.toml`,
-`__version__` in `semagentic/__init__.py`, and `PROTOCOL_VERSION` in
-`chat_serv/core/app.py` and in `chat_serv/shared/semagentic-chat.js`. All four must hold the
-new version. The last two are the chat server protocol version the chat
-service speaks, which follows Semagentic's version.
-It must not be on [PyPI](https://pypi.org/project/semagentic/) yet.
-
-If you change the version, commit it, then build and test again. You
-release the exact commit you tested.
-
-### 2. Push the tag
-
-Merge the tested commit into `main` first. Then tag it and push the tag.
-The bundle's `commit.txt` holds the commit.
+Choose a version that hasn't appeared on [PyPI](https://pypi.org/project/semagentic/#history).
+The examples use `0.1.0rc1` for the first candidate and `0.1.0` for the
+stable release. Substitute your new version when repeating these steps.
 
 ```bash
-version=0.2.0
-commit=$(cat ~/semagentic-test/commit.txt)
-git tag -a "v$version" "$commit" -m "Semagentic $version"
+version=0.1.0rc1
+```
+
+#### Create the release branch
+
+Start a branch from an up-to-date `main`. Review any pending changes first.
+
+```bash
+git status --short
+git switch main
+git pull --ff-only
+git switch -c "release/$version"
+```
+
+Set all four declarations to the value of `version`. The chat server and
+its browser client use the package version as their protocol version.
+
+| File | Declaration |
+| --- | --- |
+| [pyproject.toml](../../pyproject.toml) | `version` under `[project]` |
+| [semagentic/__init__.py](../../semagentic/__init__.py) | `__version__` |
+| [chat_serv/core/app.py](../../chat_serv/core/app.py) | `PROTOCOL_VERSION` |
+| [chat_serv/shared/semagentic-chat.js](../../chat_serv/shared/semagentic-chat.js) | `const PROTOCOL_VERSION` |
+
+```bash
+git add pyproject.toml semagentic/__init__.py \
+    chat_serv/core/app.py chat_serv/shared/semagentic-chat.js
+git diff --cached
+git commit -m "Prepare Semagentic $version"
+git push --no-follow-tags -u origin "release/$version"
+```
+
+Open a pull request and merge it into `main`. Make sure any README updates
+you want published have also reached `main` before you build.
+
+### 4. Build and test the merged commit
+
+Pull the merge and run the [test suite](../../README.md#running-tests).
+Check that the working tree is clean. The bundle builder exports `HEAD`
+and ignores uncommitted changes.
+
+```bash
+git switch main
+git pull --ff-only
+git status --short
+.venv/bin/python -m pytest -rs
+```
+
+Resolve failures and review skipped tests before continuing. Check
+[Docker and uv](build.md#before-you-start) on the test machine. Choose
+a new or empty output folder for each build.
+
+```bash
+platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
+echo "$platform"
+output="$HOME/semagentic-test-$version"
+```
+
+**Choose one build.** For a single test machine, use its Docker platform
+(`linux/arm64` or `linux/amd64`). The bundle goes directly into `$output`.
+
+```bash
+bash sh/build/build.sh "$platform" --out-dir "$output"
+bundle="$output"
+```
+
+For both platforms, build once and choose the matching subfolder on each
+test machine. This example selects ARM64. Use `linux-amd64` on x86-64.
+
+```bash
+bash sh/build/build.sh --all-platforms --out-dir "$output"
+bundle="$output/linux-arm64"
+```
+
+Both subfolders contain the same wheel and `commit.txt`. Each has its own
+`images.tar`. The [build script](../../sh/build/build.sh) builds the runtime
+and proxy images first, then writes their local tags into the wheel's
+`semagentic/images.json`. No separate Docker build is needed.
+
+Keep bundles on your own machines. To let others test, publish a candidate
+so they can also get the [Debian source](../../NOTICE.md#source-of-the-debian-packages).
+For another test machine, [copy the whole bundle](build.md#2-install-it-on-the-test-machine)
+and set `bundle` to its path there.
+
+Run `uv tool list`. If it lists Semagentic, remove the previous tool with
+`uv tool uninstall semagentic` before installing the bundle. The installer
+checks the platform, loads the two images and installs the wheel.
+
+**Use a fresh folder for each test. Running `init` on an existing project
+clears its contents.** The examples create a new folder under your home
+directory so Docker Desktop can share it on macOS.
+
+```bash
+bash "$bundle/setup.sh"
+cli="$(uv tool dir --bin)/semagentic"
+project=$(mktemp -d "$HOME/semagentic-local.XXXXXX")
+"$cli" init "$project" && "$cli" serve "$project"
+```
+
+Open the full URL printed by `serve`. [Create a task and start a chat](../user/users.md#start-your-first-chat).
+Check that the model replies. Stop with Ctrl-C, run `"$cli" serve "$project"`
+again and check that the task is still there. Stop the server and run
+`uv tool uninstall semagentic`. Keep the bundle for step 5.
+
+### 5. Push the tag
+
+On the build machine, use the `bundle` from step 4. For a two-platform
+build, either platform's subfolder has the tested commit. Check the
+commit and version before tagging.
+
+```bash
+commit=$(cat "$bundle/commit.txt")
+git log -1 --oneline "$commit"
+git show "$commit:pyproject.toml" | grep '^version = '
+echo "v$version"
+```
+
+**Pushing the tag starts publication**, even for a candidate. The commands
+below check that the bundle contains the requested version's wheel and
+that the tested commit is on `origin/main`. They push only the new tag.
+If a check fails, stop and verify the version, bundle and branch.
+
+```bash
+test -f "$bundle/semagentic-$version-py3-none-any.whl" &&
+git fetch origin main &&
+git merge-base --is-ancestor "$commit" origin/main &&
+git tag -a "v$version" "$commit" -m "Semagentic $version" &&
 git push --no-follow-tags origin "refs/tags/v$version"
 ```
 
-`--no-follow-tags` pushes only this tag. Every `v` tag that reaches GitHub
-starts a release.
+### 6. Watch the workflow
 
-### 3. Watch the workflow
+Open [Actions > Release](https://github.com/semagentic/semagentic/actions/workflows/release.yml)
+and select the run for your tag. Wait for both jobs to pass.
 
-On GitHub, open **Actions > Release** and select the run for your tag. The
-release is done when both jobs pass. If only the website upload fails,
-re-run that failed job so the accepted wheel stays untouched.
+1. **`release`** checks the tag against all four versions, builds and checks
+   the [website ZIP](build.md#build-the-website-chat-server), then runs
+   `bash sh/build/build.sh --release "$VERSION" --out-dir dist`.
+   GitHub rebuilds both `linux/amd64` and `linux/arm64` even if you tested
+   only one locally. It pushes the images to GHCR, pins the runtime and
+   proxy by digest in the wheel, checks the installed CLI and uploads
+   only the wheel to PyPI. Your local bundle stays on your machine.
+2. **`website-chat`** attaches `semagentic-chat-server-<version>.zip` to the
+   GitHub Release. It creates the release if necessary and marks candidates
+   as pre-releases. Only this job needs `contents: write`.
 
-If the run fails, read its log.
+If the run fails, read the failing step's log.
 
-- For a setup problem, such as the PyPI publisher, fix the setup. Then
-  select **Re-run jobs** on the same run.
-- For a problem in the code, fix it in a new commit with a new version.
-  Then test and release that commit.
-- If the run stops on Debian packages that `sh/build/debian-packages.txt`
-  does not list, a base image gained packages.
-  Review each one's license as that file describes, and add it. The list is
-  part of the code, so this also needs a new version.
+- If only `website-chat` failed, [re-run the failed job](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs#re-running-failed-jobs).
+  The wheel is already on PyPI.
+- If setup failed before PyPI accepted the wheel, correct the configuration
+  and re-run the failed jobs on the same tag.
+- If a base image added packages, review their licenses and update
+  [debian-packages.txt](../../sh/build/debian-packages.txt) as described there.
+  For this or any other code change, use a new commit and version, then
+  repeat steps 3–6. [PyPI won't accept a reused wheel filename](https://docs.pypi.org/publishing/troubleshooting/).
 
-Once PyPI has accepted a wheel, its version is used up. Any change needs a
-new version.
+### 7. Make the image packages public
 
-### 4. Check the public install
+Do this once for each new package. On the
+[organization's Packages page](https://github.com/orgs/semagentic/packages),
+open **Package settings > Danger Zone > Change visibility** for each of
+the following packages.
 
-Open the tag under [GitHub Releases](https://github.com/semagentic/semagentic/releases)
-and download the website ZIP. Extract it into a clean directory. From that
-directory, run `python3 -E -S -m chat_serv serve --help`.
+| Package | Purpose |
+| --- | --- |
+| `gpl-source` | Debian source distributed alongside the images. Semagentic never runs it. |
+| `runtime` | Agent tasks and the built-in chat server, in separate containers. |
+| `proxy` | The managed egress proxy. |
 
-Use a machine that isn't signed in to GHCR. A signed-in machine can download
-private images, so it would hide a package that is still private.
+If **Public** says “Setting is disabled by organization administrators”,
+an organization owner can open [Organization settings > Packages](https://github.com/organizations/semagentic/settings/packages)
+and enable **Public** under **Package Creation**. Save and refresh the
+package page. This permits public packages across the organization.
+Each existing package still needs its own visibility change.
 
-Check that all three images can be downloaded, and that each lists
-`linux/amd64` and `linux/arm64`.
+Select **Public**, type the package name and confirm. GitHub makes this
+[change permanent](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-an-organization).
+The existing tags become accessible without rebuilding or republishing.
+
+### 8. Check the public install
+
+Use a machine signed out of GHCR. Set `version` to the version you just
+published, for example `version=0.1.0rc1`. Check all three image indexes.
 
 ```bash
-version=0.2.0
-docker buildx imagetools inspect "ghcr.io/semagentic/runtime:v$version"
-docker buildx imagetools inspect "ghcr.io/semagentic/proxy:v$version"
-docker buildx imagetools inspect "ghcr.io/semagentic/gpl-source:v$version"
+for image in runtime proxy gpl-source; do
+    docker buildx imagetools inspect "ghcr.io/semagentic/$image:v$version"
+done
 ```
 
-Uninstall any Semagentic already on the machine, then install the release
-from PyPI. If the first command says Semagentic is not installed, go on.
-Replace `PROJECT_FOLDER` with a new folder for the project. On macOS, keep
-it in your home folder, which Docker Desktop shares with its containers.
+Each index should list `linux/amd64` and `linux/arm64`. Extra
+`unknown/unknown` entries marked `vnd.docker.reference.type: attestation-manifest`
+are [build metadata](https://docs.docker.com/build/metadata/attestations/attestation-storage/).
+Their reference digests point to the corresponding platform images.
+If anonymous access fails, check step 7.
+
+On a clean machine, or after removing the test tool with
+`uv tool uninstall semagentic`, install the exact version from PyPI.
+Using the full path works with an active `.venv`.
 
 ```bash
-uv tool uninstall semagentic
 uv tool install --python 3.12 "semagentic==$version"
-semagentic init PROJECT_FOLDER
-semagentic serve PROJECT_FOLDER
+uv tool list
+cli="$(uv tool dir --bin)/semagentic"
+project=$(mktemp -d "$HOME/semagentic-public.XXXXXX")
+"$cli" init "$project" && "$cli" serve "$project"
 ```
 
-`serve` downloads both images the first time. Open the full URL it prints.
+Confirm the version in `uv tool list`. With the default proxy, `serve`
+downloads the runtime and proxy images if Docker doesn't already have
+them. Repeat the chat and restart checks from step 4. Test on Linux x86-64,
+Linux ARM64, macOS on Apple silicon and Windows through WSL 2.
 
-Repeat this on each supported system: Linux x86-64, Linux ARM64, macOS on
-Apple silicon, and Windows through WSL 2. They all install the same wheel.
+Check the [PyPI description](https://pypi.org/project/semagentic/) and its
+links. Download the website ZIP for your tag from
+[GitHub Releases](https://github.com/semagentic/semagentic/releases).
+In the download folder, extract it into a fresh directory and run the
+standalone command with site packages disabled.
+
+```bash
+site=$(mktemp -d)
+python3 -m zipfile -e "semagentic-chat-server-$version.zip" "$site" &&
+(cd "$site" && python3 -E -S -m chat_serv serve --help)
+```
+
+### 9. Publish the stable release
+
+After the candidate passes, return to the checkout. For the first stable
+release, set the new version.
+
+```bash
+version=0.1.0
+```
+
+Return to [Create the release branch](#create-the-release-branch) in step 3
+and continue through step 8 with the stable value of `version`. Update all
+four declarations, merge, build a fresh bundle and tag its tested commit
+as `v0.1.0`. Leave the candidate's tag in place. Skip the one-time setup
+for existing packages.
+
+If the candidate needs a fix, test another candidate such as `0.1.0rc2`
+before releasing `0.1.0`. After `0.1.0` is published, release a fix as
+`0.1.1`.
+
+### 10. Finish the release notes
+
+Edit the generated [GitHub Release](https://github.com/semagentic/semagentic/releases).
+Summarize the changes, supported platforms, known limitations and where
+to report issues. Link to the [quickstart](../user/quickstart.md) and
+check that the ZIP is attached and the stable release is marked as final.
+Verify the advertised install command on a clean machine.
+
+```bash
+uv tool install --python 3.12 semagentic
+```
+
+## Which semagentic command am I running?
+
+If a traceback starts in `.venv/bin/semagentic` or reports
+`ModuleNotFoundError: No module named 'semagentic.cli'`, check the launcher.
+
+```bash
+hash -r
+type -a semagentic
+uv tool list
+"$(uv tool dir --bin)/semagentic" --help
+```
+
+Bash picks the first executable on `PATH`. An active `.venv` can put a
+development launcher ahead of the [isolated uv tool](https://docs.astral.sh/uv/concepts/tools/).
+Use the full path from step 8 or run `deactivate` before testing.
+
+The VS Code project launchers run `python -m semagentic`, which loads
+[`__main__.py`](../../semagentic/__main__.py) directly. This can work even
+when an old launcher imports a removed module. To refresh the development
+launcher after [editable install metadata changes](https://pip.pypa.io/en/stable/topics/local-project-installs/#editable-installs),
+run the following from the checkout.
+
+```bash
+uv pip install --python .venv/bin/python --reinstall-package semagentic -e '.[test]'
+```
+
+## Clean up after testing
+
+Stop `serve` with Ctrl-C. To uninstall the tool installed from a bundle or PyPI,
+run `uv tool uninstall semagentic`. This removes the command and its
+isolated Python environment. It leaves your development `.venv`, projects,
+[shared keychain](../user/users.md#where-secrets-are-stored) and Docker
+images in place.
+
+**Keeping the images is fine.** To reclaim space or test a fresh download,
+list the local images and compare their digests with the top-level digests
+in step 8. Images pulled by digest can show `<none>` under **TAG**.
+
+```bash
+docker image ls --all --digests 'ghcr.io/semagentic/*'
+```
+
+For each selected image, use [docker image rm](https://docs.docker.com/reference/cli/docker/image/rm/)
+with the repository and digest, for example
+`docker image rm ghcr.io/semagentic/runtime@sha256:<digest>`. Replace
+`<digest>` with the matching hexadecimal value. Leave images used by
+other installs in place. The test bundle's
+`image-tags.txt` lists its separate local images. Delete only test project
+and bundle folders you no longer need.

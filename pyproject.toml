@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "semagentic"
 version = "0.1.0rc1"
 description = "Agentic workflow harness designed for agent security and AI safety."
-readme = "README.md"
+readme = "docs/build/pypi.md"
 requires-python = ">=3.10"
 # The wheel also includes Leaflet, SIL-licensed fonts and CC-licensed brand icons.
 license = "MIT AND BSD-2-Clause AND OFL-1.1 AND CC-BY-4.0"
