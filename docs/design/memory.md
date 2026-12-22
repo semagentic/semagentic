@@ -152,7 +152,7 @@ a new one, with a new cookie. That covers another account logging in, the
 visitor logging out, and an anonymous visitor logging in.
 
 Each `in` item on `GET /api/relay/messages` carries the chat's `account` and
-`email`. This is an additive change within protocol 0.x.
+`email`. The relay treats an item without either field as anonymous.
 
 Root checks the same rule. A conversation is bound to the identity of its first
 message. A later message in it with a different identity is refused with a

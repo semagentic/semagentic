@@ -323,6 +323,10 @@ def test_a_reply_is_accepted_for_a_signed_in_chat_that_has_written(tmp_path):
 
 # -- who may call what ----------------------------------------------------------
 
+@pytest.mark.parametrize("headers, code", [
+    ({}, "version"),
+    ({"Semagentic-Chat-Server": PROTOCOL_VERSION + "+other"}, "incompatible_version"),
+])
 @pytest.mark.parametrize("method, path", [
     ("GET", "/chat/api/relay/messages"),
     ("POST", "/chat/api/relay/replies"),
@@ -330,37 +334,40 @@ def test_a_reply_is_accepted_for_a_signed_in_chat_that_has_written(tmp_path):
     ("POST", "/chat/api/visitor/end"),
     ("GET", "/chat/api/visitor/chat"),
 ])
-def test_every_endpoint_needs_the_protocol_version(tmp_path, method, path):
+def test_every_endpoint_needs_the_protocol_version(tmp_path, method, path, headers, code):
     chat_server = ChatServer(tmp_path)
 
-    status, _, answer = chat_server.call(method, path, headers={"Authorization": "Bearer " + chat_server.token},
-                                     body={"text": "Hi"} if method == "POST" else None)
+    headers = {**headers, "Authorization": "Bearer " + chat_server.token}
+    status, _, answer = chat_server.call(method, path, headers=headers,
+                                         body={"text": "Hi"} if method == "POST" else None)
 
-    assert (status, answer["code"]) == (400, "version")
+    assert (status, answer["code"]) == (400, code)
     assert answer["version"] == PROTOCOL_VERSION, "a refusal says which version the chat server speaks"
 
 
 @pytest.mark.parametrize("caller, status, code", [
-    ("0.9.3", 200, None),
-    ("0.1.0rc2", 200, None),
-    ("0.0.1", 200, None),
+    ("0.1.0", 200, None),
+    ("0.0.1", 400, "incompatible_version"),
+    ("0.2.0", 400, "incompatible_version"),
+    ("0.1.1", 400, "incompatible_version"),
+    ("0.1.0rc2", 400, "incompatible_version"),
+    ("0.1.0+build.7", 400, "incompatible_version"),
     ("1.0.0", 400, "incompatible_version"),
     ("12.4.1", 400, "incompatible_version"),
     ("1", 400, "version"),
     ("0.1", 400, "version"),
     ("latest", 400, "version"),
 ])
-def test_a_caller_of_the_same_major_version_is_served_and_any_other_refused(tmp_path, caller, status, code):
-    """Within a major version the protocol only grows, so an older or newer relay of the same major works."""
+def test_external_server_requires_an_exact_version_match(tmp_path, caller, status, code, monkeypatch):
+    monkeypatch.setattr("chat_serv.core.app.PROTOCOL_VERSION", "0.1.0")
     chat_server = ChatServer(tmp_path)
 
-    answer = chat_server.call("GET", "/chat/api/relay/messages",
-                          headers={"Semagentic-Chat-Server": caller, "Authorization": "Bearer " + chat_server.token})
+    headers = {"Semagentic-Chat-Server": caller, "Authorization": "Bearer " + chat_server.token}
+    actual, _, answer = chat_server.call("GET", "/chat/api/relay/messages", headers=headers)
 
-    assert answer[0] == status
-    assert answer[2]["version"] == PROTOCOL_VERSION
-    if code:
-        assert answer[2]["code"] == code
+    assert actual == status
+    assert answer["version"] == "0.1.0"
+    assert answer.get("code") == code
 
 
 def test_the_chat_server_and_its_page_speak_the_protocol_of_the_semagentic_release_they_ship_in():

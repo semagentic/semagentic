@@ -231,17 +231,20 @@ def test_an_answer_retrying_cannot_fix_stops_the_channel(answer, code, monkeypat
 
 
 @pytest.mark.parametrize("version, code", [
-    ("0.9.3", None),
-    ("0.1.0rc2", None),
-    ("0.0.1+build.7", None),
+    ("0.1.0", None),
+    ("0.0.1", "plugins.chat_server.incompatible_version"),
+    ("0.2.0", "plugins.chat_server.incompatible_version"),
+    ("0.1.1", "plugins.chat_server.incompatible_version"),
+    ("0.1.0rc2", "plugins.chat_server.incompatible_version"),
+    ("0.1.0+build.7", "plugins.chat_server.incompatible_version"),
     ("1.0.0", "plugins.chat_server.incompatible_version"),
     ("1", "plugins.chat_server.no_version"),
     (1, "plugins.chat_server.no_version"),
     ("0.1.0 ", "plugins.chat_server.no_version"),
     (None, "plugins.chat_server.no_version"),
 ])
-def test_a_chat_server_of_the_same_major_version_is_spoken_to_and_any_other_refused(version, code):
-    """Within a major version the protocol only grows, so a newer or older chat server of the same major works."""
+def test_external_chat_server_must_match_the_relay_version_exactly(version, code, monkeypatch):
+    monkeypatch.setattr(chat_server_mod, "PROTOCOL_VERSION", "0.1.0")
     body = {"latest": "50", "messages": [], **({"version": version} if version is not None else {})}
     plugin, _ = _plugin(Replies([HttpResponse(200, {}, json.dumps(body))]))
 
@@ -251,11 +254,23 @@ def test_a_chat_server_of_the_same_major_version_is_spoken_to_and_any_other_refu
     with pytest.raises(ProviderRefused) as raised:
         plugin._get_messages("40")
     assert raised.value.code == code
+    if code == "plugins.chat_server.incompatible_version":
+        assert "0.1.0" in str(raised.value) and version in str(raised.value)
 
 
 def test_the_relay_speaks_the_protocol_of_the_semagentic_release_it_ships_in():
     assert PROTOCOL_VERSION == __version__
     assert protocol_major(PROTOCOL_VERSION) == int(__version__.split(".")[0])
+
+
+def test_a_version_mismatch_stops_polling_before_delivery_or_checkpoint(monkeypatch):
+    _, events = _poll([
+        _answer(version=__version__ + "+other", latest="41", messages=[_visitor("41")]),
+        _answer(latest="41", messages=[_visitor("41")]),
+    ], cursor="40", monkeypatch=monkeypatch)
+
+    assert [state for state, _ in events.states] == ["failed"]
+    assert not events.delivered and not events.checkpoints
 
 
 def test_the_relay_retries_through_a_failure_it_can_recover_from(monkeypatch):
@@ -336,6 +351,16 @@ def test_a_reply_is_posted_to_its_chat_with_the_token_and_the_version():
     assert call["body"]["chat"] == "c_ana"
     assert call["body"]["text"] == "Yes, we ship to Canada."
     assert call["body"]["reply_id"]
+
+
+def test_a_reply_acknowledged_by_a_different_release_is_refused_without_retry():
+    replies = Replies([_answer(version=__version__ + "+other", id="43")])
+    plugin, _ = _plugin(replies)
+
+    with pytest.raises(ProviderRefused) as raised:
+        plugin.send(OutboundMessage(channel="chat_server", conversation="c_ana", text="Hello"))
+    assert raised.value.code == "plugins.chat_server.incompatible_version"
+    assert len(replies.calls) == 1
 
 
 def test_a_reply_sent_again_after_no_answer_keeps_its_reply_id():

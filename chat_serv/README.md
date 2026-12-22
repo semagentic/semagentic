@@ -7,11 +7,12 @@ open an inbound port on the machine running the workflow.
 
 **What goes on your website?** Download **`semagentic-chat-server-<version>.zip`**
 from the [Semagentic release](https://github.com/semagentic/semagentic/releases)
-that matches your workflow. Unpack it on the server, outside your public
-web directory. The ZIP contains one `chat_serv/` folder with the Python
-service, browser script, demo, example and instructions. Your host needs
-Python 3.10 or later with SQLite. It can run this service without installing
-Semagentic, Docker, pip packages or Cloudflare.
+that runs your workflow. **The versions must match exactly**, including
+the patch number and any prerelease or build suffix. Unpack the ZIP on the
+server, outside your public web directory. It contains one `chat_serv/`
+folder with the Python service, browser script, demo, example and
+instructions. Your host needs Python 3.10 or later with SQLite. It can run
+this service without installing Semagentic, Docker, pip packages or Cloudflare.
 
 Only one line goes into your public page template. Add it before `</body>`
 after [setting up the service](#set-it-up). The service delivers the script
@@ -211,7 +212,8 @@ per page. For invite-only access, type `/invite CODE` into the custom bubble.
 Your frontend only needs the following paths under `/chat/api`. Keep requests
 on the page's origin so the browser sends the `semagentic_chat` cookie.
 Use `Semagentic-Chat-Server: 0.1.0` on JSON requests for this release and
-`Content-Type: application/json` when sending JSON.
+`Content-Type: application/json` when sending JSON. Update the version header
+in a custom bubble whenever you upgrade the service.
 
 | Request | Behaviour |
 |---|---|
@@ -342,8 +344,8 @@ and the editor address to `https://shop.example/support/api`.
 
 ## Upgrade the service
 
-1. Download the new website ZIP and unpack it into an empty directory.
-   Check that the relay and the download use the same major protocol version.
+1. Download the website ZIP for the exact Semagentic version you plan to
+   run and unpack it into an empty directory.
 2. Stop the service and back up the entire database directory. If you kept
    data or local customisations inside the code folder, move them out first.
 3. Replace only `/srv/chat_serv/` with the new `chat_serv/`. Keep the same
@@ -355,8 +357,8 @@ and the editor address to `https://shop.example/support/api`.
 
 ## What you are responsible for
 
-- Run the service continuously and keep the server and bubble updated
-  together. The server and relay must use the same major protocol version.
+- Run the service continuously and update Semagentic, the server and the
+  bubble together.
 - Protect the database directory and backups. The database contains chat
   messages, images, a hash of the relay token and the identity signing
   secret if you created one. **End chat** clears the conversation from view.
@@ -384,6 +386,7 @@ the token name unchanged to preserve the relay's position.
 | No button | Open the script URL and check the browser console. Verify that `data-api` matches the page's origin, including `www`. |
 | A 404 or HTML instead of JSON | Check the proxy path and prefix. The base `/chat/` is not a page. Test `/chat/api/visitor/chat` with the version header. |
 | Channel stuck on **Connecting…** | Verify that Semagentic can reach the public HTTPS address on port 443. Use the API address ending in `/api`, without credentials, query or fragment. |
+| HTTP 400 with `incompatible_version` | Compare the response's `version` with the caller's `Semagentic-Chat-Server` header. Install the matching release and reload any open chat pages. |
 | HTTP 401 from the relay endpoints | Check the token value against the running database and make sure the proxy forwards `Authorization`. |
 | Message appears but no reply | Wait for **Running**, then send a new message. Check admission and the workflow's interactive task. |
 | **Sender is not allowed** | Send a valid `/invite CODE` from the same browser, then repeat the question. |
