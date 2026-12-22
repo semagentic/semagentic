@@ -50,7 +50,7 @@ from .store import Row, Store
 
 # The standalone server ships without Semagentic. Its protocol version must
 # match the full release string. See "Versions" in docs/design/chat-server.md.
-PROTOCOL_VERSION = "0.1.0"
+PROTOCOL_VERSION = "0.1.0rc1"
 VERSION_HEADER = "HTTP_SEMAGENTIC_CHAT_SERVER"
 # MAJOR.MINOR.PATCH, and a pre-release or build part after it, such as ``0.1.0rc1``.
 _VERSION = re.compile(r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})[0-9A-Za-z.+-]{0,40}")
