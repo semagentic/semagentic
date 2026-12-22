@@ -1033,16 +1033,15 @@ refuses to start an external chat server channel with no address,
 plugin's `start` refuses without an address. The address is refused while the
 server runs, as a credential change is, because it decides the grant.
 
-**The protocol's version is Semagentic's, and compatibility is by major number.**
+**External hosting requires an [exact version match](chat-server.md#versions).**
 The relay sends `semagentic.__version__` in the `Semagentic-Chat-Server`
-header, and the chat server puts its own version in every answer, errors
-included. Each side refuses a version whose major number differs from its own,
-the chat server with code `incompatible_version` and the relay with a failed
-channel (`plugins.chat_server.incompatible_version`). Any other version is
-compatible, because within a major version the protocol only grows and each
-side ignores fields it does not know. So the ready-made chat server carries
-Semagentic's version too: `PROTOCOL_VERSION` in `chat_serv/core/app.py` and in its chat
-page. A test and the release workflow's version check keep all four equal.
+header. The external server compares the entire string and returns HTTP 400
+with `incompatible_version` for a mismatch. Every JSON response includes the
+server's `version`, even on errors. The relay rejects a successful response
+with a different version (`plugins.chat_server.incompatible_version`) before
+it accepts a poll or reply acknowledgment. Built-in hosting checks the major
+number. Tests and the release workflow keep the package, server and bundled
+chat script on the same version.
 
 **The chat server channel's cursor is a message id of one chat server.** The first external request
 carries no `after`, and the chat server answers with `latest` alone, so a new

@@ -31,10 +31,8 @@ from ..message import InboundMessage, OutboundImage, OutboundMessage
 from ..relay import ChannelContext, ChannelPlugin, ChannelStatus
 
 
-# The chat server protocol's version is the version of the Semagentic release
-# that speaks it. Two versions are compatible when their major numbers match:
-# within a major version the protocol only grows, and each side ignores fields
-# it does not know. See "Versions" in docs/design/chat-server.md.
+# External chat servers must match the full Semagentic release string.
+# See "Versions" in docs/design/chat-server.md.
 PROTOCOL_VERSION = __version__
 # Sent on every request, naming the relay's protocol version. A browser sends
 # no custom header from another site's page unless the chat server allows it,
@@ -241,8 +239,9 @@ class ChatServerChannel(ChannelPlugin):
                 raise ProviderRefused("the chat server address is wrong: nothing answers at /relay/messages",
                                      code="plugins.chat_server.messages_not_found") from e
             if e.status == 400:
-                raise ProviderRefused("the chat server refused the relay's request, so it may speak another version",
-                                     code="plugins.chat_server.request_refused") from e
+                raise ProviderRefused(
+                    f"the chat server refused the request. Check that it matches Semagentic {PROTOCOL_VERSION}.",
+                    code="plugins.chat_server.request_refused") from e
             raise
         latest = payload.get("latest")
         if not isinstance(latest, str) or not _MESSAGE_ID.fullmatch(latest):
@@ -316,10 +315,14 @@ class ChatServerChannel(ChannelPlugin):
         if major is None:
             raise ProviderRefused("the chat server did not say which protocol version it speaks",
                                   code="plugins.chat_server.no_version")
-        if major != protocol_major(PROTOCOL_VERSION):
+        if ctx.spec.builtin:
+            compatible = major == protocol_major(PROTOCOL_VERSION)
+        else:
+            compatible = version == PROTOCOL_VERSION
+        if not compatible:
             raise ProviderRefused(
-                f"the chat server speaks protocol {version}, which is not compatible with this install's "
-                f"{PROTOCOL_VERSION}: their major versions differ",
+                f"chat server version {version} does not match Semagentic {PROTOCOL_VERSION}. "
+                "Use the chat server from the same release.",
                 code="plugins.chat_server.incompatible_version")
         return payload
 

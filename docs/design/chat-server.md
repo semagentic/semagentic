@@ -585,7 +585,7 @@ now, and is not handed the store's old chats.
 - Every request carries the header `Semagentic-Chat-Server: 0.1.0`, the
   caller's protocol version ([Versions](#versions)). The one exception is
   **Get an image**, because an `<img>` element cannot send a header.
-- Every answer carries the chat server's protocol version, as `"version":
+- Every JSON answer carries the chat server's protocol version, as `"version":
   "0.1.0"`, errors included.
 - Every successful answer is status 200.
 - Every error answer has the body `{"error": "what went wrong", "code":
@@ -605,7 +605,7 @@ visitor.
 | Status | Meaning | Returned by |
 |---|---|---|
 | 200 | done | all five |
-| 400 | malformed request, empty text, an image that is not what it says, a missing version (code `version`), or one of another major version (code `incompatible_version`) | all but Get an image |
+| 400 | malformed request, empty text, an image that is not what it says, a missing or malformed version (code `version`), or a version mismatch (code `incompatible_version`) | all but Get an image |
 | 401 | the chat server token is missing or wrong | the relay's two |
 | 404 | code `unknown_chat`: a reply for a chat id the chat server has never had; or no such image in this visitor's chat | Post a reply, Get an image |
 | 405 | the wrong method for the path | all five |
@@ -614,36 +614,22 @@ visitor.
 
 ### Versions
 
-The protocol's version is the version of the Semagentic release that speaks
-it, such as `0.1.0`. An install of Semagentic 0.1.0 speaks protocol 0.1.0, and
-so does the ready-made chat server that ships with it. A chat server written
-from this document states the Semagentic version of the document it followed.
+**For the initial release, Semagentic and the external chat server must
+use exactly the same version.** Compare the full Semagentic release string
+(`MAJOR.MINOR.PATCH` plus any prerelease or build suffix) character for
+character. Semagentic `0.1.0` accepts only `0.1.0`. It refuses `0.1.1`,
+`0.2.0`, `0.1.0rc1` and `0.1.0+build.7`. A custom server reports the
+Semagentic release whose protocol it implements.
 
-**Two versions are compatible when their major numbers match.** Protocol
-0.1.0 and 0.9.2 work together, and so do 1.0.0 and 1.4.0. This holds both
-ways: an older chat server works with a newer install, and a newer chat
-server with an older install.
+The external server checks the `Semagentic-Chat-Server` header before
+processing each relay or visitor request except **Get an image**. It returns
+HTTP 400 with its own `version` and code `incompatible_version` for a
+mismatch or `version` for a missing or malformed header.
 
-What makes that true:
-
-1. **Within a major version, the protocol only grows.** A later release may
-   add an optional field, or a new endpoint. It never removes or renames one,
-   and never changes what one means. A change that would break an older side
-   waits for the next major version. Semagentic's 0.x releases are one major
-   version, so every 0.x install and chat server work together.
-2. **Each side ignores a field it does not know.** So a newer side can send a
-   field an older side has never heard of.
-3. **A side uses a newer feature only with a side that has it.** A field or
-   endpoint added in version X.Y is used only when the other side's version is
-   at least X.Y. The chat server learns the relay's version from the request
-   header, and the relay learns the chat server's from every answer.
-4. **A different major version is refused, by either side.** The chat server
-   answers 400 with code `incompatible_version`, and its own version in the
-   body. The relay stops the channel and says both versions. A missing or
-   malformed version is refused the same way, with code `version`.
-
-A version is `MAJOR.MINOR.PATCH`, and may carry a pre-release or build part
-after it, such as `0.1.0rc1`. Only the three numbers count.
+The relay checks the `version` field on every successful poll and reply
+acknowledgment. A missing, malformed or different version fails the
+operation. A failed version check on a poll stops the channel before the
+relay delivers any messages or advances its cursor.
 
 ### The endpoints
 
@@ -813,8 +799,8 @@ The chat server:
 | `account` | the store account the chat started with, or empty for a visitor who was not signed in |
 | `email` | that account's email, or empty |
 
-`account` and `email` are additive within protocol 0.x: a chat server that sends
-neither has no signed-in visitors. The relay drops a message whose `account`
+`account` and `email` are optional. A chat server that sends neither has
+no signed-in visitors. The relay drops a message whose `account`
 or `email` is not text within its limit, has control characters, or has an
 email without an account.
 
@@ -937,9 +923,9 @@ deletes rows after 30 days.
 1. Create the message table and the cookie mapping.
 2. Make the chat server token.
 3. Build the API endpoints.
-4. Check the `Semagentic-Chat-Server` header on every request but **Get an image**:
-   refuse a missing version, and one of another major version
-   ([Versions](#versions)). Put the chat server's own version in every answer.
+4. Require the [exact protocol version](#versions) in the `Semagentic-Chat-Server`
+   header on every request except **Get an image**. Put the chat server's
+   own version in every JSON answer.
 5. Check that each image's bytes are the type it is called, take no other
    types, and serve images only to their own chat.
 6. Write rows one at a time, so ids never appear out of order.
@@ -1093,9 +1079,9 @@ registers it. It works like the Telegram plugin, which also polls.
 | State | When |
 |---|---|
 | `connecting` | before the first answer |
-| `connected` | after an answer of a compatible version |
+| `connected` | after a valid poll response with the exact Semagentic version |
 | `degraded` | while retrying a network error, a 5xx, a 429 or a body that is not JSON. The wait doubles from 1 second to at most 30, as Telegram's does. A 429's `Retry-After` is honoured, up to 60 seconds. |
-| `failed` | on 400, on 401 or 403 (the token is refused), on 404 (the address is wrong), on an answer with no version or one of another major version, with no `latest`, or with a `latest` lower than the cursor (the ids went back). The plugin stops. Retrying cannot fix any of these. |
+| `failed` | on 400, on 401 or 403 (the token is refused), on 404 (the address is wrong), on a missing, malformed or mismatched version, on a missing `latest`, or on a `latest` lower than the cursor (the ids went back). The plugin stops. Retrying cannot fix any of these. |
 
 **What it accepts.** The relay decodes what the store's site sends, and
 assumes nothing about it:

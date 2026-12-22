@@ -338,6 +338,10 @@ The next `semagentic serve` downloads the new release's images. Start fresh
 chats and [task tests](#testing-a-task) to use them. Existing containers
 keep their original image.
 
+If you use [external hosting](#external-hosting), [upgrade the website chat
+server](../../chat_serv/README.md#upgrade-the-service) to the same release
+before restarting the workflow.
+
 ### From a source checkout
 
 Use this to work on Semagentic, or to run code that has not been released. First
@@ -1741,6 +1745,10 @@ running the workflow can stay behind a router. Each host has its own queue.
 Website accounts and built-in accounts have separate [memories](#memory),
 even when their IDs match.
 
+**The versions must match exactly.** Use the website chat server ZIP from
+the same release as Semagentic, including any prerelease or build suffix.
+Even a patch difference stops the channel.
+
 ![Chat server settings with External hosting selected, the token name, and the chat server address](images/chat_server.jpg)
 
 1. [Set up your website](#putting-the-chat-on-your-website) or
@@ -1979,7 +1987,8 @@ README's "Try it on your own machine" has the steps.
 - For an [upgrade](../../chat_serv/README.md#upgrade-the-service), stop the
   service, back up the data directory and replace only `/srv/chat_serv/`
   with the folder from the new ZIP. Restart with the same database path,
-  token and API address. The relay and server need the same major protocol version.
+  token and API address. Use the ZIP for the exact Semagentic version
+  running the workflow.
 - The chats are your customers' messages, in `/srv/chat-data/chats.sqlite3`. Decide
   who may read the file. Messages are deleted 30 days after they are sent;
   add `--retention-days` to the command to change that.

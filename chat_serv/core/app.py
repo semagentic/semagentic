@@ -48,12 +48,8 @@ from urllib.parse import parse_qs, urlsplit
 from .store import Row, Store
 
 
-# The chat server protocol's version: the version of the Semagentic release
-# this chat server was made with, which a test keeps equal to Semagentic's own.
-# Two versions are compatible when their major numbers match: within a major
-# version the protocol only grows, and each side ignores fields it does not
-# know. A caller with another major version is refused. See "Versions" in
-# Semagentic's docs/design/chat-server.md.
+# The standalone server ships without Semagentic. Its protocol version must
+# match the full release string. See "Versions" in docs/design/chat-server.md.
 PROTOCOL_VERSION = "0.1.0"
 VERSION_HEADER = "HTTP_SEMAGENTIC_CHAT_SERVER"
 # MAJOR.MINOR.PATCH, and a pre-release or build part after it, such as ``0.1.0rc1``.
@@ -149,6 +145,7 @@ _REASONS = {
 class ChatServer:
     """The WSGI application."""
 
+    builtin = False
     interactive_maps = False
 
     def __init__(self, config: Config, store: Optional[Store] = None):
@@ -212,9 +209,13 @@ class ChatServer:
         if major is None:
             raise HttpError(400, "send the header Semagentic-Chat-Server with your protocol version, "
                                  f"such as {PROTOCOL_VERSION}", "version")
-        if major != protocol_major(PROTOCOL_VERSION):
-            raise HttpError(400, f"this chat server speaks protocol {PROTOCOL_VERSION}, which is not compatible "
-                                 f"with {caller}: their major versions differ", "incompatible_version")
+        if self.builtin:
+            compatible = major == protocol_major(PROTOCOL_VERSION)
+        else:
+            compatible = caller == PROTOCOL_VERSION
+        if not compatible:
+            raise HttpError(400, f"requested protocol {caller} does not match chat server version {PROTOCOL_VERSION}",
+                            "incompatible_version")
         self.store.delete_old_now_and_then()
         return handler(environ)
 
