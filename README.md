@@ -1,8 +1,8 @@
 # Semagentic
 
-Harness for agentic workflows designed for agent security. An agent owns a task that runs in its own container with only its own folders and network. API keys are stored in the OS keychain and used only by a separate tool gateway outside of agent's containers. An egress proxy limits the external hosts a task can reach on the internet. 
+Editor for creating and publishing agentic workflows designed with AI safety and agent security as the first principle. Agents deliver tasks that run in its own container with its own files, tools, and network. Secrets are stored in the OS keychain and only accessible to a tool gateway outside of agent's containers, out of reach to any end-user or AI model. The egress proxy limits external hosts a task can reach on the internet.
 
-It's for building AI workflows that other people can use and not just for the person who built them. An agentic workflow is a graph of agentic tasks with its own model, prompt, tools and documents. Teams and customers can chat with the workflow in a browser. Semagentic can host the chat server in its own container, or you can run it on your website. Other channels include popular messaging apps such as Telegram, Discord, Slack and others. A task can also run on a schedule and take voice calls. A workflow runs locally on a user's personal device or on a hosted server in the cloud.
+An agentic workflow is a graph of agentic tasks with its own model, prompt, tools and documents. The agents can be shared with others either directly via web service endpoints or indirectly through messaging channels such as Telegram, Slack or Discord. They can run locally on a personal device or remotely hosted in the cloud.
 
 <p align="center">
   <img src="docs/design/diagrams/03-process-boundaries.svg" alt="Semagentic host processes and containers for the egress proxy, built-in chat server and agent tasks" width="100%"/>
@@ -80,6 +80,9 @@ in the editor to inspect the conversation and the work each task did.
 For more on building workflows, using other channels, scheduling tasks,
 and importing or exporting projects, see the [user guide](docs/user/users.md).
 
+On a Mac with Apple silicon, follow the [quickstart](docs/user/quickstart.md)
+to build and share Navigator, a voice agent for driving directions.
+
 ## Development from source
 
 Until a release is published, or when contributing, clone the repository and
@@ -139,6 +142,7 @@ are unavailable. No model API keys are needed; the tests use scripted providers.
 
 | | |
 | --- | --- |
+| [Quickstart](docs/user/quickstart.md) | Install Semagentic on a Mac with Apple silicon, build a voice agent with interactive maps, and share it through a temporary Cloudflare link. |
 | [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
 | [Chat server](docs/user/users.md#chat-server) | Open the built-in Chat viewer, share a temporary link or [your own domain](docs/user/users.md#permanent-chat-address), or [host the chat bubble on your website with the standalone ZIP](chat_serv/README.md). |
 | [Build guide](docs/build/build.md) | Build a test bundle from a commit and install it on a test machine. |
