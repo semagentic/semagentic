@@ -11,7 +11,7 @@ YAML without task code bundles or document files. The manifest has these section
     workflow:              the workflow document with relative paths for code files
       format: semagentic.workflow
       ...
-    channels:              what the operator set for the workflow's input channel
+    channels:              what the admin set for the workflow's input channel
       telegram:
         admission: invited
         rendering: static
@@ -24,7 +24,7 @@ YAML without task code bundles or document files. The manifest has these section
 ``input`` in the workflow's settings. A project that used another channel earlier still has that channel's
 settings in its store, and they are not part of the project it is now.
 
-**A channel carries only what an operator sets in the editor.** The keychain
+**A channel carries only what an admin sets in the editor.** The keychain
 entry its token is read from and the hosts its relay may reach are not read
 from the file: an imported channel gets this build's own. A file therefore
 cannot point a channel's token at another keychain entry, or widen where the
@@ -32,7 +32,7 @@ relay holding that token may connect.
 
 **What belongs to one install is never written.** ``allow_from``, pending
 invites and the channel cursor record who was admitted on the install that
-exported the file. An importing install admits nobody until its own operator
+exported the file. An importing install admits nobody until its own admin
 does.
 
 **An MCP server carries its address and the name of its secret, and never its
@@ -96,15 +96,15 @@ _CHANNEL_KEYS = ("admission", "rendering", "service_url", "max_open_chats", "mem
 
 @dataclass(frozen=True)
 class ChannelSettings:
-    """What a project file holds for one channel: the settings an operator chooses."""
+    """What a project file holds for one channel: the settings an admin chooses."""
 
     admission: str
     rendering: str
     # The chat server channel's chat server address. Not secret: its token is.
     service_url: str = ""
     max_open_chats: int = DEFAULT_MAX_OPEN_CHATS
-    # The chat server channel's per-user memory settings, the switch included.
-    # A user's memory itself is never in a project file.
+    # The chat server channel's per-visitor memory settings, the switch included.
+    # A visitor's memory itself is never in a project file.
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     builtin: bool = False
 
@@ -190,7 +190,7 @@ def _project_manifest(project: ProjectFile, version: float, *, include_code: boo
 
 
 def _channel_document(settings: ChannelSettings) -> dict:
-    """One channel's section: what the operator chose, leaving out a value that is the channel's default."""
+    """One channel's section: what the admin chose, leaving out a value that is the channel's default."""
     document = {"admission": settings.admission, "rendering": settings.rendering}
     if settings.builtin:
         document["builtin"] = True

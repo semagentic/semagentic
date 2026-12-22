@@ -29,7 +29,7 @@ written §n.n are [semagentic-architecture.md](semagentic-architecture.md)'s.
 New workflows default to **Chat server** with **Built-in** hosting and
 **Anyone who can message it**. Access starts as **Local only**. Saved
 website configurations keep **External**. The built-in Chat viewer
-supports voice calls and interactive maps. Designers grant tools and
+supports voice calls and interactive maps. Admins grant tools and
 test individual tasks in the editor.
 
 ```
@@ -88,7 +88,7 @@ prevents sharing sockets, the host forwards each connection over Docker
 stdio. The container handles relay HTTP requests on both paths. The relay reads from
 zero on first use because this queue belongs to the project from creation.
 
-**Remote sharing.** The operator clicks **Start sharing** or creates a
+**Remote sharing.** The admin clicks **Start sharing** or creates a
 remote visitor sign-in link on the Chat server channel page or in
 **Open chat …**. Both show the same URL for copying. The sidebar's
 **Open chat** reuses a valid generated link.
@@ -117,8 +117,8 @@ tunnel. The editor stays available. Exports
 carry the hosting choice and exclude live sharing grants, sessions, login
 links, the chat database and relay credentials.
 
-**Identity.** The operator verifies a visitor and issues a link for a stable
-account ID. The operator chooses a 24, 48 or 72-hour lifetime for each code.
+**Identity.** The admin verifies a visitor and issues a link for a stable
+account ID. The admin chooses a 24, 48 or 72-hour lifetime for each code.
 The code is reusable from creation until expiry, revocation or replacement.
 Each redemption starts a separate 24-hour browser session.
 Each new link records its connection in the login table. The visitor socket
@@ -301,22 +301,21 @@ an office server, or a laptop behind a home router.
 | Word | Meaning |
 |---|---|
 | business | the company that serves a Semagentic workflow to its own customers |
-| owner | the business, in its role of running the Semagentic install and its workflow |
+| admin (workflow author) | the person who configures the workflow and manages access to it for the business |
 | store | the business, in its role of running its website |
 | store's site | the business's website, where the bubble appears |
 | developer | whoever builds and looks after the store's site, often someone the business hires |
-| visitor | one of the business's customers, typing into the bubble |
+| visitor | anyone who chats with the running workflow through the Chat viewer or the website bubble |
 | chat | one visitor's conversation with the workflow |
 | chat id | the name the chat server gives a chat; every message carries one, so everyone can tell whose it is |
 | message id | the number the chat server gives each message and reply, from one counter shared by every chat |
 | chat server | the API endpoints and the table, running on the store's site |
 | row | one message or one reply, as the chat server keeps it in its table |
 | chat page | the script file that draws the bubble and talks to the chat server |
-| chat server token | the secret the relay shows the chat server to prove it is the owner's install |
+| chat server token | the secret the relay shows the chat server to prove it is the business's install |
 
-The owner and the store are the same business. The doc gives them two names
-because the two roles run different software: the owner runs the install, and
-the store runs the website.
+The admin connects the workflow to the store's chat server. The same person
+may also manage the website.
 
 ## The shape
 
@@ -334,8 +333,8 @@ page and the relay ask the chat server for what is new, every few seconds.
 
 | Part | Who writes it | Who runs it |
 |---|---|---|
-| Chat server channel: settings, relay plugin, editor panel | Semagentic | the owner, in the install |
-| Cap on open chats, limit on message length | Semagentic | the owner, in the install |
+| Chat server channel: settings, relay plugin, editor panel | Semagentic | the admin, in the install |
+| Cap on open chats, limit on message length | Semagentic | the admin, in the install |
 | Chat page | Semagentic | the store, as a file on its site |
 | Chat server | Semagentic writes a ready-made one; a developer may write their own from [The protocol](#the-protocol) | the store, on its site |
 
@@ -433,7 +432,7 @@ The cookie and the chat id are two different random values, on purpose:
 
 - **The cookie is a secret.** Whoever holds it can read the chat. Only the
   browser and the chat server ever have it.
-- **The chat id is not a secret.** The relay, the install and the owner all
+- **The chat id is not a secret.** The relay, the install and the admin all
   see it. It appears in the install's records and in the editor. Because it is
   not the cookie, seeing it gives no way to read the chat.
 
@@ -594,7 +593,7 @@ now, and is not handed the store's old chats.
 - Each side ignores a field it does not know.
 
 **The base address.** The developer chooses where the endpoints live, for
-example `https://shop.example/chat/api`. The owner enters that address in
+example `https://shop.example/chat/api`. The admin enters that address in
 the install. The paths below are relative to it.
 
 **The version header also protects visitors.** A browser will not send a
@@ -914,7 +913,7 @@ deletes rows after 30 days.
 
 - The chat server makes it, from a setup command or an admin page: 32 random
   bytes, shown once.
-- The owner enters it in the install as the secret `CHAT_SERVER_TOKEN`.
+- The admin enters it in the install as the secret `CHAT_SERVER_TOKEN`.
 - The chat server stores only its hash, and compares tokens in constant time.
 - To change it, the chat server makes a new one, and the old one stops working.
 
@@ -1004,7 +1003,7 @@ What the install does with a chat id once the relay hands it a message.
 conversation and the sender (`InboundMessage.conversation` and `.sender`).
 Root keeps one conversation per chat id, and admits by chat id.
 
-**Who may talk is the owner's choice, as on every channel.** The setting is
+**Who may talk is the admin's choice, as on every channel.** The setting is
 the channel's admission (§1.7):
 
 - **Anyone**, the default. The bubble is usually a public help bubble, there
@@ -1014,18 +1013,18 @@ the channel's admission (§1.7):
   invite code first.
 
 **The install trusts the chat server about who sent a message.** It gives the
-chat server the same trust it gives Telegram's sender ids. The owner chooses which
-chat server to trust by entering its address and token. Usually it is the owner's
+chat server the same trust it gives Telegram's sender ids. The admin chooses which
+chat server to trust by entering its address and token. Usually it is the business's
 own site.
 
 **The install trusts the chat server about who is signed in**, in the same
 way. A message's `account` and `email` reach root and no further: root maps
-the account to an opaque user id and binds that user's memory to the
+the account to an opaque user id and binds that visitor's memory to the
 conversation ([memory.md](memory.md)). No task sees the account or the email.
 
-**Visitors can influence how an agent uses its grants.** Only the designer
-can change a task's tool list. The agent can use those tools without an
-operator present.
+**Visitors can influence how an agent uses its grants.** Only the admin
+can change a task's tool list. The agent can use those tools even when the
+editor is closed.
 
 ## Inside the install
 
@@ -1121,7 +1120,7 @@ characters.
 ### The cap on open chats
 
 Each open conversation runs its own supervisor and containers. A public
-bubble could start dozens at once, and every one spends the owner's model
+bubble could start dozens at once, and every one spends the business's model
 credit.
 
 - `ChannelSpec.max_open_chats` is the most conversations on a channel that may
@@ -1134,7 +1133,7 @@ credit.
 - A message to a conversation that is already open is never refused by the
   cap. A visitor mid-conversation is not cut off.
 - Chat server, Telegram, Discord and Slack each default to 100 concurrent
-  chats. The owner can set **Max concurrent chats** to a whole number from
+  chats. The admin can set **Max concurrent chats** to a whole number from
   1 to 1,000 on each channel.
 
 The cap limits how many chats run at the same time. It does not limit what

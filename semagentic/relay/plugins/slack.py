@@ -27,7 +27,7 @@ APP_TOKEN_KEY = "SLACK_APP_TOKEN"
 # Slack's limit on the text of all the markdown blocks in one message.
 MAX_MESSAGE_CHARS = 12000
 
-# Web API errors after which trying again cannot work until the operator
+# Web API errors after which trying again cannot work until the admin
 # changes the token or the app's settings. These stop the plugin.
 FATAL_API_ERRORS = {
     "invalid_auth",

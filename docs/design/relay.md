@@ -64,15 +64,15 @@ that opens Slack's, and so on.
 Two words are used precisely throughout and do not mean the same thing:
 
 - a **channel** is one chat service. Telegram is a channel. It is the domain
-  word, and it is what a user configures.
+  word, and it is what an admin configures.
 - the **relay** is the one process those channels' plugins run in.
 
 ## Root and supervisors
 
 The process that accepts browser clients and owns the install is the **root**.
-It owns what an operator authors: `workflow.yaml`, install settings, channel
-configuration, participant invites, the relay, the gateway and the proxy. It
-does not run a participant's workflow itself.
+It owns the admin's workflow file (`workflow.yaml`), installation settings,
+channel configuration and visitor invites. It manages the relay, gateway
+and proxy. A supervisor runs the workflow for each visitor's conversation.
 
 A **supervisor** is one child process root creates for one conversation. It
 owns one execution of the authored workflow: its dispatcher, graph runner, node
@@ -97,12 +97,12 @@ reaches root-owned gateway and proxy lifecycle operations through its
 child-process wire; it never imports root's live process handles.
 
 ```
-Telegram participant ─▶ relay ─▶ root ─▶ supervisor ─▶ node sandboxes
-                       │
-Telegram participant ◀─ relay ◀─ root ◀───┘
+Telegram visitor ─▶ relay ─▶ root ─▶ supervisor ─▶ node sandboxes
+                                         │
+Telegram visitor ◀─ relay ◀─ root ◀───────┘
 ```
 
-Several participants can therefore use one Telegram bot without sharing a
+Several visitors can therefore use one Telegram bot without sharing a
 model history, workspace, mailbox, runtime or transcript. Root serializes
 messages for one `(channel, conversation)` and may run different supervisors
 concurrently, subject to install-wide limits.
@@ -114,7 +114,7 @@ concurrently, subject to install-wide limits.
   channels/<channel>/              root-managed channel configuration
     config.json                  secret_key and allow_from
     state.json                   cursor and channel state
-    invites.json                 pending participant invite hashes
+    invites.json                 pending visitor invite hashes
   conv/<instance-id>/              one supervisor-owned conversation
     workflow.yaml                root's snapshot, renewed when the conversation thaws
     mount/<node>/                one node's sandbox-visible workspace
@@ -163,7 +163,7 @@ process rather than either of the two that already exist.
 The gateway is a **responder**. Every loop in `gateway/worker.py` is a read
 loop: the control pipe reads a frame and answers it, the tool socket reads a
 frame and answers it, and if nobody sends it anything it does nothing at all.
-It holds every secret the user owns, and it derives who is calling from which
+It holds every secret the admin owns, and it derives who is calling from which
 of its two routes a frame arrived on rather than from anything the frame
 claims.
 
@@ -500,7 +500,7 @@ same node workspaces.
 ## Credentials the supervisor never holds
 
 The relay needs to call `https://api.telegram.org/bot<TOKEN>/getUpdates`. The
-token is stored in the OS keychain under the `secret_key` the user configured
+token is stored in the OS keychain under the `secret_key` the admin configured
 for that channel. For Telegram the key is `TELEGRAM_BOT_TOKEN`, which
 maps to the keychain entry `telegram_bot_token`. The relay reads that
 channel-provider credential; the supervisor never receives the value, and the
@@ -627,14 +627,16 @@ The relay uses the channel's message and chat IDs for delivery.
 work and the answer. Closing the editor leaves the conversation running.
 The editor's **Test** tab runs an individual task in a separate session.
 
-### Inviting participants
+<a name="inviting-participants"></a>
 
-`allow_from` is the supervisor's admission list for a channel. An operator may
-write it directly when they know a participant's Telegram user id, but the
+### Inviting visitors
+
+`allow_from` is the supervisor's admission list for a channel. An admin may
+write it directly when they know a visitor's Telegram user id, but the
 ordinary setup path is an invite.
 
 An invite code is a temporary bearer grant, not a standing password. The
-operator asks the supervisor to create one for a channel. The supervisor shows
+admin asks the supervisor to create one for a channel. The supervisor shows
 the raw code once, stores only its hash in
 `~/.semagentic/channels/telegram/invites.json`, and records an expiry measured
 in days rather than minutes. A tenant can then receive the code out of band —
@@ -663,13 +665,13 @@ Channel state is split by lifecycle:
 
 ## Two chats, compared
 
-A visitor asking for directions on the built-in page and a person asking
-the same question on Telegram use the same workflow machinery. Which
+A visitor asking for directions on the built-in page and another asking
+on Telegram use the same workflow machinery. Which
 plugin handles the request depends on the workflow's selected channel.
 
 | Stage | Built-in Chat server | Telegram |
 | --- | --- | --- |
-| Receiving a message | The visitor sends a message to the chat server. Its cookie identifies the chat. | The person sends a message to the bot. Telegram identifies the sender and chat. |
+| Receiving a message | The visitor sends a message to the chat server. Its cookie identifies the chat. | The visitor sends a message to the bot. Telegram identifies the sender and chat. |
 | Relay input | The Chat server plugin polls over a project-private Unix socket. | The Telegram plugin calls `getUpdates` over HTTPS through the proxy. |
 | Conversation key | `("chat_server", visitor_chat_id)` | `("telegram", chat_id)` |
 | Reply | The plugin posts the reply to the chat server. The Chat viewer retrieves messages for that chat. | The plugin calls `sendMessage` for that chat. |
@@ -679,7 +681,7 @@ plugin handles the request depends on the workflow's selected channel.
 1. The plugin produces an `InboundMessage`. Root's `ChannelDriver` checks
    the selected channel, duplicate messages, admission and the open
    conversation limit. Chat server starts with **Anyone who can message
-   it**. Telegram starts with **Invited users only**.
+   it**. Telegram starts with **Invited visitors only**.
 2. The driver records the admitted chat and calls
    `ConversationSupervisors.submit`. The registry creates or reuses a
    child supervisor keyed by channel and conversation. Messages for a
@@ -750,7 +752,7 @@ Two failure classes, deliberately not treated alike:
 | Failure | Treated as | Why |
 | --- | --- | --- |
 | the process will not spawn | a startup failure; the server stops | a broken install, like a gateway that will not start. Carrying on turns one loud failure into a silently missing feature. |
-| one channel will not connect — bad token, revoked bot, a 409 from a second poller | a `channel_state` event: logged, shown, retried with backoff | user configuration, not a broken install. A wrong token must not stop the editor from working. |
+| one channel will not connect — bad token, revoked bot, a 409 from a second poller | a `channel_state` event: logged, shown, retried with backoff | admin configuration, not a broken install. A wrong token must not stop the editor from working. |
 
 ### Stopping
 
@@ -805,7 +807,7 @@ lifetime and admission.
 ## Decisions still open
 
 Messaging apps could support an `/end` command that `ChannelDriver`
-handles before submitting a message to the workflow. Today an operator
+handles before submitting a message to the workflow. Today an admin
 can end a conversation from **History**, and the configured timeouts
 apply to idle conversations on all channels.
 
@@ -855,7 +857,7 @@ only the plugin.
 | `send` | `sendMessage`, split at 4096 characters on a paragraph boundary where there is one, never inside a fenced code block |
 | `probe` | `getMe`, for status |
 
-Configuration a user writes, at `~/.semagentic/channels/telegram/config.json`:
+Configuration an admin writes, at `~/.semagentic/channels/telegram/config.json`:
 
 ```json
 {
@@ -881,7 +883,7 @@ The suite runs offline, and this feature can hold to that.
 - Channel store round trips for `config.json`, `state.json` and `invites.json`,
   including hashed invite codes, expiry, use counts and `allow_from` updates.
 - Invite commands handled before workflow routing, so `/start <code>` enrolls a
-  participant without reaching the graph.
+  visitor without reaching the graph.
 - Relay normalization and duplicate suppression against provider-shaped payloads.
 - The Telegram plugin against a fake `http` callable: decode, cursor handling,
   chunking, the 409 path, backoff.

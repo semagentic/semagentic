@@ -110,7 +110,7 @@ class ChannelRefusedError(ProviderError):
     """A chat service refused a channel in a way that connecting again cannot fix.
 
     A rejected token, say. The channel plugin reports itself failed and stops
-    rather than retrying, until the operator changes something."""
+    rather than retrying, until the admin changes something."""
 
 
 class ToolError(EigenError):
@@ -156,7 +156,7 @@ class WorkflowRefused(GraphError):
 class SourceIndexError(EigenError):
     """A source folder's files could not be stored, or its index built or read.
 
-    Recoverable: one request about one folder failed. The author is told, and
+    Recoverable: one request about one folder failed. The admin is told, and
     the server and every other index carry on."""
 
     recoverable = True

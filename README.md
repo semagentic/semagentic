@@ -1,6 +1,6 @@
 # Semagentic
 
-Editor for creating and publishing agentic workflows designed with AI safety and agent security as the first principle. Agents deliver tasks that run in its own container with its own files, tools, and network. Secrets are stored in the OS keychain and only accessible to a tool gateway outside of agent's containers, out of reach to any end-user or AI model. The egress proxy limits external hosts a task can reach on the internet.
+Editor for creating and publishing agentic workflows designed with AI safety and agent security as the first principle. Agents deliver tasks that run in its own container with its own files, tools, and network. Secrets are stored in the OS keychain and only accessible to a tool gateway outside of agent's containers, out of reach of visitors and AI models. The egress proxy limits external hosts a task can reach on the internet.
 
 An agentic workflow is a graph of agentic tasks with its own model, prompt, tools and documents. The agents can be shared with others either directly via web service endpoints or indirectly through messaging channels such as Telegram, Slack or Discord. They can run locally on a personal device or remotely hosted in the cloud.
 
@@ -60,8 +60,10 @@ including the token.
 
 ![Agent tab for the Navigator task showing its model, system prompt, dependencies, MCP tools, and response limits](docs/user/images/mainframe.jpg)
 
-1. Click **Add task**. The first task is interactive and can respond to user
-   messages.
+In the editor, you're the **admin** (the **workflow author**). People who
+chat with the running workflow are **visitors**.
+
+1. Click **Add task**. The first task is interactive and can reply to visitors.
 2. On **Agent**, choose a **Model**. For a hosted model, save its API key under
    **System > Settings > Danger Zone > Manage secrets**. For a local model,
    choose **Local model…** and enter its name and server address.

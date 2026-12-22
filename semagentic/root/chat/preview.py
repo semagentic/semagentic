@@ -1,4 +1,4 @@
-"""Operator preview of built-in chat through the editor's forwarded port."""
+"""Admin preview of built-in chat through the editor's forwarded port."""
 
 from __future__ import annotations
 

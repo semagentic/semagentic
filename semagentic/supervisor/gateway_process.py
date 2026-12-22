@@ -263,8 +263,8 @@ class GatewayProcess:
         file of each is named here, from the node's name, so a session is
         granted its own node's indexes whatever the caller says about files.
 
-        ``memory`` is the one user's memory the session reads and writes. Root
-        gives it only to the task it bound that user to.
+        ``memory`` is the one visitor's memory the session reads and writes. Root
+        gives it only to the task it bound that visitor to.
 
         Called before the runtime can make its first call. The token is the
         gateway's whole answer to "who is asking" once a sandbox is calling it
@@ -325,7 +325,7 @@ class GatewayProcess:
         return result
 
     def review_mcp_server(self, spec: McpServerSpec, rid: Optional[int], proxy: str = "") -> dict:
-        """Fetch the server's live tools for operator review."""
+        """Fetch the server's live tools for admin review."""
         return self._mcp_request(spec, rid, proxy)
 
     def read_mcp_app(

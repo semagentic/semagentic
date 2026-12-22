@@ -12,7 +12,7 @@ from ...runtime.errors import EigenError, reply_code
 
 
 def _cloudflare_directory() -> Path:
-    # A copied project must not inherit the operator's tunnel.
+    # A copied project must not inherit the admin's tunnel.
     key = f"{project_root()}\0{instance_id()}"
     directory = Path.home() / ".cloudflared" / "semagentic" / hashlib.sha256(key.encode()).hexdigest()
     if directory.resolve().is_relative_to(project_root()):

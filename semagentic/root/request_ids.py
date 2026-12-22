@@ -1,6 +1,6 @@
 """The rid: the number root gives each request that comes in from outside.
 
-A request from outside is a user's message on any channel, or a request from
+A request from outside is a visitor's message on any channel, or a request from
 the editor page. Root numbers it when it arrives, and every frame sent while
 handling it carries that number, on every hop and in every log. A frame that
 no outside request caused, such as the teardown of a conversation that went

@@ -25,7 +25,7 @@ DEFAULT_PROVIDER_HOSTS = {
 }
 
 # The keychain entry each built-in channel's credential is stored under, by
-# the name a user sets it with. Its keys are the channels an install can
+# the name an admin sets it with. Its keys are the channels an install can
 # configure.
 DEFAULT_SECRET_KEYS = {
     "telegram": "TELEGRAM_BOT_TOKEN",
@@ -47,7 +47,7 @@ ADMIT_INVITED = "invited"
 ADMIT_ANYONE = "anyone"
 ADMISSIONS = (ADMIT_INVITED, ADMIT_ANYONE)
 
-# What each built-in channel admits until its operator chooses. Anyone who
+# Who each built-in channel admits until the admin sets a policy. Anyone who
 # learns a Telegram bot's username can message it. A Discord bot is reached
 # only through a server it was added to, and its owner decides in Discord who
 # may add it. A Slack app is reached only from the workspace it is installed
@@ -61,15 +61,15 @@ DEFAULT_ADMISSION = {
     CHAT_SERVER: ADMIT_ANYONE,
 }
 
-# Each concurrent chat runs its own supervisor and spends the owner's model credit.
+# Each concurrent chat runs its own supervisor and spends the admin's model credit.
 DEFAULT_MAX_OPEN_CHATS = 100
 MAX_OPEN_CHATS_LIMIT = 1000
 
 # The longest chat server address a chat server channel accepts.
 MAX_SERVICE_URL_CHARS = 2048
 
-# Per-user memory on the chat server channel (docs/design/memory.md): how long
-# a profile may be, and how many facts one user may have, until the operator
+# Per-visitor memory on the chat server channel (docs/design/memory.md): how long
+# a profile may be, and how many facts one visitor may have, until the admin
 # chooses.
 DEFAULT_MAX_PROFILE_CHARS = 4000
 MAX_PROFILE_CHARS_RANGE = (500, 20000)
@@ -83,10 +83,10 @@ _COMPACTION_SCHEDULE_KEYS = frozenset({"repeat", "every", "on", "at", "starting"
 
 @dataclass(frozen=True)
 class CompactionConfig:
-    """When and how each user's memory is tidied, and its index rebuilt.
+    """When and how each visitor's memory is tidied, and its index rebuilt.
 
     An empty model follows the interactive task. An unset schedule lets the
-    editor choose the user's time zone when they first enable memory.
+    editor choose the admin's time zone when they first enable memory.
     """
 
     schedule: Optional[Schedule] = None
@@ -152,7 +152,7 @@ def _compaction_schedule(raw, where: str) -> Optional[Schedule]:
 
 @dataclass(frozen=True)
 class MemoryConfig:
-    """Per-user memory on the chat server channel: whether it is on, and its limits.
+    """Per-visitor memory on the chat server channel: whether it is on, and its limits.
 
     ``embedding`` is the model the memory index's vectors come from, or ``""``
     for keyword search only.
@@ -227,16 +227,16 @@ class ChannelSpec:
     provider_hosts: Tuple[str, ...] = ()
     admission: str = ADMIT_INVITED
     # How the workflow's nodes are told to show visuals in this channel. Static
-    # until the operator chooses, because a chat service displays images and
+    # until the admin chooses, because a chat service displays images and
     # not HTML.
     rendering: str = RENDER_STATIC
     app_secret_key: str = ""
     # The chat server channel's chat server address: the base its endpoints are under.
-    # Empty until the operator sets it, and on every other channel.
+    # Empty until the admin sets it, and on every other channel.
     service_url: str = ""
     max_open_chats: int = DEFAULT_MAX_OPEN_CHATS
-    # Per-user memory. Only the chat server channel has it, and it is off
-    # until the operator turns it on.
+    # Per-visitor memory. Only the chat server channel has it, and it is off
+    # until the admin turns it on.
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     # Only new Chat server configurations opt into managed hosting by default.
     builtin: bool = False
@@ -330,7 +330,7 @@ class ChannelSpec:
             **({"service_url": self.service_url} if self.service_url else {}),
             **({"max_open_chats": self.max_open_chats}
                if self.max_open_chats != DEFAULT_MAX_OPEN_CHATS else {}),
-            # Stored once the operator has set it, so a channel without memory stores nothing.
+            # Stored once the admin has set it, so a channel without memory stores nothing.
             **({"memory": self.memory.to_dict()} if self.memory != MemoryConfig() else {}),
         }
 

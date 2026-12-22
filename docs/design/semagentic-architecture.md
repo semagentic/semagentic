@@ -2,19 +2,21 @@
 
 *Multi-agent harness where every agent is inside a trusted boundary with its own
 workspace, access, and granted capabilities. Deployable locally or on a host the
-user controls.*
+admin controls.*
 {: .subtitle }
 
-**Scope.** Each installation serves one operator and runs on a machine they
-control, using credentials they supply. The operator can run several workflows,
-each in its own project (§1.8). A workflow can serve many end users, called
-**visitors**, over chat (§1.7). Hosting multiple customers on one installation
-is out of scope (§9.2).
+**Scope.** The **admin** (also called the **workflow author**) configures
+the workflow. **Visitors** interact with the running workflow through a
+chat channel (§1.7).
+
+Each installation runs on a machine controlled by the person who supplies
+its credentials. They can run several workflows, each in its own project
+(§1.8). Hosting multiple customers on one installation is out of scope (§9.2).
 
 **How this document relates to the others.** This is the design: the reasoning, the
 boundaries, and the rules that keep them. [designs.md](designs.md) describes each
 mechanism as built, in more detail. [relay.md](relay.md) covers chat channels and the
-relay in depth. [memory.md](memory.md) covers per-user memory in depth. Where this
+relay in depth. [memory.md](memory.md) covers per-visitor memory in depth. Where this
 document describes something the code does not do yet, it says *not built*, and §9.1
 lists every such piece in one place.
 
@@ -32,7 +34,7 @@ lists every such piece in one place.
     - [1.7 Channels: the outside world as an input](#17-channels-the-outside-world-as-an-input)
     - [1.8 The project is the unit of deployment](#18-the-project-is-the-unit-of-deployment)
     - [1.9 Scheduled work runs beside the conversations](#19-scheduled-work-runs-beside-the-conversations)
-    - [1.10 Per-user memory stays on the interactive boundary](#110-per-user-memory-stays-on-the-interactive-boundary)
+    - [1.10 Per-visitor memory stays on the interactive boundary](#110-per-visitor-memory-stays-on-the-interactive-boundary)
 - [2. Components](#2-components)
     - [2.1 What each process holds](#21-what-each-process-holds)
     - [2.2 `WorkspacePath` is a guardrail, not a sandbox](#22-workspacepath-is-a-guardrail-not-a-sandbox)
@@ -67,7 +69,7 @@ lists every such piece in one place.
     - [7.5 Tool gateway](#75-tool-gateway)
     - [7.6 Egress proxy — configuration only](#76-egress-proxy--configuration-only)
     - [7.7 Images in a conversation](#77-images-in-a-conversation)
-    - [7.8 Per-user memory](#78-per-user-memory)
+    - [7.8 Per-visitor memory](#78-per-visitor-memory)
 - [8. Testing the boundaries](#8-testing-the-boundaries)
     - [8.1 Testing strategy](#81-testing-strategy)
     - [8.2 The security suite](#82-the-security-suite)
@@ -80,7 +82,7 @@ lists every such piece in one place.
 ## 1. The one idea
 
 An agent harness runs code that a model chose. The model can steer `Bash`. `Bash` is
-a subprocess. A subprocess can read its parent's environment, the user's files, and
+a subprocess. A subprocess can read its parent's environment, the admin's files, and
 anything the machine can reach over the network. If the agent loop, the tools and the
 API keys share one process, there is no boundary anywhere, and every guarantee is
 advisory.
@@ -104,11 +106,11 @@ The proxy, chat server and each task run in separate containers.*
 
 ### 1.1 Threat model
 
-The design trusts the **workflow designer** and the **operator** to set policy.
-The designer defines each node's capabilities, reviews its tools in the
-editor and specifies the paths between nodes. The operator chooses which
-workflows to run and supplies credentials. Visitors can request work but
-cannot change the workflow or approve actions.
+The design trusts the admin to set policy. The admin defines each node's
+capabilities, reviews its tools in the editor and specifies the paths
+between nodes. Whoever runs the installation chooses which workflows to
+run and supplies credentials. Visitors can request work but cannot change
+the workflow or approve actions.
 
 The three main threats can arise independently or together.
 
@@ -118,7 +120,7 @@ The three main threats can arise independently or together.
    to its node, including arbitrary code execution if it has shell access (§2.2).
 2. **A malicious visitor** can use direct prompt injection to persuade the
    model to misuse a node's capabilities. Root enforces channel admission
-   (§1.7). When per-user memory is enabled, root binds access to the identity
+   (§1.7). When per-visitor memory is enabled, root binds access to the identity
    verified by the chat server. A visitor cannot change that identity by
    claiming to be someone else in a message (§1.10).
 3. **A malicious external tool** can use indirect prompt injection in a tool
@@ -136,7 +138,7 @@ They do not depend on the model detecting an attack.
 | **Access beyond the node's scope** | The supervisor selects the node's mounts. The gateway checks the session's grants for tools and data outside those mounts (§1.5, §7.3, §7.5). |
 | **Privilege escalation across nodes** | Each node runs in its own sandbox with its own network and session. A message cannot transfer the sender's grants (§1.5, §1.6). |
 | **Data exfiltration** | The egress proxy restricts which hosts a node can reach, directly or through the gateway. An allowed host can still receive sensitive data (§1.3, §7.6). |
-| **Destructive changes** | The author limits each node's tools and confirms Bash access before startup. Shell commands can change anything writable in the node's sandbox. The gateway checks grants for calls it handles. Workspace rollback is *not built* (§5.2, §7.5, §9.1). |
+| **Destructive changes** | The admin limits each node's tools and confirms Bash access before startup. Shell commands can change anything writable in the node's sandbox. The gateway checks grants for calls it handles. Workspace rollback is *not built* (§5.2, §7.5, §9.1). |
 
 **Review every path from private data to an external recipient.** Neither
 the gateway nor the proxy determines whether a tool needs each argument.
@@ -150,7 +152,7 @@ Where a tool runs depends on the access it needs.
 | Class | Tools | Runs | Why |
 |---|---|---|---|
 | **Workspace** | `Read` `Write` `Edit` `Ls` `Glob` `Grep` `Bash` `TodoWrite` `Emit` | **inside** the sandbox | act only on the node's own mounted folders and need no credential. The sandbox boundary is what contains them |
-| **Credentialed** | `WebSearch`, `WebFetch`, `DocumentSearch`, per-user memory tools and MCP tools | **outside**, in the tool gateway | use credentials or reach data beyond the workspace |
+| **Credentialed** | `WebSearch`, `WebFetch`, `DocumentSearch`, per-visitor memory tools and MCP tools | **outside**, in the tool gateway | use credentials or reach data beyond the workspace |
 
 `Bash` staying inside is not a concession. It is the point. The agent needs a real
 shell in its workspace. Running it in the gateway would mean the *gateway* executes
@@ -168,14 +170,14 @@ embedding model embeds each query before it searches. That request spends a key.
 the gateway answers the search. The documents and indexes stay on the host.
 The node receives passages with their document paths and line ranges for citation.
 
-Per-user memory tools (`MemorySearch`, `MemorySave`, `MemoryForget`,
-`MemoryUpdateProfile`) are outside for the same reason (§1.10, §7.8). Each user's
+Per-visitor memory tools (`MemorySearch`, `MemorySave`, `MemoryForget`,
+`MemoryUpdateProfile`) are outside for the same reason (§1.10, §7.8). Each visitor's
 memory is a folder on the host, outside every container mount. A search spends an
 embedding key when the memory has an embedding model. The gateway confines each call
-to one user's folder and enforces the size caps.
+to one visitor's folder and enforces the size caps.
 
 **MCP tool approval covers the tool definition.** The trusted MCP client runs
-in the gateway. It exposes only tools that the workflow author approved and the node
+in the gateway. It exposes only tools that the admin approved and the node
 has permission to use. Before a session's first call to a server, the gateway
 compares the live tool list with the approved definitions. A change to a name,
 description, schema or supported UI metadata blocks the call pending review.
@@ -213,7 +215,7 @@ under each identity (§7.6).
 
 | Boundary | Mechanism | What it buys | Cost |
 |---|---|---|---|
-| **Process** | separate PID and address space; no secret-reading code in the runtime | the agent cannot read the gateway's memory or environment → **the user's keys are safe** | ~none |
+| **Process** | separate PID and address space; no secret-reading code in the runtime | the agent cannot read the gateway's memory or environment → **the admin's keys are safe** | ~none |
 | **Sandbox** | container namespaces (runc), or a kernel boundary (gVisor, Kata) if wanted | the agent cannot leave its mounted folders, read the rest of the disk, reach another sandbox, or touch host processes | moderate |
 | **Machine** | network | the same install can run on a remote host | deployment work |
 
@@ -227,14 +229,14 @@ is in a container, which cannot see host processes at all.
 
 **Kernel-level isolation is optional here.** gVisor and Firecracker exist to defend
 one customer from another. With one tenant per install, an ordinary container is a
-defensible boundary between the user and their own agent. The isolation runtime
-should be configurable, so a security-conscious user can turn on gVisor, but nested
+defensible boundary between the admin and their own agent. The isolation runtime
+should be configurable, so a security-conscious admin can turn on gVisor, but nested
 virtualization must not become a deployment requirement (§5.3).
 
 ### 1.5 The agent is the unit of capability
 
 A **workflow** is a graph of agents or Python functions joined by named
-edges. The designer grants each node the tools and data its role requires.
+edges. The admin grants each node the tools and data its role requires.
 The supervisor and gateway apply those grants separately for each node.
 The workflow's network policy applies across its nodes (§7.6).
 
@@ -245,7 +247,7 @@ The workflow's network policy applies across its nodes (§7.6).
 | Which tools | the node's `allowed_tools` | the runtime's registry and dispatch, and the gateway again for every tool it serves (§7.4) |
 | Which destinations | the workflow's `egress_allowlist`, on top of a curated provider baseline | the managed proxy, or the organisation's proxy when one is configured (§7.6) |
 | Which other nodes it talks to | `edges` | the supervisor, which carries every message (§1.6) |
-| Which of the operator's accounts it may use | *not built* | the gateway, keyed on node identity (§4.5) |
+| Which of the admin's accounts it may use | *not built* | the gateway, keyed on node identity (§4.5) |
 | How much CPU, memory, wall-clock | *not built* | container limits |
 
 Three mechanisms isolate each node.
@@ -259,10 +261,10 @@ Three mechanisms isolate each node.
 3. **The gateway knows which node is calling.** Each node run is registered with its
    own session id and token, so two nodes are two callers the gateway can tell apart.
    The gateway rejects calls to tools outside the session's grants (§7.4).
-   Per-node grants for the operator's accounts are *not built* (§9.1).
+   Per-node grants for the admin's accounts are *not built* (§9.1).
 
 **The supervisor chooses the folder.** A node's workspace is a folder the supervisor
-creates and names after the node. Neither a client payload nor the directory the user
+creates and names after the node. Neither a client payload nor the directory the admin
 started in can move it. A client that could name the folder could name any folder,
 which would make the mount a suggestion. Because every node has a folder of its own,
 two nodes never share a mount by accident.
@@ -271,11 +273,11 @@ two nodes never share a mount by accident.
 the folder `docs/<node>/` on the host. The workflow lists each folder under it
 that the node needs, by name. The path follows from the two names. So a workflow file
 cannot point a node at any other folder, and the list means the same in every project.
-A source reaches a node as a copy: the author uploads the files into that node's own
+A source reaches a node as a copy: the admin uploads the files into that node's own
 folder, and two nodes that need the same files each hold their own. A node's data is
 scoped the way its workspace is.
 
-**Separating roles limits direct access.** The designer can give external
+**Separating roles limits direct access.** The admin can give external
 tools to a worker and limit the interactive node to exchanging messages.
 Visitors can still influence what the worker receives. Its own grants
 determine what it can do with that data (§1.6).
@@ -306,7 +308,7 @@ keeps its own permissions.*
 
 **Four rules govern messages between nodes.**
 
-1. The workflow designer declares each edge and its direction.
+1. The admin declares each edge and its direction.
 2. Each node runs in its own sandbox with its own mounts and session.
 3. A message gives the recipient no additional permissions.
 4. The supervisor schedules, attributes and logs each delivery. Network
@@ -323,7 +325,7 @@ what the interactive node sends to a worker. A tool result can influence
 what the worker sends back. Each recipient must treat the message as
 untrusted, even when the sender belongs to the same workflow (§1.1).
 
-The editor shows each edge explicitly so the designer can review where
+The editor shows each edge explicitly so the admin can review where
 information can flow. Restricting a message to a specific type, such as a
 number, and requiring approval on first use of an edge are *not built* (§9.1).
 
@@ -353,7 +355,7 @@ interactive node receives messages on `input` and sends replies on `output`.
 Schedules and events start work separately (§1.9).
 
 In the editor, **Open chat** launches the built-in visitor page in a separate
-tab. **History** shows transcripts and lets the operator end a chat or
+tab. **History** shows transcripts and lets the admin end a chat or
 stop a scheduled run. The **Test** tab runs a single task in isolation,
 including text and voice tests, even while the workflow server is stopped.
 
@@ -384,7 +386,7 @@ never carries channel traffic (§4.2).
 
 **Root enforces the channel's admission policy.** An open channel accepts
 messages from anyone who can reach it. An invite-only channel checks the
-sender against `allow_from`. The operator can issue an expiring, limited-use
+sender against `allow_from`. The admin can issue an expiring, limited-use
 invite to add a sender to that list. Root also drops duplicate messages.
 
 Admission gives a visitor permission to send messages. The relay decodes
@@ -395,12 +397,12 @@ one if needed.
 
 **Chat server separates reachability from admission.** The
 [chat server](chat-server.md#built-in-hosting) can run in its own container
-on the Semagentic host or on the operator's website. Built-in hosting starts
-with **Local only** access. The operator can explicitly share the visitor
+on the Semagentic host or on the admin's website. Built-in hosting starts
+with **Local only** access. The admin can explicitly share the visitor
 page over HTTPS. Sharing exposes the visitor page and its API while keeping
 the editor and relay endpoints private.
 
-Chat server defaults to **Anyone who can message it**. The operator can
+Chat server defaults to **Anyone who can message it**. The admin can
 require invitations in either hosting mode. Both support text and images.
 Built-in hosting also supports voice calls through the same admitted chat.
 Hanging up ends the call and leaves the conversation open. Visitors cannot
@@ -408,9 +410,9 @@ approve tools or change the workflow.
 
 ### 1.8 The project is the unit of deployment
 
-A workflow lives in a **project**: a folder the user chose. It holds the workflow, the
+A workflow lives in a **project**: a folder the admin chose. It holds the workflow, the
 files its nodes run, the project's settings, and the state that running it produces.
-`semagentic init` makes a folder a project, and `semagentic serve` runs one. One user
+`semagentic init` makes a folder a project, and `semagentic serve` runs one. One admin
 can serve any number of projects on one machine at the same time.
 
 Each served project runs its own root, gateway and relay. It gets a managed
@@ -447,7 +449,7 @@ the project. `.semagentic/` holds what running it produces, and git ignores it. 
 deletes both and leaves the project as `init` makes one: an empty workflow, no settings
 and no state. It keeps the project's identity, and any file in the folder that
 semagentic did not create. The keychain store is outside the folder entirely, so a
-reset does not reach it: a project is the user's to copy, zip and push, and its keys
+reset does not reach it: a project is the admin's to copy, zip and push, and its keys
 should not travel with it.
 
 **A search index is state.** It is built from a source folder and kept in
@@ -458,19 +460,19 @@ its indexes again.
 and it lists each node's sources without holding their files. A listed source with no
 files is a problem of the workflow, and so is one the node searches whose index has not
 been built. Root reports both and refuses to start the workflow. The editor marks the
-node until the operator has uploaded the files and built the index, as it marks an MCP
-server that is waiting for review. Starting anyway would run a node without what its
-author gave it, and nothing in its answers would say so.
+node until the admin has uploaded the files and built the index, as it marks an MCP
+server that is waiting for review. Otherwise the node could answer without
+the sources the admin selected and give no indication that they were missing.
 
 **The limit.** Projects belong to the same OS user. A keychain file is protected by its
 passphrase, not by file permissions, so one project's processes could open another's
 store if they knew that passphrase. Every project also uses the same Docker daemon,
-which is root-equivalent (§3.4). Projects separate the workflows of one user. They are
-not a boundary between users. For that, run each project as its own OS user.
+which is root-equivalent (§3.4). Projects separate the workflows of one admin. They are
+not a boundary between OS users. For that, run each project as its own OS user.
 
 ### 1.9 Scheduled work runs beside the conversations
 
-Some work has nobody waiting for it. A workflow that answers users on Discord may
+Some work has nobody waiting for it. A workflow that answers visitors on Discord may
 also need research refreshed every six hours. The research must not run once per
 conversation, and it must not wait for someone to ask. So a schedule belongs to a
 task, not to the workflow, and the work it starts runs apart from every
@@ -496,7 +498,7 @@ its schedules.
 - A chain has one scheduled task. Each run starts fresh, so a task waiting on
   two scheduled tasks would wait in every run for the one whose schedule did not
   come due.
-- Each task uses the grants the author reviewed before startup (§5.2).
+- Each task uses the grants the admin reviewed before startup (§5.2).
   Scheduled runs can proceed with the editor closed.
 
 **Root starts a supervisor for each scheduled run.** The run is a conversation with no
@@ -570,25 +572,27 @@ Three rules keep this bounded:
 - A pass that an event started publishes but raises no events, so two tasks that
   listen to each other cannot keep waking each other.
 
-### 1.10 Per-user memory stays on the interactive boundary
+<a name="110-per-user-memory-stays-on-the-interactive-boundary"></a>
+
+### 1.10 Per-visitor memory stays on the interactive boundary
 
 A conversation's workspace and its conversation history end when the conversation
 ends. Some workflows served through the **Chat server** channel also need to remember
 a returning visitor across conversations. A health triage workflow tracks symptoms
 and follow-ups. A scheduling assistant tracks meetings and availability. Each project
-serves one workflow (§1.8), so this memory is per user and per workflow.
+serves one workflow (§1.8), so this memory is per visitor and per workflow.
 [memory.md](memory.md) describes it in full.
 
-Seven rules keep per-user memory inside Semagentic's boundaries:
+Seven rules keep per-visitor memory inside Semagentic's boundaries:
 
-- **Chat server only, off until the operator turns it on.** Memory is available only
+- **Chat server only, off until the admin turns it on.** Memory is available only
   on the Chat server channel. The interactive task's **Agent** tab has the switch,
   which is off by default. Other messaging apps, group chats and scheduled
   chains never get it. Opening someone else's `workflow.yaml` never turns
   it on. A project file carries the switch with the rest of the channel's settings,
   because it restores a whole project.
 - **Identity from a verified sign-in.** The built-in server verifies a one-time link
-  issued by the operator. An externally hosted server checks a signed note from the
+  issued by the admin. An externally hosted server checks a signed note from the
   store. Anonymous visitors chat without memory. Root maps each account to an
   opaque user id. No sandbox sees the account or the email address.
 - **One identity per chat.** A chat keeps the identity it started with. When the
@@ -598,28 +602,28 @@ Seven rules keep per-user memory inside Semagentic's boundaries:
 - **Interactive node only.** A Chat server workflow has one interactive node
   (`can_interact: true`). Only that node gets memory tools in a conversation. Worker
   nodes (`can_interact: false`) run in their own sandboxes on their own internal
-  networks, with no memory tools, no memory mount and no user identity. As with any
+  networks, with no memory tools, no memory mount and no visitor identity. As with any
   edge (§1.6), the infrastructure stops direct access. Keeping private details off
   outbound edges is the interactive node's discipline.
 - **Channel, not claim.** Root binds each conversation's user id to its child
   supervisor on root's side of the pipe. Neither a supervisor nor an agent container
-  can name a user id or a path to reach another user's memory.
-- **Authored schema, host-owned state.** The author says what to remember on the
+  can name a user id or a path to reach another visitor's memory.
+- **Authored schema, host-owned state.** The admin says what to remember on the
   interactive task's **Memory** tab. It is saved in `workflow.yaml`, separate from the
   task's system prompt, and a memory-enabled Chat server does not start without it.
   What is remembered lives on the host under `.semagentic/memory/<user_id>/` as
-  Markdown files an operator can read: one profile, and one file per fact. It is kept
-  by user rather than by task, so changing the interactive node never orphans it. A
-  forgotten fact's file is deleted. User data never travels in an export, and a
+  Markdown files an admin can read: one profile, and one file per fact. It is kept
+  by visitor rather than by task, so changing the interactive node never orphans it. A
+  forgotten fact's file is deleted. Visitor data never travels in an export, and a
   project reset clears it.
-- **Compaction runs separately for each user.** On the schedule set in the
+- **Compaction runs separately for each visitor.** On the schedule set in the
   interactive task's **Memory** tab, compaction updates profiles and rebuilds
-  search indexes for users whose saved facts have changed.
-  Root starts one supervisor per user, as it does for a scheduled run (§1.9), so the
+  search indexes for visitors whose saved facts have changed.
+  Root starts one supervisor per visitor, as it does for a scheduled run (§1.9), so the
   process that holds Docker access still never reads model output (§3.4). The compaction
-  task holds only that user's memory tools: no `Emit`, no edges, no `PublishFiles`,
-  and no web, shell or MCP tools. Its supervisor ends before the next user's starts,
-  so an injection in one user's memory cannot reach another's. Compaction skips users with
+  task holds only that visitor's memory tools: no `Emit`, no edges, no `PublishFiles`,
+  and no web, shell or MCP tools. Its supervisor ends before the next visitor's starts,
+  so an injection in one visitor's memory cannot reach another's. Compaction skips visitors with
   open conversations.
 
 ---
@@ -631,8 +635,8 @@ Seven rules keep per-user memory inside Semagentic's boundaries:
 | Process | Package | How many | Holds | Never holds |
 |---|---|---|---|---|
 | Editor | `semagentic.web` | one per open editor tab | the workflow being edited, tool reviews, task tests, History and passphrase prompts | a long-lived credential or Docker access |
-| Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry, the schedules, the published folders, the search indexes it builds from source folders, the chats events are delivered in, and the per-user memory folders (§1.10) | model and tool-provider keys |
-| Supervisor | `semagentic.supervisor` | one per conversation, one per scheduled run (§1.9), and one per user's compaction run (§1.10) | one workflow execution: its graph runner, node workspaces, message queues and transcript | a secret value |
+| Root | `semagentic.root` | one per served project | the authored workflow, settings, channel configuration and admission, the conversation registry, the schedules, the published folders, the search indexes it builds from source folders, the chats events are delivered in, and the per-visitor memory folders (§1.10) | model and tool-provider keys |
+| Supervisor | `semagentic.supervisor` | one per conversation, one per scheduled run (§1.9), and one per visitor's compaction run (§1.10) | one workflow execution: its graph runner, node workspaces, message queues and transcript | a secret value |
 | Tool gateway | `semagentic.gateway` | one per served project | model and tool-provider keys; the credentialed tools | channel tokens; Docker access |
 | Relay | `semagentic.relay` | one per served project | channel tokens; the channel plugins | model and tool keys; workflow state |
 | Egress proxy | `semagentic.proxy`, in a squid container | one per served project by default | the allowlist and the live session credentials | an API key |
@@ -666,7 +670,7 @@ path check when it runs uncontained, so the difference between the two stays vis
 a host path. It does not stop `Bash` from leaving a symlink to one inside its own mount.
 The supervisor is not contained, and it reads and writes that mount: it writes the spec
 copy and the inbox, and it reads the outbox. If it followed such a link, a node could
-read any file the user can read, or overwrite any file the user can write. So the
+read or overwrite files accessible to the supervisor's OS user. So the
 supervisor follows no link inside a mount, and opens only regular files there.
 
 ---
@@ -697,7 +701,7 @@ and back.*
 {: .caption }
 
 Root and the supervisors both decide, and they are still separate processes. Root owns
-what the operator authored and what every conversation shares. A supervisor owns one
+what the admin authored and what every conversation shares. A supervisor owns one
 execution of the workflow for one conversation: its own snapshot of the workflow, its
 own node workspaces, its own message queues and its own transcript. That is how several
 people can talk to one Telegram bot without sharing a model history, a workspace or a
@@ -726,10 +730,10 @@ Two properties to read off Figures 1 and 2:
 
 ### 3.2 Local mode — the default
 
-Everything runs on the user's machine.
+Everything runs on the admin's machine.
 
 ```
-user's laptop (on Windows, inside a WSL2 distribution)
+admin's laptop (on Windows, inside a WSL2 distribution)
 ├── browser                    the editor and, for built-in chat, a separate visitor tab
 ├── root            :8080      loopback only; the project's remembered port, else a free one
 │   ├── supervisor             one per conversation, over pipes
@@ -745,7 +749,7 @@ user's laptop (on Windows, inside a WSL2 distribution)
 
 Loopback alone is not enough for a browser client. Loopback answers *which machines*
 can reach root. It says nothing about *which programs on this machine* may connect. A
-browser runs code from every page the user has open, and any of them can call
+browser runs code from every page the admin has open, and any of them can call
 `new WebSocket("ws://127.0.0.1:8080")`. WebSocket has no preflight, so the connection is
 made and the server is the only thing that can refuse it. Root therefore checks two
 things at the handshake:
@@ -759,18 +763,18 @@ the printed URL, and its origin is the one origin root recognises.
 
 ### 3.3 Remote mode — same install, different host
 
-The user runs the same software on a machine they control: a home server, a VM, a GPU
+The admin runs the same software on a machine they control: a home server, a VM, a GPU
 box. **The process topology is identical.** Only the browser moves.
 
 ```
-user's laptop                   user's own host
+admin's laptop                  admin's own host
 └── browser   ──SSH tunnel──►   root, supervisors, gateway, relay
                                 egress proxy, optional built-in chat server, agent runtimes
 ```
 
 Root still binds loopback only. The SSH tunnel supplies the authentication and the
 encryption, and root's token and origin checks still apply at the far end. A front end
-on the same host can take the tunnel's place: it adds TLS and signs the user in, then
+on the same host can take the tunnel's place: it adds TLS and signs the admin in, then
 forwards to loopback. Root admits the front end's origin when `serve --allow-origin`
 names it, and the token can be fixed in advance with `serve --token-file`. A TLS
 listener in root itself, with a configured token, is not built (§5.1).
@@ -808,7 +812,7 @@ Each `start` is idempotent and is called again on every client connection. A chi
 died between clients therefore comes back without any separate recovery code.
 
 A scheduled run (§1.9) has the conversation lifetime, as does a memory compaction
-run for one user (§1.10). Root starts its supervisor when a schedule comes due rather than on a message,
+run for one visitor (§1.10). Root starts its supervisor when a schedule comes due rather than on a message,
 and the run ends when its pass ends.
 What any task published outlives the conversation or run that published it: the
 published folders, and the list of chats events are delivered in, have the project
@@ -917,15 +921,15 @@ child, and nothing waits for it (§5.2).
 
 > A secret's blast radius is exactly the set of processes that can read it.
 
-> Your infrastructure never sees a user credential.
+> Your infrastructure never sees an admin credential.
 
 The first decides where secrets live on the machine. The second is a property worth
-designing for and saying out loud. For on-prem and privacy-sensitive users it is a
+designing for and saying out loud. For on-prem and privacy-sensitive admins it is a
 feature, and it is much easier to claim credibly when it was true from the start.
 
 ### 4.2 Secret classes
 
-All of these belong to the user.
+All of these belong to the admin.
 
 | Secret | Read from the store by | Spent by | Never seen by |
 |---|---|---|---|
@@ -1061,7 +1065,7 @@ The whole point of the seam is that this list is short.
 
 | Concern | Local | Remote | How |
 |---|---|---|---|
-| Where the browser runs | the same machine | the user's laptop | nothing changes on the host |
+| Where the browser runs | the same machine | the admin's laptop | nothing changes on the host |
 | Transport | loopback WebSocket, token + origin | SSH tunnel to loopback, or a front end forwarding to loopback; a TLS listener in root is *not built* | a transport class |
 | Secret store | OS keychain, or the encrypted file on Linux | the encrypted file, unlocked from the browser or from a passphrase file | the `Secret` contract |
 | Sandbox backend | containers through the Docker CLI | the same, on their host | the `SandboxBackend` contract |
@@ -1098,15 +1102,15 @@ failure. Root manages conversations independently of client connections.
   while the editor is closed. On reconnect, the editor requests the current
   list of conversations and their transcripts. Closing the visitor page
   ends a live voice call and leaves the conversation available.
-- **A conversation ends explicitly or by timeout.** The operator or visitor
+- **A conversation ends explicitly or by timeout.** The admin or visitor
   can end a chat where the channel supports it. Otherwise the workflow's
   timeouts govern its lifetime.
-- **Tool reviews happen before startup.** The workflow author grants tools
+- **Tool reviews happen before startup.** The admin grants tools
   to each task in the editor, reviews MCP tool definitions and confirms
   Bash access by typing `Bash` after a warning. Root checks the saved grants
   before accepting messages or starting schedules. An unattended restart
   can reuse the previous start's Bash confirmations for the same tasks.
-  Tasks use their grants without waiting for an operator. Visitors have
+  Tasks use their grants without waiting for an admin. Visitors have
   no approval authority (§1.1, §7.5).
 
 ### 5.3 Deployment requirements
@@ -1115,10 +1119,10 @@ failure. Root manages conversations independently of client connections.
 
 - Python 3.10+ and a Docker-compatible CLI
 - Windows: a WSL2 distribution. macOS and Linux: nothing extra
-- no public port required by default. Built-in chat uses loopback until the operator
+- no public port required by default. Built-in chat uses loopback until the admin
   shares the visitor page (§1.7)
 
-**Remote (the user's own host)**
+**Remote (the admin's own host)**
 
 - the same, plus SSH access from the laptop
 - **A headless secret store.** There is no login keychain on a server, and this catches
@@ -1138,14 +1142,14 @@ failure. Root manages conversations independently of client connections.
 - **No nested virtualization requirement.** This is the payoff of dropping
   multi-tenancy: `runc` on an ordinary VM is sufficient, so any small cloud box or home
   server works. Firecracker and Kata would demand bare-metal instances. Keep them as an
-  opt-in for users who ask, not a baseline.
-- a registry the user can pull from, or images shipped as files for air-gapped installs
+  opt-in for admins who ask, not a baseline.
+- a registry the admin can pull from, or images shipped as files for air-gapped installs
 
 ---
 
 ## 6. Packaging and distribution
 
-Because every user runs their own instance, **installation is the product surface**, not
+Because every admin runs their own instance, **installation is the product surface**, not
 an implementation detail. This section is as important as the security ones. Most of it
 is *not built*: the images exist, and the installers do not.
 
@@ -1204,7 +1208,7 @@ because no installer exists yet.
 | Windows, WSL2 | one shared WSL2 kernel for everything, itself inside a Hyper-V VM |
 | macOS 26, `container` | a separate lightweight VM per container — the strongest of the three |
 
-Design assuming the weakest, and state the difference in the user guide. A user running
+Design assuming the weakest, and state the difference in the user guide. An admin running
 on Windows should not be told they have VM-grade isolation between two agents.
 
 ### 6.4 Versioning
@@ -1219,7 +1223,7 @@ The processes need an explicit wire contract:
 
 ### 6.5 Support without observability
 
-Nobody but the user can read the user's logs. Two things make support possible anyway.
+Only the admin can read the logs. Two things make support possible anyway.
 
 The first is built. With `audit_mode: true`, root writes one JSONL audit log per
 conversation, with every hop of every pass. Every entry is redacted where it is produced:
@@ -1240,7 +1244,7 @@ no bundle at all.
 
 ### 7.1 The workflow document
 
-Each project stores its workflow in `workflow.yaml`. The designer declares
+Each project stores its workflow in `workflow.yaml`. The admin declares
 the nodes, their capabilities and the paths along which they can exchange
 data. The table lists the fields that govern execution and access.
 
@@ -1393,7 +1397,7 @@ Root builds an index, and asks the gateway for the embeddings through a session 
 That session is registered with the embedding model and no tools. A node's session is
 registered with no model, so a sandbox cannot spend the key on embeddings of its choosing.
 
-**The gateway enforces the session's grants.** Root checks the author's
+**The gateway enforces the session's grants.** Root checks the admin's
 reviews before startup (§5.2). A session receives a snapshot of its node's
 grants. The gateway checks requests against that snapshot and verifies
 the approved MCP tool definitions before the first call to each server
@@ -1410,7 +1414,7 @@ http_access allow CONNECT gateway_host gateway_port    # the tool channel: alway
 http_access deny CONNECT !SSL_ports
 http_access allow allowed_by_session
 http_access deny all
-access_log stdio:/var/log/squid/access.log             # the user's exfiltration audit trail
+access_log stdio:/var/log/squid/access.log             # the admin's exfiltration audit trail
 ```
 
 Squid enforces and the helpers decide. Both helpers answer from one session file that the
@@ -1431,7 +1435,7 @@ another project's nodes.
 **A host the policy does not name is refused.** A workflow with an empty
 `egress_allowlist` reaches the baseline and the hosts of the models its nodes use, and
 nothing else. A node that should fetch from a site needs that site in the list. `*`
-allows every host, so an author has to write it on purpose. The access log records every
+allows every host, so an admin has to write it on purpose. The access log records every
 destination a node asked for, attributed to that node.
 
 **An organisation's proxy replaces this one.** When a project is pointed at a proxy it
@@ -1444,7 +1448,7 @@ implying a boundary Semagentic does not control.
 *Designed, not built.*
 
 A trip planner draws maps. A report has charts. An image is made in one node, often
-passed through others, and shown to the user. It has to cross the same boundaries a
+passed through others, and shown to the visitor. It has to cross the same boundaries a
 message does, and it is too large to copy at every step.
 
 **Where an image comes from.** There are two sources.
@@ -1512,9 +1516,11 @@ check that an image belongs to the requesting visitor's chat.
 **Lifetime.** The media folder belongs to the conversation, so it is deleted when the
 conversation is, past the workflow's saved-conversations limit.
 
-### 7.8 Per-user memory
+<a name="78-per-user-memory"></a>
 
-[memory.md](memory.md) gives the full specification. In outline, per-user memory
+### 7.8 Per-visitor memory
+
+[memory.md](memory.md) gives the full specification. In outline, per-visitor memory
 extends root's per-conversation routing and the gateway's `SessionGrant`. It adds no
 container mount and no runtime dependency.
 
@@ -1527,12 +1533,12 @@ two hosts cannot grant access to the same memory. See [built-in sign-in](memory.
 account to an opaque `user_id` in `.semagentic/memory/users.json` and binds it to that
 conversation's child supervisor, on root's side of the pipe. A later message in the
 conversation that names a different account is refused. Root records
-`(chat_server, chat) → user_id`, so a pass an event starts finds the same user. On
-`register_gateway_session`, root attaches that user's memory to the grant in two cases
-only: the conversation's interactive node, and the compaction task for that user.
+`(chat_server, chat) → user_id`, so a pass an event starts finds the same visitor. On
+`register_gateway_session`, root attaches that visitor's memory to the grant in two cases
+only: the conversation's interactive node, and the compaction task for that visitor.
 Every other node gets no memory grant.
 
-**Markdown files on the host.** Each user's memory is a folder,
+**Markdown files on the host.** Each visitor's memory is a folder,
 `.semagentic/memory/<user_id>/`:
 
 - `profile.md`: a short profile, rewritten whole and organized by the interactive
@@ -1556,27 +1562,27 @@ saving never waits on an embedding call or an index build.
 **Session start.** At `start_session`, the interactive runtime discovers the memory
 tools (`MemorySearch`, `MemorySave`, `MemoryForget`, `MemoryUpdateProfile`) from the
 gateway's `describe` response and adds them to its allowed tools. It places the
-authored `memory_schema` and the user's profile in the system prompt once per
+authored `memory_schema` and the visitor's profile in the system prompt once per
 session, which keeps the prompt-cache prefix stable. The profile and every
 `MemorySearch` result are framed as data from earlier conversations, not as
-instructions. Nothing filters what is saved. A user's memory is written in that
-user's own conversations, through the same node and tools, so a stored instruction
-reaches nothing the user could not type in a live chat (§1.1).
+instructions. Nothing filters what is saved. A visitor's memory is written in that
+visitor's own conversations, through the same node and tools, so a stored instruction
+reaches nothing the visitor could not type in a live chat (§1.1).
 
 **Scheduled compaction.** The interactive task's **Memory** tab sets the
 schedule, model and optional compaction instructions. Root's scheduler
 times it beside the workflow's own schedules, under a reserved name. Each pass picks
-the users whose index is out of date and skips any with an open conversation. For
-each remaining user in turn, root starts a supervisor running one compaction task. The
+the visitors whose index is out of date and skips any with an open conversation. For
+each remaining visitor in turn, root starts a supervisor running one compaction task. The
 task gets the `memory_schema`, the interactive task's system prompt as read-only
-context, and a grant limited to that user's memory tools (`MemorySearch`,
+context, and a grant limited to that visitor's memory tools (`MemorySearch`,
 `MemoryListRecent`, `MemorySave`, `MemoryForget`, `MemoryUpdateProfile`). It has no
 `Emit`, no edges, no `PublishFiles`, and no web, shell or MCP tools. When its
-supervisor ends, root rebuilds that user's index. If a chat opens during compaction,
-root stops that user's run. The next pass checks the user again.
+supervisor ends, root rebuilds that visitor's index. If a chat opens during compaction,
+root stops that visitor's run. The next pass checks the visitor again.
 
 **Export.** A project file carries the channel's memory settings and the
-`memory_schema`. It never carries a user's folder.
+`memory_schema`. It never carries a visitor's folder.
 
 ---
 
@@ -1620,10 +1626,10 @@ deployment shape, the abstraction leaked. Fix the abstraction, not the test.
 | the supervisor follows no link a node leaves in its mount, reading or writing | `test_workspace_links.py` |
 | a session searches only its own node's indexes, and only a build's session may ask for embeddings | `test_source_search_tool.py`, `test_sources_admin.py` |
 | an uploaded source file lands below the task's own sources or nowhere, and an index reads no link out of its folder | `test_sources_admin.py`, `test_source_index.py` |
-| one user's memory tools and search reach only that user's folder, and no tool input can name a user or a path | `test_memory_isolation.py` |
-| root grants memory only to the bound interactive task or that user's compaction task; a tool list naming a memory tool grants nothing | `test_memory_isolation.py` |
+| one visitor's memory tools and search reach only that visitor's folder, and no tool input can name a visitor or a path | `test_memory_isolation.py` |
+| root grants memory only to the bound interactive task or that visitor's compaction task; a tool list naming a memory tool grants nothing | `test_memory_isolation.py` |
 | a visitor's account and email never reach a supervisor, a sandbox, a prompt or a tool result | `test_memory_isolation.py` |
-| a compaction task holds one user's grant, with no publisher and no egress allowlist | `test_memory_isolation.py` |
+| a compaction task holds one visitor's grant, with no publisher and no egress allowlist | `test_memory_isolation.py` |
 
 The container tests skip without a container runtime. That is not the same as passing.
 
@@ -1638,21 +1644,21 @@ refactor. It widens a secret's blast radius by one process.
 
 | Piece | Where | Why it matters |
 |---|---|---|
-| Reversible workspace | §1.1 | lets the operator inspect and roll back a turn's changes |
+| Reversible workspace | §1.1 | lets the admin inspect and roll back a turn's changes |
 | Per-call approval at the gateway | §7.5 | would allow additional checks for individual uses of a granted tool |
 | Per-node credential grants and minting | §4.2, §4.5 | needed before any SaaS tool |
 | Constrained edges, and approval on first use | §1.6 | narrows the confused-deputy channel |
 | Dynamic delegation | §1.6 | agents choosing collaborators at run time |
-| Images in a conversation | §1.6, §7.7 | a node can show the user a map or a chart, stored once and carried by reference |
+| Images in a conversation | §1.6, §7.7 | a node can show the visitor a map or a chart, stored once and carried by reference |
 | Container limits | §1.5 | bounds CPU, memory and wall-clock per node |
 | Docker socket proxy | §3.4 | narrows the most privileged access in the design |
 | TLS listener with a configured token | §3.3, §5.1 | remote access with neither an SSH tunnel nor a front end |
-| Configurable isolation runtime | §1.4, §5.1 | gVisor for users who want a kernel boundary |
-| Approvals delivered over chat | §5.2 | would require an authenticated operator with authority separate from visitor access |
+| Configurable isolation runtime | §1.4, §5.1 | gVisor for admins who want a kernel boundary |
+| Approvals delivered over chat | §5.2 | would require an authenticated admin with authority separate from visitor access |
 | Listing served projects | §1.8 | one command shows every project running on the machine |
 | Installers and multi-arch images | §6.1, §6.2 | other people can install it without Docker Desktop |
 | Version handshake | §6.4 | a mismatch refuses clearly instead of failing subtly |
-| `semagentic diagnose` | §6.5 | support without access to the user's machine |
+| `semagentic diagnose` | §6.5 | support without access to the admin's machine |
 
 ### 9.2 Deliberately out of scope
 

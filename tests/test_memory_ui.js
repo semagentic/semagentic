@@ -196,7 +196,21 @@ test("other channels keep No and Yes without touching Chat server memory", async
   assert.equal(run("saves.length"), 0);
 });
 
-test("changing from remembering users to No keeps the instructions and turns off memory", async () => {
+test("turning off memory clears the saved default but keeps edited instructions", async () => {
+  const savedDefault =
+    "Remember the user's preferences, goals, and commitments that will help in future chats. " +
+    "Keep their profile up to date. Save dates for time-sensitive details and remove them when they expire. " +
+    "Never store passwords, payment details, or government ID numbers.";
+  for (const suffix of ["", " Remember time zones."]) {
+    const instructions = savedDefault + suffix;
+    const { run, show, select } = interactionEditor({ instructions });
+    show("assistant", "agent");
+    await select("yes");
+    assert.equal(run('nodeSpec(taskByNode("assistant")).memory_instructions'), suffix ? instructions : undefined);
+  }
+});
+
+test("changing from remembering visitors to No keeps the instructions and turns off memory", async () => {
   const { run, show, html, select } = interactionEditor({ instructions: INSTRUCTIONS });
   show("assistant", "agent");
   assert.match(html(), /value="memory" selected/);

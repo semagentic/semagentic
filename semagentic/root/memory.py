@@ -1,14 +1,14 @@
-"""Root's side of per-user memory (docs/design/memory.md).
+"""Root's side of per-visitor memory (docs/design/memory.md).
 
 Root decides whose memory a supervisor's task may use. A Chat server message
 names the store account its chat started with. When memory is on, root maps
 that account to an opaque ``user_id`` and binds it to the conversation's
 supervisor, on root's side of the pipe. The binding gives a memory grant to one
 task's gateway session, either the conversation's interactive task or the
-user's compaction task. A supervisor's own requests carry no user and no folder.
+visitor's compaction task. A supervisor's own requests carry no visitor and no folder.
 
-The editor's requests about users are served here too: the list of users,
-one user's profile and facts, and **Forget visitor**.
+The editor's requests about visitors are served here too: the list of visitors,
+one visitor's profile and facts, and **Forget visitor**.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ from ..supervisor.channel_store import read_channel_config
 
 @dataclass(frozen=True)
 class MemoryBinding:
-    """The user root bound one supervisor to, and the one task of it that gets that user's memory."""
+    """The visitor root bound one supervisor to, and the one task of it that gets that visitor's memory."""
 
     user_id: str
     node: str
@@ -62,10 +62,10 @@ def memory_settings() -> Optional[MemoryConfig]:
 def user_for_message(message: InboundMessage, *, wake: bool = False) -> Optional[str]:
     """The ``user_id`` a Chat server message is from, or ``None`` for a visitor who is not logged in.
 
-    A message with an account is that account's user, made the first time.
-    A pass an event starts carries no account, and is the user of the chat it
-    is in. Raises :class:`MemoryIdentityError` for a message whose identity
-    differs from the one its chat started with.
+    Resolve the visitor's account to an ID, creating one on first use.
+    An event carries no account, so use the ID recorded for its chat.
+    Raise :class:`MemoryIdentityError` if the visitor's identity changes
+    during the chat.
     """
     recorded = user_for_chat(message.conversation)
     if message.user_account:
@@ -110,7 +110,7 @@ def has_visitor_memory() -> bool:
 
 
 def list_memory_users() -> list:
-    """Each user, with how much memory they have."""
+    """Each visitor, with how much memory they have."""
     rows = []
     for user in list_users():
         folder = user_folder(user.user_id)
@@ -119,7 +119,7 @@ def list_memory_users() -> list:
 
 
 def get_user_memory(user_id) -> dict:
-    """One user's email, profile and facts, newest change first."""
+    """One visitor's email, profile and facts, newest change first."""
     user = _user(user_id)
     folder = user_folder(user.user_id)
     facts, unreadable = read_facts(folder)
@@ -146,7 +146,7 @@ def set_user_memory_profile(user_id, profile, expected_revision) -> None:
 
 def forget_user_memory(user_id, end_conversations: Callable[[MemoryUser], None],
                        stop_compaction: Callable[[str], None]) -> None:
-    """Delete everything kept of one user: their folder and their entry in ``users.json``.
+    """Delete everything kept of one visitor: their folder and their entry in ``users.json``.
 
     Their conversations end and their compaction stops first, so no session is
     left writing into the folder as it goes.
@@ -169,5 +169,5 @@ def _user(user_id) -> MemoryUser:
         raise MemoryStoreError(f"{user_id!r} is not a user id", code="root.memory.user_id")
     user = get_user(user_id, prepare=True)
     if user is None:
-        raise MemoryStoreError(f"there is no user {user_id}", code="root.memory.no_user")
+        raise MemoryStoreError(f"there is no visitor {user_id}", code="root.memory.no_user")
     return user

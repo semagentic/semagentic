@@ -38,13 +38,13 @@ const USED_SECTION = "Recent";
 // this section is the shortcut to the last few and not a history to read.
 const RECENT_SHOWN = 3;
 
-// How long a chat waits for its user's next message before it is frozen.
+// How long a chat waits for its visitor's next message before it is frozen.
 // `WorkflowSettings.idle_timeout_minutes`'s own default, repeated here because
 // a new workflow has to show a number, with the range it accepts.
 const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
 const IDLE_TIMEOUT_MINUTES_RANGE = [1, 60];
 
-// How long a frozen chat waits for its user before it is ended.
+// How long a frozen chat waits for its visitor before it is ended.
 // `WorkflowSettings.suspended_timeout_minutes`'s own default and range, for the
 // same reason.
 const DEFAULT_SUSPENDED_TIMEOUT_MINUTES = 90;
@@ -86,7 +86,7 @@ const DEFAULT_MODEL = "gpt-5.6-luna";
 
 // What one response may be, in tokens. `AgentConfig.max_tokens`'s own default,
 // repeated here because a new task has to show a number and a blank box is not
-// one — every provider is told this, so it is the user's cap rather than the
+// one — every provider is told this, so it is the admin's cap rather than the
 // provider's.
 const DEFAULT_MAX_TOKENS = 32768;
 
@@ -208,20 +208,22 @@ const CODE_TOOL = "CodeTool";
 // The tool a task publishes files with: `PUBLISH_TOOL` in `graph/spec.py`.
 // Granting it under Actions allowed is what makes a task publish.
 const PUBLISH_TOOL = "PublishFiles";
-// The channel memory works on, and the tools a task remembers its users with:
+// The channel memory works on, and the tools a task remembers its visitors with:
 // `MEMORY_TOOLS` in `graph/spec.py`. They are not in the picker and are never
 // saved in `allowed_tools`. Root gives them to the interactive task while
 // memory is on.
 const MEMORY_CHANNEL = "chat_server";
 const DEFAULT_MEMORY_INSTRUCTIONS =
-  "Remember the user's preferences, goals, and commitments that will help in future chats. " +
+  "Remember the visitor's preferences, goals, and commitments that will help in future chats. " +
   "Keep their profile up to date. Save dates for time-sensitive details and remove them when they expire. " +
   "Never store passwords, payment details, or government ID numbers.";
+// Saved workflows store the default as plain text, just like custom instructions.
+const LEGACY_MEMORY_INSTRUCTIONS = DEFAULT_MEMORY_INSTRUCTIONS.replace("visitor's", "user's");
 const MEMORY_TOOLS = {
   MemorySearch:        { label: "Search memory",       icon: "search",     bg: "#1d4a3c", fg: "#ddf4ea" },
   MemorySave:          { label: "Save to memory",      icon: "brain",      bg: "#1d4a3c", fg: "#ddf4ea" },
   MemoryForget:        { label: "Forget from memory",  icon: "trash",      bg: "#1d4a3c", fg: "#ddf4ea" },
-  MemoryUpdateProfile: { label: "Update user profile", icon: "user-check", bg: "#1d4a3c", fg: "#ddf4ea" },
+  MemoryUpdateProfile: { label: "Update visitor profile", icon: "user-check", bg: "#1d4a3c", fg: "#ddf4ea" },
 };
 // The name root arms the compaction schedule under: `COMPACTION_SCHEDULE` in `root/scheduler.py`.
 const COMPACTION_SCHEDULE = ":compaction";
@@ -332,11 +334,11 @@ const workflow = {
   // through a load and a save rather than authored here yet — dropping it
   // would answer a question this page never asked.
   maxParallel: 4,
-  // How many whole minutes a chat waits for its user's next
-  // message before it is frozen. The user's next message carries it on from there.
+  // How many whole minutes a chat waits for its visitor's next
+  // message before it is frozen. The visitor's next message carries it on from there.
   idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
-  // How many whole minutes a frozen chat waits for its user before it is
-  // ended. The user's next message then starts a new conversation.
+  // How many whole minutes a frozen chat waits for its visitor before it is
+  // ended. The visitor's next message then starts a new conversation.
   suspendedTimeoutMinutes: DEFAULT_SUSPENDED_TIMEOUT_MINUTES,
   // How many frozen and ended conversations are kept. Past this, the least
   // recently active one is deleted.
@@ -393,7 +395,7 @@ let nextTaskNumber = 1;
 
 /** The icon and colour a node is drawn with, from the name that is its identity.
  *
- * Derived rather than stored. A look is not something the user authors and not
+ * Derived rather than stored. A look is not something the admin authors and not
  * something the graph file has a place for, so deriving it is what makes a task
  * recognisable across a reload without inventing a key in the spec to keep it
  * in. The same name is the same look on every machine that opens the graph.
@@ -500,7 +502,7 @@ function addTask() {
   selectTask(task.node);
   // A task arrives called "Task 3", which is nobody's idea of what it is for.
   // The name is already selected, so the next thing typed replaces it — the
-  // rename is where the user is looking rather than a field to go and find.
+  // rename is where the admin is looking rather than a field to go and find.
   nameTheTask();
   return task;
 }
@@ -564,7 +566,7 @@ async function renameTask(task, displayName) {
 
   task.node = to;
   Object.assign(task, lookOf(to));
-  // Only the end that names the task moves. An edge's label is the author's
+  // Only the end that names the task moves. An edge's label is the admin's
   // word for what travels on it, not a copy of either task's name — renaming a
   // task that a label happens to match would rename somebody else's port.
   for (const other of workflow.tasks) {
@@ -672,7 +674,7 @@ function fileChoices(task) {
  *
  * Drawn like Depends on and Actions allowed. Empty when there is nothing to choose
  * and nothing chosen. A name kept from the file that no longer publishes is
- * still drawn, dimmed, so the author can see it and remove it.
+ * still drawn, dimmed, so the admin can see it and remove it.
  */
 function filesField(task) {
   const offered = fileChoices(task);
@@ -710,7 +712,7 @@ function eventLabel(ref) {
  *
  * Drawn like Depends on and Actions allowed. Empty when there is nothing to choose
  * and nothing chosen. An event kept from the file that is no longer raised is
- * still drawn, dimmed, so the author can see it and remove it.
+ * still drawn, dimmed, so the admin can see it and remove it.
  */
 function listensField(task) {
   const offered = eventChoices(task);
@@ -838,7 +840,7 @@ function openOutputsOf(task) {
 
 // The dependency being named, if one is. A dependency is two answers — which
 // task, then what the connection is called — and this holds the first while the
-// author gives the second. Named here rather than on the task because it is not
+// admin gives the second. Named here rather than on the task because it is not
 // part of the workflow until both are in.
 let pendingDep = null;
 
@@ -858,7 +860,7 @@ function firstInputPort(task) {
  * The destination's name, `task.node`, with a number after it when `task`
  * already has an input by that name. Unused at that end, because a label `task`
  * already has would join the new edge to that port rather than give it its own.
- * It is only a default — the author renames it in the picker, and the wiring
+ * It is only a default — the admin renames it in the picker, and the wiring
  * does not care which they choose, only that two edges meaning one port end up
  * spelled the same.
  */
@@ -874,7 +876,7 @@ function defaultEdgeLabel(task, node) {
 /** Make `task` depend on `node` under `label`, which is the port at both ends.
  *
  * Two dependencies given the same label are one port, and that is the whole of
- * how the author says so: a join is two labels arriving, a shared queue is one
+ * how the admin says so: a join is two labels arriving, a shared queue is one
  * label arriving twice, and a fan-out is one label leaving twice.
  */
 function addDep(task, node, label) {
@@ -945,10 +947,10 @@ function nodeSpec(task) {
   // left out rather than sent empty — unset is what leaves the provider on its
   // own default, and `""` would be an address the node claims to have.
   if (task.agent.baseUrl) config.base_url = task.agent.baseUrl;
-  // Only a budget the author chose. Left out, the supervisor sizes it from the
+  // Only a budget the admin chose. Left out, the supervisor sizes it from the
   // model's context window, so the default keeps following the model.
   if (task.agent.historyChars > 0) config.max_history_chars = task.agent.historyChars;
-  // Only a timeout the author chose. Left out, the runtime waits its default.
+  // Only a timeout the admin chose. Left out, the runtime waits its default.
   if (task.agent.responseTimeout > 0) config.stream_chunk_timeout_secs = task.agent.responseTimeout;
   // Thinking is one field, not two: `thinking_budget` unset leaves it to the
   // model's own default, `0` asks for none, and a positive number is a budget
@@ -1173,7 +1175,7 @@ function taskFromNode(node, defaults = {}) {
       context: contextMode(config.context_management),
       prompt: node.prompt || "",
       // An MCP tool's name is kept whether or not its server is approved
-      // here: the grant is the author's, and dropping the name on load would
+      // here: the grant is the admin's, and dropping the name on load would
       // delete it from the file on the next save.
       tools: allowed.filter(name => (name in TOOLS || isMcpTool(name)) && !excluded.includes(name)),
       disallowedTools: excluded,
@@ -1243,7 +1245,7 @@ function graphIntoWorkflow(graph) {
  *
  * `config.context_mode` does the same on the other side, for the same reason: a
  * node written before these names existed says `auto` or `off`, and reading it
- * as neither would show the user a mode their node is not in.
+ * as neither would show the admin a mode their node is not in.
  */
 function contextMode(value) {
   const text = String(value || "").trim().toLowerCase();
@@ -1257,7 +1259,7 @@ function contextMode(value) {
 /** Text on its way into a block of markup.
  *
  * Panels here are built as HTML strings, and a task's name, prompt and model
- * id are all typed by the user. Escaping at every interpolation is what keeps
+ * id are all typed by the admin. Escaping at every interpolation is what keeps
  * a name containing a `<` from being markup — the same rule the transcript
  * follows by going through `textContent` instead.
  */
@@ -1504,11 +1506,11 @@ function renderServerButtons() {
 /* -- the detail panel ---------------------------------------------------- */
 
 // The elements whose focus a redraw hands back. A button that loses the focus
-// loses nothing the user can see, and putting it back on `deleteTaskBtn` would
+// loses nothing the admin can see, and putting it back on `deleteTaskBtn` would
 // leave a destructive control armed for the next Return.
 const FOCUS_HELD = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 
-/** The field the user is in, and where in it, or null.
+/** The field the admin is in, and where in it, or null.
  *
  * Identified by id because the element itself does not survive the redraw:
  * the panel is written as markup, so every control in it is replaced by a new
@@ -1527,11 +1529,11 @@ function heldFocus() {
   return held;
 }
 
-/** Put the user back in the field `heldFocus` found them in. */
+/** Put the admin back in the field `heldFocus` found them in. */
 function restoreFocus(held) {
   if (!held) return;
   // Something just drawn may have claimed the focus on purpose — the chat box
-  // does — and that is the later answer to where the user is.
+  // does — and that is the later answer to where the admin is.
   if (document.activeElement && document.activeElement !== document.body) return;
   const node = document.getElementById(held.id);
   if (!node || !FOCUS_HELD.has(node.tagName)) return;
@@ -1978,7 +1980,7 @@ function refreshThinkingControls(task) {
 
 /** The history budget a task runs with, in characters, or `null` if unknown.
  *
- * The task's own when its author set one; otherwise what the known models
+ * The task's own when the admin set one; otherwise what the known models
  * list gives its model, which is also what the supervisor fills in. A model
  * the list does not name is sized by the runtime from what its provider
  * reports, so there is no number to show for it here.
@@ -2007,7 +2009,7 @@ function formatTokenLimit(value) {
  *
  * The inverse of what the "Local model…" helper composes, so opening it on an id
  * that already has a prefix puts the two halves back in the two controls rather
- * than making the user retype one. Only a prefix the supervisor routes counts:
+ * than making the admin retype one. Only a prefix the supervisor routes counts:
  * a `/` in a name the runtime resolves on its own — `nvidia/Qwen3.6` under an
  * engine that already took its own prefix — is part of the name.
  */
@@ -2116,8 +2118,8 @@ function interactionControl(task) {
     icon("message-chatbot") + " Interaction</label>" +
     '<select class="prop-input" id="acceptUserSelect"' + (lock ? ' disabled title="' + esc(lock) + '"' : "") + ">" +
     option("no", "No — agent does not chat") +
-    option("yes", "Yes — agent chats with users") +
-    (chatServer ? option("memory", "Yes — agent chats and remembers users") : "") +
+    option("yes", "Yes — agent chats with visitors") +
+    (chatServer ? option("memory", "Yes — agent chats and remembers visitors") : "") +
     "</select>" + (chatServer ? memoryErrorHtml() : "") + "</div>";
 }
 
@@ -2145,7 +2147,9 @@ async function changeInteraction(task, mode) {
   task.agent.canInteract = mode !== "no";
   const useDefault = enabled && !task.agent.memoryInstructions.trim();
   if (useDefault) task.agent.memoryInstructions = DEFAULT_MEMORY_INSTRUCTIONS;
-  if (!enabled && task.agent.memoryInstructions === DEFAULT_MEMORY_INSTRUCTIONS) task.agent.memoryInstructions = "";
+  if (!enabled && [DEFAULT_MEMORY_INSTRUCTIONS, LEGACY_MEMORY_INSTRUCTIONS].includes(task.agent.memoryInstructions)) {
+    task.agent.memoryInstructions = "";
+  }
   // The role affects the task's ports, Memory tab and sidebar mark.
   render();
   // Both chat modes save the same can_interact value, so autosave may have nothing to check.
@@ -2393,7 +2397,7 @@ function renderAgentTab(task) {
   const historyInput = document.getElementById("historyCharsInput");
   historyInput.onchange = () => {
     // Blank, or the model's own figure, follows the model. Anything else is the
-    // author's, held to the floor compaction works with.
+    // admin's, held to the floor compaction works with.
     const asked = parseCount(historyInput.value);
     const known = modelCapabilityValue(task.agent.model, "history_chars");
     task.agent.historyChars = Number.isFinite(asked) && asked > 0 && asked !== known
@@ -2548,7 +2552,7 @@ function renderAgentTab(task) {
   // Naming the task is the first half of adding a dependency; naming the
   // connection is the second. The name is the port at both ends, so it is asked
   // for rather than derived silently: two dependencies given one name are one
-  // queue, and that is a thing the author means rather than a thing that
+  // queue, and that is a thing the admin means rather than a thing that
   // happens to them. A suggestion is filled in so the common case is one click
   // and Enter.
   //
@@ -2626,7 +2630,7 @@ function depProblem(text) {
  * the single agent an interactive session runs, which the supervisor builds
  * rather than reads and which no graph names. There is nothing on disk to draw
  * from and nothing this page may write — saving it would put a node in the
- * graph that the user never authored. Testing it still works, because that only
+ * graph that the admin never authored. Testing it still works, because that only
  * needs the node's name.
  */
 function renderExistingNodeTab(task) {
@@ -2641,7 +2645,7 @@ function renderExistingNodeTab(task) {
 
 /* -- Memory tab ---------------------------------------------------------- */
 
-/** The interactive task gets all four tools when it remembers users. */
+/** The interactive task gets all four tools when it remembers visitors. */
 function memoryToolTags() {
   return Object.keys(MEMORY_TOOLS).map((name) => {
     const tool = toolSwatch(name);
@@ -2655,7 +2659,7 @@ function renderMemoryTab(task) {
   const active = memoryOn(task);
   const off = !task.agent.canInteract ? "Only an interactive task can use memory. Set Interaction to Yes or clear the instructions."
     : workflow.input !== MEMORY_CHANNEL ? "Memory works with Chat server input."
-    : "Memory is off. On the Agent tab, set Interaction to Yes — agent chats and remembers users.";
+    : "Memory is off. On the Agent tab, set Interaction to Yes — agent chats and remembers visitors.";
   const instructions = task.agent.memoryInstructions;
   document.getElementById("tabContent").innerHTML =
     (active ? "" : '<div class="panel-note">' + icon("alert-triangle") + " " + off + "</div>") +
@@ -3912,7 +3916,7 @@ function paintScheduleStatus() {
  * needs. `start`, where present, is said about sending an invite.
  *
  * The rest are where a chat server differs from a chat bot: `account` is what the
- * participants talk to and `token` what its credential is called, a bot and
+ * visitors talk to and `token` what its credential is called, a bot and
  * its bot token unless said otherwise. `inviteCommand` is what an invite code
  * is sent with, `/start` otherwise; `invite` replaces the step that says how,
  * and `inviteShare` the line beside a new code. `serviceAddress` asks for the
@@ -3945,8 +3949,8 @@ const CHANNELS = {
     icon: "discord",
     secrets: ["DISCORD_BOT_TOKEN"],
     create: "In the <strong>Discord Developer Portal</strong>, create an application, add a bot to it and " +
-      "copy the bot's token. Add the bot to a server your participants are in. They can message it directly. " +
-      "Add a bot to a server, the bot only answers to @mention.",
+      "copy the bot's token. Add the bot to a server your visitors belong to. Visitors can message it directly " +
+      "or @mention it in a server channel.",
   },
   slack: {
     label: "Slack",
@@ -3954,17 +3958,17 @@ const CHANNELS = {
     secrets: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"],
     create: "At <strong>api.slack.com/apps</strong>, create an app. Turn on <strong>Socket Mode</strong> and " +
       "copy the app-level token it makes, which starts with <code>xapp-</code>. Subscribe the bot to the " +
-      "<code>message.im</code> and <code>app_mention</code> events, and in <strong>App Home</strong> let users " +
+      "<code>message.im</code> and <code>app_mention</code> events, and in <strong>App Home</strong> let workspace members " +
       "send messages from the Messages tab. Give the bot the <code>chat:write</code>, <code>files:write</code>, " +
       "<code>im:history</code>, <code>app_mentions:read</code>, <code>users:read</code> and " +
       "<code>channels:read</code> scopes, install the app to your workspace and copy its bot token, which " +
-      "starts with <code>xoxb-</code>. Participants can message the app directly, or mention it in a channel " +
+      "starts with <code>xoxb-</code>. Visitors can message the app directly, or mention it in a channel " +
       "it has been added to.",
     start: "Slack takes a message that starts with <code>/</code> for a command, so they type a space before it.",
   },
 };
 
-/** What a channel's participants talk to, and what its credential is called. */
+/** What a channel's visitors talk to, and what its credential is called. */
 function channelAccount(channel) {
   return CHANNELS[channel].account || "bot";
 }
@@ -4016,7 +4020,7 @@ function inputChannelOption(channel) {
     'aria-label="Set up ' + about.label + ' in Workflow Channels">' + icon(about.icon) + "</button></div>";
 }
 
-/** Update the live label without replacing fields the operator may be editing.
+/** Update the live label without replacing fields the admin may be editing.
  * A get_channel response already in flight can contain an older snapshot. */
 function updateChannelState({ channel, state, detail }) {
   if (!Object.hasOwn(CHANNELS, channel)) return;
@@ -4085,7 +4089,7 @@ function channelGuideHtml(channel) {
     (settings && settings.admission === "anyone"
       ? '<li>Anyone who can message your ' + channelAccount(channel) + ' can use the server while it is running. ' +
         'To limit it to people you invite, change <strong>Who can use this bot</strong> below.</li>'
-      : "<li>" + (about.invite || "Create an invite for each participant and have them send the <code>/start</code> " +
+      : "<li>" + (about.invite || "Create an invite for each visitor and have them send the <code>/start</code> " +
         "command with the invite code to your bot." + (about.start ? " " + about.start : "")) + "</li>") + "</ol>" +
     '<p>Press <strong>Start server</strong> to connect the selected channel. The OS keychain stores the credentials.</p></div>';
 }
@@ -4213,7 +4217,7 @@ function wireChannelSharing(section) {
 
 function chatOptionsHtml(settings) {
   const invite = settings.admission === "invited"
-    ? '<p class="panel-note">Invited users only. In Channels → Chat server, click <strong>Create invite</strong>. ' +
+    ? '<p class="panel-note">Invited visitors only. In Channels → Chat server, click <strong>Create invite</strong>. ' +
       'Have the visitor send <code>/invite CODE</code> in this chat' +
       (settings.memory?.enabled ? ' after signing in.' : '.') + '</p>'
     : "";
@@ -4401,12 +4405,12 @@ function renderChannelSettings(channel) {
   const command = about.inviteCommand || "/start";
   const token = channelToken(channel);
   const senders = settings && settings.allow_from.length
-    ? settings.allow_from.join(", ") : "No participants yet";
+    ? settings.allow_from.join(", ") : "No visitors yet";
   return (about.serviceAddress ? hostingHtml(settings) : "") +
     '<div class="settings-row channel-status"><span class="settings-key">' + icon(about.icon) +
     ' Status</span><span class="settings-val"><span id="channelState-' + channel + '" aria-live="polite">' +
     esc(channelStatus(channel)) + "</span>" +
-    ' <button class="icon-btn" id="channelRefresh" type="button" aria-label="Refresh channel and allowed users" title="Refresh channel and allowed users">' +
+    ' <button class="icon-btn" id="channelRefresh" type="button" aria-label="Refresh channel and allowed visitors" title="Refresh channel and allowed visitors">' +
     icon("refresh") + "</button></span></div>" +
     (settings?.builtin ? "" : about.secrets.map((role) =>
       '<label class="settings-row"><span class="settings-key">' +
@@ -4428,7 +4432,7 @@ function renderChannelSettings(channel) {
     '<div class="settings-row"><label class="settings-key" for="channelAdmission">Who can use this bot</label>' +
     '<span class="settings-val"><select class="settings-input" id="channelAdmission"' +
     (settings ? "" : " disabled") + ">" +
-    '<option value="invited"' + (open ? "" : " selected") + ">Invited users only</option>" +
+    '<option value="invited"' + (open ? "" : " selected") + ">Invited visitors only</option>" +
     '<option value="anyone"' + (open ? " selected" : "") + ">Anyone who can message it</option></select>" +
     (open ? '<span class="panel-note">The server accepts messages from anyone who can reach this ' +
       channelAccount(channel) + ".</span>" : "") +
@@ -4437,9 +4441,9 @@ function renderChannelSettings(channel) {
       '<input class="settings-input" id="channelMaxOpen" type="number" min="1" max="1000" required style="max-width:90px" ' +
       'value="' + esc(String(settings?.max_open_chats ?? "")) + '"' + (settings ? "" : " disabled") + "></span></label>" +
     (open ? "" :
-    '<div class="settings-row"><span class="settings-key">Allowed users</span>' +
+    '<div class="settings-row"><span class="settings-key">Allowed visitors</span>' +
     '<span class="settings-val mono">' + esc(senders) + "</span></div>" +
-    '<div class="settings-row channel-participants"><label class="settings-key" for="channelLabel">Invite a user</label>' +
+    '<div class="settings-row channel-participants"><label class="settings-key" for="channelLabel">Invite a visitor</label>' +
     '<span class="settings-val"><input class="settings-input" id="channelLabel" ' +
     'placeholder="Name or unit (optional)" maxlength="120" spellcheck="false"> ' +
     '<button class="btn" id="channelCreateInvite" type="button">Create invite</button>' +
@@ -4500,7 +4504,7 @@ function reloadChannelSettings() {
   }
 }
 
-/** Let the operator pick a saved account or enter a new ID verbatim. */
+/** Let the admin pick a saved account or enter a new ID verbatim. */
 function wireAccountPicker(input, toggle, list, changed) {
   const options = Array.from(list.children);
   let matches = [];
@@ -4981,7 +4985,7 @@ function wireChannelSettings(channel) {
   };
 }
 
-/* -- per-user memory on the Chat server channel --------------------------- */
+/* -- per-visitor memory on the Chat server channel --------------------------- */
 
 // What each outcome root records of a compaction pass is called on screen.
 const COMPACTION_OUTCOMES = {
@@ -5013,7 +5017,7 @@ function compactionSchedule() {
   return channelInfo(MEMORY_CHANNEL).settings.memory.compaction.schedule || newCompactionSchedule();
 }
 
-/** Follow the Agent tab unless the author has selected a separate Compaction model. */
+/** Follow the Agent tab unless the admin has selected a separate Compaction model. */
 function compactionModelId(task) {
   return channelInfo(MEMORY_CHANNEL).settings.memory.compaction.model || task.agent.model || DEFAULT_MODEL;
 }
@@ -5046,7 +5050,7 @@ function memorySettingsHtml(task) {
     '<div class="prop-card"><label class="prop-card-label" for="memoryMaxProfile">' + icon("align-left") + " Profile size (characters)</label>" +
     '<input class="prop-input" id="memoryMaxProfile" type="text" inputmode="numeric" value="' +
     esc(formatCount(memory.max_profile_chars)) + '"></div>' +
-    '<div class="prop-card"><label class="prop-card-label" for="memoryMaxFacts">' + icon("history") + " Facts per user</label>" +
+    '<div class="prop-card"><label class="prop-card-label" for="memoryMaxFacts">' + icon("history") + " Facts per visitor</label>" +
     '<input class="prop-input" id="memoryMaxFacts" type="text" inputmode="numeric" value="' +
     esc(formatCount(memory.max_facts)) + '"></div>' +
     '<div class="prop-card"><div class="prop-card-label">' + icon("cpu") + '<label for="compactionModel">Compaction model</label>' +
@@ -5233,7 +5237,7 @@ function saveCompactionSchedule(change) {
   return saveCompactionSettings({ schedule: compactionScheduleForFile(schedule) });
 }
 
-/** Fetch account details only when the operator is looking at Visitors. */
+/** Fetch account details only when the admin is looking at Visitors. */
 async function refreshVisitorMemory() {
   const conn = session.conn;
   if (!conn) return;
@@ -5531,7 +5535,7 @@ const MCP_REVIEW_CHOICE = "review:";
  * it was left.
  *
  * `reviews` holds each server's last review: the tools it offers now, shown so
- * the user can approve them. `drafts` holds each server page's fields as typed
+ * the admin can approve them. `drafts` holds each server page's fields as typed
  * and not yet saved, and the page is drawn from them rather than from what is
  * stored. Saving a server drops both of its own, because the review was of the
  * settings it had before.
@@ -5744,7 +5748,7 @@ function renderMcpPanel(panel) {
   panel.querySelectorAll("[data-open-mcp]").forEach((row) => {
     row.onclick = () => selectMcpServer(row.dataset.openMcp);
   });
-  // The name follows the URL until the user types one of their own, and again
+  // The name follows the URL until the admin types one of their own, and again
   // once they clear it.
   const newName = document.getElementById("mcpNewName");
   let suggestName = true;
@@ -6191,7 +6195,7 @@ function renderSystemSettingsPanel(panel) {
   // a session has ever started.
   document.getElementById("sysWorkspace").textContent = projectFolder() || "not connected";
   // Named in the warning as well as in the row above it: the folder a button
-  // empties is the one thing the user has to recognise before pressing it.
+  // empties is the one thing the admin has to recognise before pressing it.
   if (projectFolder()) document.getElementById("sysResetProject").textContent = projectFolder();
   document.getElementById("sysResetBtn").onclick = resetProject;     // in app.js
   document.getElementById("sysSecretsBtn").onclick = manageSecrets;  // in app.js

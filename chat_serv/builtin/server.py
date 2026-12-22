@@ -25,7 +25,7 @@ SESSION_SECONDS = 86400
 
 
 class BuiltinStore(Store):
-    """Operator-issued sign-in links and independent browser sessions."""
+    """Admin-issued sign-in links and independent browser sessions."""
 
     def __init__(self, path):
         super().__init__(path)
@@ -197,7 +197,7 @@ class BuiltinServer(ChatServer):
                 raise HttpError(404, "Map unavailable.", "not_found")
             failure = result.get("failure")
             if failure == "access":
-                raise HttpError(503, "Mapbox denied access. Ask the host to check MAPBOX_API_KEY "
+                raise HttpError(503, "Mapbox denied access. Ask the admin to check MAPBOX_API_KEY "
                                 "and its map permissions.", "map_access")
             if failure == "limit":
                 raise HttpError(429, "Mapbox request limit reached. Try again shortly.", "map_limit")

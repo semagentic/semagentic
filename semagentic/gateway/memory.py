@@ -1,12 +1,12 @@
-"""The memory tools: one user's profile and facts, read and written for one session.
+"""The memory tools: one visitor's profile and facts, read and written for one session.
 
 The gateway serves these tools because the memory folder is never mounted
-in a sandbox and vector search uses the user's key. Root's grant names the
-folder. No tool input names a user or a path, and a fact id the model passes
-must be one of that user's facts.
+in a sandbox and vector search uses the admin's key. Root's grant names the
+folder. No tool input names a visitor or a path, and a fact id the model passes
+must be one of that visitor's facts.
 
 Offered only to a session with a memory grant: the interactive task of a Chat
-server conversation with a logged-in user, or that user's compaction task.
+server conversation with a logged-in visitor, or that visitor's compaction task.
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ def describe(grant: MemoryGrant) -> List[dict]:
 
 
 def session_context(session: SessionGrant) -> str:
-    """The signed-in user's profile and guidance, with a few facts until a profile exists."""
+    """The signed-in visitor's profile and guidance, with a few facts until a profile exists."""
     grant = session.memory
     recent = ""
     try:
@@ -109,7 +109,7 @@ def session_context(session: SessionGrant) -> str:
 
 
 def invoke(session: SessionGrant, name: str, input: dict, post: Post) -> ToolResultContent:
-    """Answer one call to a memory tool, against the granted user's folder only."""
+    """Answer one call to a memory tool, against the granted visitor's folder only."""
     if session.memory is None or name not in session.memory.tools():
         raise ToolError(f"{name} is not one of this session's memory tools")
     try:

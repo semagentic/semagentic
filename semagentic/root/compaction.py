@@ -4,12 +4,12 @@ Root's :class:`~semagentic.root.scheduler.Scheduler` reserves
 :data:`COMPACTION_SCHEDULE` for memory. When it comes due, root starts a
 compaction pass here.
 
-**One pass** checks one user at a time and skips anyone with a chat running.
-Changed facts get a one-task consolidation workflow bound to that user.
+**One pass** checks one visitor at a time and skips anyone with a chat running.
+Changed facts get a one-task consolidation workflow bound to that visitor.
 Root can also rebuild an index without running the model again.
 
 **A live chat takes priority.** Opening a chat stops compaction for that
-user and skips the rebuild. The next pass checks their memory again.
+visitor and skips the rebuild. The next pass checks their memory again.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from .scheduler import (
 
 # The only task in the compaction workflow.
 COMPACTION_TASK = "compaction"
-# Time limit per user's compaction task.
+# Time limit per visitor's compaction task.
 COMPACTION_LIMIT_SECONDS = 30 * 60.0
 # What the compaction task is first told.
 _OPENING = "Tidy this person's memory now."
@@ -54,10 +54,10 @@ def compaction_schedule(config: Optional[MemoryConfig]) -> Optional[Schedule]:
 
 
 def compaction_workflow(graph: GraphSpec, config: MemoryConfig) -> GraphSpec:
-    """Build the one-task workflow that compacts one user's memory.
+    """Build the one-task workflow that compacts one visitor's memory.
 
     The task runs on the compaction model. Its prompt carries the interactive
-    task's system prompt as context it does not follow, and the operator's
+    task's system prompt as context it does not follow, and the admin's
     compaction instructions. Its tool lists are empty. Its only tools
     are the memory tools its grant gives it. It has a schedule only because a
     chain starts at a scheduled task. Nothing arms it.
@@ -86,7 +86,7 @@ def compaction_workflow(graph: GraphSpec, config: MemoryConfig) -> GraphSpec:
 
 
 def compaction_binding(user: MemoryUser, graph: GraphSpec, config: MemoryConfig) -> MemoryBinding:
-    """Bind the compaction task to one user's memory and tools."""
+    """Bind the compaction task to one visitor's memory and tools."""
     grant = MemoryGrant(
         folder=str(user_folder(user.user_id)),
         instructions=_interactive(graph).memory_instructions,
@@ -112,7 +112,7 @@ def _work(folder: Path, embedding: str) -> Tuple[bool, bool]:
 
 
 def needs_compaction(user_id: str, embedding: Optional[str] = None) -> bool:
-    """Whether either stage of the pass has work for this user."""
+    """Whether either stage of the pass has work for this visitor."""
     if embedding is None:
         config = memory_settings()
         embedding = config.embedding if config else ""
@@ -120,9 +120,9 @@ def needs_compaction(user_id: str, embedding: Optional[str] = None) -> bool:
 
 
 class Compactor:
-    """Runs compaction passes, one at a time, and stops a user's compaction when their chat opens.
+    """Runs compaction passes, one at a time, and stops a visitor's compaction when their chat opens.
 
-    ``rebuild`` builds a user's index using the supplied guard for publication,
+    ``rebuild`` builds a visitor's index using the supplied guard for publication,
     raising ``EigenError`` when it cannot. ``record`` is told
     each pass's outcome under :data:`COMPACTION_SCHEDULE`.
     """
@@ -136,7 +136,7 @@ class Compactor:
         self._cond = threading.Condition()
         self._thread: Optional[threading.Thread] = None
         self._stopping = False
-        # The user whose memory is being compacted, the current conversation and
+        # The visitor whose memory is being compacted, the current conversation and
         # whether it was stopped because their chat opened.
         self._current: Optional[str] = None
         self._conversation: Optional[str] = None
@@ -156,17 +156,17 @@ class Compactor:
         return True
 
     def stop(self) -> None:
-        """Cancel the current user's run and stop the pass when the server stops."""
+        """Cancel the current visitor's run and stop the pass when the server stops."""
         with self._cond:
             self._stopping = True
         self.stop_user(None)
 
     def chat_opened(self, user_id: str) -> None:
-        """Stop compaction for a user who opens a conversation."""
+        """Stop compaction for a visitor who opens a conversation."""
         threading.Thread(target=self.stop_user, args=(user_id,), name="semagentic-compaction-stop", daemon=True).start()
 
     def stop_user(self, user_id: Optional[str], *, wait: bool = False) -> None:
-        """Cancel compaction for ``user_id`` (any user if ``None``) and skip the rebuild.
+        """Cancel compaction for ``user_id`` (any visitor if ``None``) and skip the rebuild.
 
         With ``wait``, drain a running supervisor. An index build can finish
         its in-flight work but its guard prevents it publishing anything.
@@ -218,11 +218,11 @@ class Compactor:
             outcome, detail = OUTCOME_STOPPED, "the server stopped during the pass"
         else:
             outcome = OUTCOME_DONE
-            detail = f"compacted memory for {compacted} users, rebuilt {indexed} other indexes, skipped {skipped}"
+            detail = f"compacted memory for {compacted} visitors, rebuilt {indexed} other indexes, skipped {skipped}"
         self.record(COMPACTION_SCHEDULE, outcome, detail)
 
     def _compact(self, user: MemoryUser, graph: GraphSpec, config: MemoryConfig) -> str:
-        """Claim a queued user before checking admission, so deletion can see and stop this work."""
+        """Claim a queued visitor before checking admission, so deletion can see and stop this work."""
         with self._cond:
             if self._stopping:
                 return "skipped"

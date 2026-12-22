@@ -1,7 +1,7 @@
-"""One user's memory folder: the profile, the fact files, and where the index goes.
+"""One visitor's memory folder: the profile, the fact files, and where the index goes.
 
 ```text
-<user folder>/
+<visitor folder>/
     profile.md            the profile, rewritten whole
     facts/<fact_id>.md    one fact per file: YAML front matter, then the fact
     facts.rev             revision of the facts for a build to check
@@ -94,7 +94,7 @@ class FactFields:
 # -- where ----------------------------------------------------------------------
 
 def memory_root() -> Path:
-    """Where this project keeps every user's memory. Not created here."""
+    """Where this project keeps every visitor's memory. Not created here."""
     return semagentic_home() / MEMORY_DIR
 
 
@@ -107,7 +107,7 @@ def new_user_id() -> str:
 
 
 def user_folder(user_id: str) -> Path:
-    """The folder of one user's memory. Not created here."""
+    """The folder of one visitor's memory. Not created here."""
     if not valid_user_id(user_id):
         raise MemoryStoreError(f"{user_id!r} is not a user id", code="memory.files.user_id")
     return memory_root() / user_id
@@ -126,7 +126,7 @@ def valid_fact_id(fact_id: object) -> bool:
 
 
 def write_lock(folder: Path) -> ExitStack:
-    """Serialize writers in root and the gateway on the user's directory.
+    """Serialize writers in root and the gateway on the visitor's directory.
 
     Each writer opens its own descriptor. The lock spans the checks and the
     write, and stays on the directory when the destination file is replaced.
@@ -143,7 +143,7 @@ def write_lock(folder: Path) -> ExitStack:
                 raise MemoryStoreError("the memory folder changed", code="memory.files.folder_changed")
             return stack.pop_all()
     except (ImportError, OSError) as e:
-        raise MemoryStoreError(f"could not lock the user's memory: {e}", code="memory.files.lock") from e
+        raise MemoryStoreError(f"could not lock the visitor's memory: {e}", code="memory.files.lock") from e
 
 
 def read_marker(path: Path) -> str:
@@ -303,7 +303,7 @@ def save_fact(folder: Path, fields: FactFields, *, max_facts: int, source_conv: 
               replaces_id: Optional[str] = None, now: Optional[datetime] = None) -> Fact:
     """Write a new fact, or rewrite fact ``replaces_id``. Returns the fact as written.
 
-    A new fact is refused when the user already has ``max_facts``. A rewrite
+    A new fact is refused when the visitor already has ``max_facts``. A rewrite
     keeps its id and when it was first written.
     """
     checked = check_fact_fields(fields)
@@ -315,7 +315,7 @@ def save_fact(folder: Path, fields: FactFields, *, max_facts: int, source_conv: 
                         **_field_values(checked))
         else:
             if count_facts(folder) >= max_facts:
-                raise MemoryStoreError(f"this user already has {max_facts} facts, the most they may have. "
+                raise MemoryStoreError(f"this visitor already has {max_facts} facts, the most they may have. "
                                        "Replace or delete one first", code="memory.files.facts_full")
             fact = Fact(id="f_" + secrets.token_hex(8), created_at=stamp, updated_at=stamp,
                         source_conv=source_conv, **_field_values(checked))

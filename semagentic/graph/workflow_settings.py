@@ -43,7 +43,7 @@ _TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 @dataclass(frozen=True)
 class Schedule:
-    """One schedule that starts a task, as its author wrote it.
+    """One schedule the admin set for a task.
 
     A schedule is written under the task it starts. Its shape is checked here.
     Whether its time zone exists is decided in :mod:`semagentic.root.recurrence`:
@@ -213,19 +213,19 @@ class WorkflowSettings:
     max_parallel: int = DEFAULT_MAX_PARALLEL
     # New workflows receive messages through the built-in Chat server.
     input: str = CHAT_SERVER
-    # How long a conversation may wait for its user's next
+    # How long a conversation may wait for its visitor's next
     # message before it is frozen, in whole minutes. Freezing stops the
-    # conversation's processes and keeps what its nodes remember, so the user's
+    # conversation's processes and keeps what its nodes remember, so the visitor's
     # next message carries on from where it left off.
     idle_timeout_minutes: int = DEFAULT_IDLE_TIMEOUT_MINUTES
-    # How long a frozen conversation is kept waiting for its user before it is
+    # How long a frozen conversation is kept waiting for its visitor before it is
     # ended, in whole minutes, counted from when it was frozen. Ending it means
-    # the user's next message starts a new conversation that remembers nothing
+    # the visitor's next message starts a new conversation that remembers nothing
     # of this one, so a channel chat does not grow without end.
     suspended_timeout_minutes: int = DEFAULT_SUSPENDED_TIMEOUT_MINUTES
     # How many conversations that are not running are kept, frozen and ended
     # together, each with its whole folder. Past this, the one least recently
-    # active is deleted, and a frozen one's user starts afresh on their next
+    # active is deleted, and a frozen one's visitor starts afresh on their next
     # message.
     max_saved_conversations: int = DEFAULT_MAX_SAVED_CONVERSATIONS
     # The hosts this workflow's nodes may reach through the managed egress

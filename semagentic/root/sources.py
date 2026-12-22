@@ -2,7 +2,7 @@
 
 A task's sources are ``docs/<task>/``, and each folder directly under it is
 one data source: the task's own copy of some files, uploaded from the editor.
-An author may have one indexed, and the task then searches it with
+An admin may have one indexed, and the task then searches it with
 ``DocumentSearch`` (:mod:`semagentic.index`).
 
 **A client names a task and a folder, never a path on this machine.** Root
@@ -330,7 +330,7 @@ def build_embedded_index(gateway, proxy, folder: Path, index: Path, model: Optio
                          *, guard: Optional[BuildGuard] = None) -> dict:
     """Build the index of ``folder`` at ``index``, with vectors from ``model`` when one is given.
 
-    The gateway asks for the vectors, because the request spends the user's
+    The gateway asks for the vectors, because the request spends the admin's
     key. Returns what :func:`build_index` returns.
     """
     if model is None:

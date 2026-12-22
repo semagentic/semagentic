@@ -2,7 +2,7 @@
  *
  * `workflow.js` is the workflow being authored, which is true whether or not
  * anything is listening on the other end of this socket. This file is the
- * other half: the gate the user meets first, and the Test tab, where one task
+ * other half: the gate the admin meets first, and the Test tab, where one task
  * becomes a running session.
  *
  * Starting the server flushes the authored graph with `save_graph`. While
@@ -711,7 +711,7 @@ function setState(state, text) {
  *
  * The states that happen before a chat exists are not lost by this. Connecting,
  * a locked keychain and a refused connection are the gate's, which is the one
- * thing the user cannot get past; a save is the Save button's line. Those say
+ * thing the admin cannot get past; a save is the Save button's line. Those say
  * more than a word in a corner could.
  */
 function paintState() {
@@ -726,7 +726,7 @@ function paintState() {
 /** Put the gate in one state, described in full.
  *
  * Every field is set on every call rather than only the ones that changed:
- * this is the one element the user cannot get past, and a stale button or a
+ * this is the one element the admin cannot get past, and a stale button or a
  * left-over error on it is a dead end with no way back.
  */
 function gateState({ icon: iconName, title, text, error, ask, button, busy, bad, onSubmit }) {
@@ -787,7 +787,7 @@ function askForPassphrase(error) {
   });
 }
 
-/** Open the connection, unlock if the gateway asks, then let the user in.
+/** Open the connection, unlock if the gateway asks, then let the admin in.
  *
  * Run before anything else on the page is usable. A workflow can be authored
  * against a supervisor that is not answering, but the first thing this app
@@ -939,7 +939,7 @@ async function enterApp() {
  * the supervisor, so a reload holds one and not the other — making a task out
  * of what the supervisor reports is what keeps the conversation reachable
  * instead of stranding a live runtime behind a page that has forgotten it. And
- * `?node=` names a node of the user's real graph, which was never this page's
+ * `?node=` names a node of the admin's real graph, which was never this page's
  * to begin with.
  *
  * Either way the task is marked as not authored here, so nothing on this page
@@ -996,7 +996,7 @@ function tokenFromUrl() {
   return new URLSearchParams(window.location.search).get("token") || "";
 }
 
-/** Which node of the user's real graph this page was opened on, if any.
+/** Which node of the admin's real graph this page was opened on, if any.
  *
  * Optional, and naming nothing is the ordinary case: the editor authors its
  * own nodes and tests those. `?node=<name>` is how a node that is already in
@@ -1587,7 +1587,7 @@ function renderTestSetup(task, content) {
   // The one thing that really makes this button do nothing. An empty system
   // prompt is refused too, by the supervisor — but it is refused with a
   // sentence saying so, which is a better answer than a button greyed out for
-  // a reason the user has to guess at from somewhere else on the page.
+  // a reason the admin has to guess at from somewhere else on the page.
   let blocked = session.conn ? "" : "Not connected to a supervisor.";
   const chats = testIsInteractive(task);
   const port = chats ? "input" : firstInputPort(task);
@@ -1675,15 +1675,15 @@ function testProblem(text) {
  * Done at the door, on every connection, because the graph is the thing this
  * page edits and a page that opened on an empty one would offer to save that
  * emptiness over it. It is also what makes the editor pick up where the last
- * tab left off without the user finding a menu item to do it.
+ * tab left off without the admin finding a menu item to do it.
  *
- * A graph that will not load is not a reason to keep the user out — the editor
+ * A graph that will not load is not a reason to keep the admin out — the editor
  * works against no supervisor at all. It leaves `workflow.loaded` false, which
  * is what stops the Save button replacing files this page never read.
  */
 async function loadWorkflow(conn) {
   // Once per page. A reconnect runs this path again, and a load that replaced
-  // the tasks on screen would throw away whatever the user has typed since —
+  // the tasks on screen would throw away whatever the admin has typed since —
   // a connection dropping is not a reason to lose an unsaved edit. The Save
   // button stays usable because the graph was read on the first connection.
   if (!workflow.loaded) {
@@ -1773,17 +1773,17 @@ async function deleteTask(task) {
   }
 }
 
-/** Ask the user to type a word before something irreversible happens.
+/** Ask the admin to type a word before something irreversible happens.
 
  * The page's own dialog rather than `window.prompt`. A browser is free to
  * suppress its built-in dialogs — a page in a sandboxed frame gets none at
- * all, and a user who has ticked "prevent this page from creating more
+ * all, and an admin who has ticked "prevent this page from creating more
  * dialogs" gets none after the first — and a suppressed prompt is
  * indistinguishable from a button that does nothing. A confirmation that
- * silently answers "no" is a control the user cannot reach.
+ * silently answers "no" is a control the admin cannot reach.
  *
  * Typing the word is the confirmation, not a click. A click is what got the
- * user here, and the button that acts stays disabled until the field says the
+ * admin here, and the button that acts stays disabled until the field says the
  * word, so nothing irreversible is one stray press away.
  *
  * Resolves true if they typed it and pressed the button, false for every other
@@ -1915,7 +1915,7 @@ async function resetProject() {
  *
  * An empty user keychain needs no unlock prompt, so offer to fill it on the
  * first attach. Projects with credentials already configured skip the dialog.
- * The server reports the first attach once, so a user who closes the dialog is
+ * The server reports the first attach once, so an admin who closes the dialog is
  * not asked again; the Danger Zone button is still there.
  */
 async function offerSecretsToNewProject() {
@@ -1965,7 +1965,7 @@ async function manageSecrets() {
 
 /** Ask for the keychain passphrase and unlock the store with it, retrying a
  * wrong one up to three times — the same shape {@link unlockIfNeeded} asks
- * in at startup. Resolves the passphrase that worked, or `null` if the user
+ * in at startup. Resolves the passphrase that worked, or `null` if the admin
  * cancelled or ran out of attempts.
  */
 async function unlockSecretsStore() {
@@ -2113,7 +2113,7 @@ const CUSTOM_SECRETS_MAX = 24;
 
 /** The "Manage secrets" dialog itself: one field per built-in secret, under
  * the heading of its group, then a row per custom one, already unlocked and
- * filled with what is actually stored. A custom secret is one the user names,
+ * filled with what is actually stored. A custom secret is one the admin names,
  * for a service this build does not know, such as a third-party tool server's
  * API key. `groups` holds the built-in secrets, each group a `label` and its
  * `fields`, and every other key of `values` is a custom secret.
@@ -2425,7 +2425,7 @@ function refreshWorkflowErrors() {
 /** Take up what root's check of the workflow found, and count them on the sidebar's Errors row.
  *
  * Run on every save and once when the workflow loads, so a problem shows up
- * while the author is still making it. `saved` is the line to show beside the
+ * while the admin is still making it. `saved` is the line to show beside the
  * run button. The Errors panel, when it is showing these, is redrawn with them.
  */
 function showGraphProblems(problems, saved) {
@@ -2503,7 +2503,7 @@ async function startTest(task, seed = "") {
   // Asked here as well as at the far end, and not to gate the button: the
   // supervisor's refusal names the file a prompt lives in, which is the right
   // answer for a client that authored one and the wrong one for a page with
-  // the box on its other tab. Same rule, said where the user can act on it.
+  // the box on its other tab. Same rule, said where the admin can act on it.
   if (task.authored && !task.agent.prompt.trim()) {
     testProblem(
       "A system prompt is required before this task can be tested. Add one on " +
@@ -2518,7 +2518,7 @@ async function startTest(task, seed = "") {
   if (startButton) startButton.disabled = true;
   if (seedButton) seedButton.disabled = true;
   try {
-    // Only what this page authored. A node that came from the user's graph has
+    // Only what this page authored. A node that came from the admin's graph has
     // its own spec and prompt on disk, and this page holds neither — writing
     // what it does hold would replace them with a blank.
     if (task.authored) {
@@ -2780,7 +2780,7 @@ async function copyText(text, button) {
     await navigator.clipboard.writeText(text);
   } catch (e) {
     // Refused in a page served without TLS, or without permission. Falling back
-    // to a selection is what leaves the user able to copy it themselves rather
+    // to a selection is what leaves the admin able to copy it themselves rather
     // than a button that appears to do nothing.
     const box = document.createElement("textarea");
     box.value = text;
@@ -3043,7 +3043,7 @@ function renderWorkflowRun(panel, jobId) {
   };
 }
 
-// A playbook can request Bash, but cannot carry the author's confirmation.
+// A playbook can request Bash, but cannot carry the admin's confirmation.
 const confirmedBash = new WeakMap();
 
 async function confirmBash(tasks) {

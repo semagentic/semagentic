@@ -8,7 +8,7 @@ this is a path of its own rather than a mode of the agent loop:
   itself.
 * **The voice model decides when a turn happens.** A *turn* here is what it is
   everywhere else, one round of the node's work. It ends when the model has finished
-  speaking or the user interrupted, and this says so with ``call_turn_done``, which
+  speaking or the visitor interrupted, and this says so with ``call_turn_done``, which
   is when the supervisor collects what the node emitted. An Emit made with no speech
   under way is a turn of its own, because nothing else would end one.
 * **The model has the node's tools on a call.** Dispatch enforces the same grants as a typed turn.
@@ -16,7 +16,7 @@ this is a path of its own rather than a mode of the agent loop:
   so any tool but Emit runs on a thread of its own, one at a time in the order asked.
   Emit stays on the reading thread: it only writes a file, and a request for a worker
   should not wait behind a slow tool.
-* **Work can also go to a node connected to this one, as a message.** If the author has
+* **Work can also go to a node connected to this one, as a message.** If the admin has
   wired an edge back, the answer is one more message arriving on this node's input
   port, as it is for a typed interactive node. Nothing here pairs the two.
 
@@ -437,7 +437,7 @@ class LiveCall:
                 self._generating = True
             self.send({"rid": self.rid, "type": "call_audio", "data": event.data, "unlogged": True})
         elif isinstance(event, Interrupted):
-            # What the page has queued to play is what the user just talked over.
+            # What the page has queued to play is what the visitor just talked over.
             self.send({"rid": self.rid, "type": "call_audio", "clear": True, "unlogged": True})
             self._end_turn(interrupted=True)
         elif isinstance(event, TurnComplete):

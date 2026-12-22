@@ -1,7 +1,7 @@
-"""How a conversation shows maps, charts and other visuals to its user.
+"""How a conversation shows maps, charts and other visuals to its visitor.
 
 Some tools can return the same visual two ways: an interactive HTML view, or a
-static image. Which one a conversation can show depends on where its user reads
+static image. Which one a conversation can show depends on where its visitor reads
 it, so it is chosen per channel. A chat service such as Telegram or Discord
 has the setting, and starts at static images, since it displays images and
 not HTML. The browser client's own chat has no setting and defaults to HTML:

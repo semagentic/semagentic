@@ -38,7 +38,7 @@ def host_matches(host: str, pattern: str) -> bool:
 
     A plain domain also covers its ``www.`` host: ``example.com`` covers
     ``www.example.com``, because a site is usually served from there and an
-    author naming the site means both. It covers no other subdomain, and an
+    admin naming the site means both. It covers no other subdomain, and an
     entry that already starts with ``www.`` gains nothing.
 
     ``*.example.com`` covers ``foo.example.com`` but not bare ``example.com``,
