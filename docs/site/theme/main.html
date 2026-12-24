@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block header %}
+  <header class="md-header" data-md-component="header">
+    <nav class="md-header__inner md-grid" aria-label="Main">
+      <label class="md-header__button md-icon" for="__drawer">
+        {% include ".icons/lucide/menu.svg" %}
+        <span class="md-visually-hidden">Menu</span>
+      </label>
+      <a class="brand" href="{{ nav.homepage.url | url or './' }}" aria-label="Semagentic docs home">
+        <img src="{{ 'assets/mark.svg' | url }}" width="34" height="34" alt="">
+        Semagentic <span>Docs</span>
+      </a>
+      <div class="sections">
+        {% for section in nav.items %}
+          {% if not loop.first %}
+            {% set path = section.children[0].url if section.children else section.url %}
+            <a href="{{ path | url }}"{% if section.active %} aria-current="true"{% endif %}>{{ section.title }}</a>
+          {% endif %}
+        {% endfor %}
+      </div>
+      <label class="md-header__button md-icon" for="__search">
+        {% include ".icons/lucide/search.svg" %}
+        <span class="md-visually-hidden">Search</span>
+      </label>
+      {% include "partials/search.html" %}
+      {% include "partials/palette.html" %}
+      {% include "partials/javascripts/palette.html" %}
+    </nav>
+  </header>
+{% endblock %}
+
+{% block content %}
+  {% if page.meta and page.meta.landing %}
+    {% include "home.html" %}
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock %}

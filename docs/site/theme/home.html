@@ -1,0 +1,36 @@
+{% macro card(path, icon, title, description) %}
+  <a href="{{ path | url }}" class="card">
+    <span class="pictogram">{% include ".icons/lucide/" ~ icon ~ ".svg" %}</span>
+    <span class="direction">{% include ".icons/lucide/arrow-right.svg" %}</span>
+    <h3>{{ title }}</h3>
+    <p>{{ description }}</p>
+  </a>
+{% endmacro %}
+
+<div class="landing">
+  <section class="intro">
+    <div>
+      <span class="release">v{{ config.extra.release }}</span>
+      <h1 id="semagentic-docs">Semagentic docs</h1>
+      <p>Build AI workflows on your own machine. Choose what each agent can access and share it with visitors through chat.</p>
+      <div class="actions">
+        <a href="{{ 'quickstart/' | url }}">Get started {% include ".icons/lucide/arrow-right.svg" %}</a>
+        <a href="{{ 'guide/install/' | url }}">Install Semagentic</a>
+      </div>
+    </div>
+    <img src="{{ 'assets/workflow.svg' | url }}" width="560" height="360" alt="">
+  </section>
+
+  <h2>Explore the docs</h2>
+  <div class="cards">
+    {{ card("quickstart/", "rocket", "Quick start", "Build a voice navigator on your Mac and share an interactive map.") }}
+    {{ card("guide/", "book-open", "User guide", "Connect models, configure tools and run your first workflow.") }}
+  </div>
+  <div class="shortcuts">
+    <h2>Jump to</h2>
+    <a href="{{ 'guide/models-and-providers/' | url }}">Models and providers</a>
+    <a href="{{ 'guide/memory/' | url }}">Visitor memory</a>
+    <a href="{{ 'guide/channels/' | url }}">Channels</a>
+    <a href="{{ 'guide/troubleshooting/' | url }}">Troubleshooting</a>
+  </div>
+</div>

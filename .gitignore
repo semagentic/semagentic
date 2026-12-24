@@ -12,6 +12,7 @@ dist/
 venv/
 # Test / tooling caches
 .pytest_cache/
+.wrangler/
 /semagentic/web/code-editor/node_modules/
 # semagentic runtime state (sandbox todos, etc.)
 .semagentic/

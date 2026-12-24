@@ -142,6 +142,11 @@ are unavailable. No model API keys are needed; the tests use scripted providers.
 
 ## Documentation
 
+Read the [Quick start](https://docs.semagentic.dev/quickstart/) and
+[User guide](https://docs.semagentic.dev/guide/) online.
+The [site build guide](docs/build/documentation.md) explains how to preview
+and publish them from the Markdown below.
+
 | | |
 | --- | --- |
 | [Quickstart](docs/user/quickstart.md) | Install Semagentic on a Mac with Apple silicon, build a voice agent with interactive maps, and share it through a temporary Cloudflare link. |

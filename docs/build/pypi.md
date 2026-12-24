@@ -8,6 +8,9 @@ Choose a model, instructions, tools and documents for each task. You can
 serve a workflow through the built-in web chat, connect it to Telegram,
 Slack or Discord, or schedule it to run on its own.
 
+Read the [Quick start](https://docs.semagentic.dev/quickstart/) or
+explore the [Semagentic documentation](https://docs.semagentic.dev/).
+
 ## How tasks run
 
 Each agent task runs in a separate container with its own workspace.

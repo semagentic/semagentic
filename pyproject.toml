@@ -29,6 +29,9 @@ dependencies = [
 	"telegramify-markdown>=1.4,<2",
 ]
 
+[project.urls]
+Documentation = "https://docs.semagentic.dev/"
+
 [project.optional-dependencies]
 test = [
 	"pytest",
