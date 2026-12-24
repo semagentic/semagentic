@@ -140,10 +140,19 @@ Run the Python suite with `python -m pytest`. Use `python -m pytest -rs` to
 see why any tests were skipped. Tests skip when their platform or prerequisites
 are unavailable. No model API keys are needed; the tests use scripted providers.
 
+The [Trip Planner acceptance check](tests/live_trip_planner.py) runs
+separately. It starts real Docker tasks in a temporary project and sends
+fictional visitor messages through the workflow. To use a local vLLM server,
+run `python tests/live_trip_planner.py --vllm MODEL --port 8000` with the
+served model name. To use the playbook’s OpenAI model, run
+`python tests/live_trip_planner.py --as-configured`. That option uses your
+stored API key and incurs model charges.
+
 ## Documentation
 
-Read the [Quick start](https://docs.semagentic.dev/quickstart/) and
-[User guide](https://docs.semagentic.dev/guide/) online.
+Read the [Quick start](https://docs.semagentic.dev/quickstart/),
+[User guide](https://docs.semagentic.dev/guide/) and
+[Playbooks](https://docs.semagentic.dev/playbooks/) online.
 The [site build guide](docs/build/documentation.md) explains how to preview
 and publish them from the Markdown below.
 
@@ -151,6 +160,7 @@ and publish them from the Markdown below.
 | --- | --- |
 | [Quickstart](docs/user/quickstart.md) | Install Semagentic on a Mac with Apple silicon, build a voice agent with interactive maps, and share it through a temporary Cloudflare link. |
 | [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
+| [Playbooks](playbook/README.md) | Try six workflows with setup instructions and sample chats. The [original Discord Trip Planner](playbook/trip_planner/README.md) is also available in this repository. |
 | [Chat server](docs/user/users.md#chat-server) | Open the built-in Chat viewer, share a temporary link or [your own domain](docs/user/users.md#permanent-chat-address), or [host the chat bubble on your website with the standalone ZIP](chat_serv/README.md). |
 | [Build guide](docs/build/build.md) | Build a test bundle from a commit and install it on a test machine. |
 | [Release guide](docs/build/release.md) | Set up releases, publish a version to PyPI and GHCR, and check the public install. |

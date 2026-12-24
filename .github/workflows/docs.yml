@@ -7,7 +7,7 @@ on:
       - .github/workflows/docs.yml
       - docs/site/**
       - docs/user/**
-      - playbook/map_nav.yaml
+      - playbook/**
       - semagentic/known_models.yaml
       - semagentic/web/*.woff2
       - sh/serve_qwen3_6_35b.sh

@@ -164,7 +164,7 @@ body[data-md-color-scheme=slate] {
 .actions a:last-child:hover { background: var(--surface); }
 .landing svg { width: 19px; height: 19px; }
 .landing h2 { font-size: 25px; margin: 0 0 20px; }
-.cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
 .cards .card {
   display: block;
   color: var(--ink);
@@ -190,6 +190,7 @@ body[data-md-color-scheme=slate] {
 }
 .pictogram svg { width: 24px; height: 24px; stroke-width: 1.8; }
 .card:nth-child(2) .pictogram { background: #e6f0ff; color: #2b66bd; }
+.card:nth-child(3) .pictogram { background: #ffefd8; color: #9c530b; }
 .landing .card h3 { font-size: 20px; margin: 18px 0 7px; }
 .shortcuts {
   border-top: 1px solid var(--rule);

@@ -22,8 +22,24 @@ ROOT = HERE.parents[1]
 OUTPUT = ROOT / "build/docs"
 QUICK = Path("docs/user/quickstart.md")
 GUIDE = Path("docs/user/users.md")
+PLAYBOOK = Path("playbook")
+PLAYBOOKS = {
+    "trip_planner_memory": "trip-planner-memory",
+    "map_nav": "map-navigator",
+    "apartment": "apartment-manager",
+    "ask_pg": "ask-pg",
+    "gameday": "gameday",
+    "morning": "morning-news",
+}
+PLAYBOOK_IMAGES = {
+    PLAYBOOK / "trip_planner_memory/trip-return.png",
+    PLAYBOOK / "trip_planner_memory/trip-visitors.png",
+    PLAYBOOK / "apartment/apartment.png",
+    PLAYBOOK / "gameday/gameday.png",
+    PLAYBOOK / "morning/morning.png",
+}
 EXAMPLES = {
-    Path("playbook/map_nav.yaml"),
+    *(PLAYBOOK / name / f"{name}.yaml" for name in PLAYBOOKS),
     Path("semagentic/known_models.yaml"),
     Path("sh/serve_qwen3_6_35b.sh"),
 }
@@ -129,7 +145,7 @@ def render(page, targets, docs):
             return match[0]
         file, _, anchor = url.partition("#")
         src = Path(os.path.normpath(page.source.parent / file)) if file else page.source
-        if src in EXAMPLES or (
+        if src in EXAMPLES or src in PLAYBOOK_IMAGES or (
             src.parent == Path("docs/user/images") and src.suffix in {".jpg", ".png", ".svg"}
         ):
             path = Path("assets" if src not in EXAMPLES else "examples", src.name)
@@ -173,7 +189,12 @@ def stage(work):
 
     quick = Page(QUICK, Path("quickstart/index.md"), read(QUICK))
     guide = chapters(GUIDE, "guide")
-    pages = [quick, *guide]
+    catalog = PLAYBOOK / "README.md"
+    playbooks = [Page(catalog, Path("playbooks/index.md"), read(catalog))]
+    for name, slug in PLAYBOOKS.items():
+        source = PLAYBOOK / name / "README.md"
+        playbooks.append(Page(source, Path("playbooks", slug + ".md"), read(source)))
+    pages = [quick, *guide, *playbooks]
     targets = {}
     for page in pages:
         targets.setdefault((page.source, ""), page.path)
@@ -183,11 +204,13 @@ def stage(work):
         render(page, targets, docs)
 
     guide_paths = json.dumps([page.path.as_posix() for page in guide])
+    playbook_paths = json.dumps([page.path.as_posix() for page in playbooks])
     nav = f"""
 nav = [
   {{ "Home" = "index.md" }},
   {{ "Quick start" = "quickstart/index.md" }},
   {{ "User guide" = {guide_paths} }},
+  {{ "Playbooks" = {playbook_paths} }},
 ]
 [project.extra]
 release = "{VERSION}"

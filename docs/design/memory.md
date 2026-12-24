@@ -279,7 +279,8 @@ Without a saved schedule the server defaults to 03:00 UTC. Only
 `memory.enabled` governs scheduling.
 
 The compaction model follows the interactive task, including a custom model
-address. A separate model ID in `compaction.model` overrides this choice. The
+address and the configured output token budget. A separate model ID in
+`compaction.model` overrides this choice and uses its own defaults. The
 **Use agent model** action clears the override.
 
 ### Timing

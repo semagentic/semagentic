@@ -126,6 +126,18 @@ def test_a_workflow_document_is_not_a_project_file(tmp_path):
 
 # -- init --from ------------------------------------------------------------
 
+@pytest.mark.parametrize(
+    "source",
+    sorted((Path(__file__).parents[1] / "playbook").glob("*/*.yaml")),
+    ids=lambda source: source.stem,
+)
+def test_playbook_import_preserves_the_workflow_and_connections(tmp_path, source):
+    project.open_project(project.init_project(tmp_path / "demo", source))
+    imported = read_project()
+    assert imported == load_project_file(source)
+    assert not imported.graph.problems()
+
+
 def test_init_stores_each_channel_with_the_files_admission_and_nobody_admitted(tmp_path):
     root = project.init_project(tmp_path / "gameday", _project_file(tmp_path, telegram=_channel("anyone")))
 

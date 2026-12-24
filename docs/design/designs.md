@@ -2998,8 +2998,9 @@ letter or digit. When a Chat server workflow uses memory, `compaction_schedule`
 provides a schedule for root's `Scheduler`. The editor defaults to 03:00
 daily in the browser's time zone. `CompactionConfig.timing` supplies 03:00 UTC
 when no schedule was stored. An empty `compaction.model` inherits the
-interactive model and its `base_url`. An explicit override uses the selected
-model's own default address.
+interactive model, its `base_url` and its configured `max_tokens`. The output
+budget must leave room for the compaction prompt in the model's context
+window. An explicit override inherits neither the address nor the budget.
 
 `MemoryConfig.from_data` accepts the legacy settings key on import and
 load. It saves the settings under `compaction` and drops the redundant

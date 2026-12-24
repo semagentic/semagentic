@@ -31,7 +31,7 @@ workflow:
       issues and keep them informed about possible actions and next steps. You are not opinionated and
       you do not give advice. Your job is to greet the customer and collect their complaint as accurately
       as you can. Ask clarifying questions to make sure you understand their situation clearly. Then,
-      you pass that information to Triage and wait for Trige to report back with the advice and next steps.
+      you pass that information to Triage and wait for Triage to report back with the advice and next steps.
       You then relay that info to the customer.
   - kind: agent
     description: Triage
@@ -47,7 +47,7 @@ workflow:
     uses_files_from: []
     listens_to: []
     name: triage
-    prompt: 'You triage and categorize the customer''s complaint into the follwoing categories:
+    prompt: 'You triage and categorize the customer''s complaint into the following categories:
 
       1. Broken equipment, a fixer is needed.
 

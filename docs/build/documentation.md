@@ -14,10 +14,20 @@ Edit the Markdown directly. Each build takes its content from these files.
 | --- | --- |
 | [Quick start](https://docs.semagentic.dev/quickstart/) | [Quick start](../user/quickstart.md) |
 | [User guide](https://docs.semagentic.dev/guide/) | [User guide](../user/users.md) |
+| [Playbooks](https://docs.semagentic.dev/playbooks/) | [Catalog](../../playbook/README.md) and the walkthrough in each public playbook folder |
 
 The builder splits the user guide at `##` headings and rewrites links
 between chapters. Renaming a chapter can change its public URL. Check
 incoming links and the homepage when changing headings.
+
+Keep each playbook in `playbook/<name>/` with `<name>.yaml`, a `README.md`
+walkthrough and any drawings specific to the workflow. Link to shared guide
+images with relative paths. To publish a playbook, link its walkthrough
+from the catalog, add its folder name and URL slug to `PLAYBOOKS` in
+[build.py](../site/build.py) and list its drawings in `PLAYBOOK_IMAGES`.
+Link the YAML from the walkthrough. The download URL is `/examples/<name>.yaml`.
+The [Discord Trip Planner](../../playbook/trip_planner/README.md) stays in
+the repository. The catalog features the version with visitor memory.
 
 The [architecture document](../design/semagentic-architecture.md) and its
 diagrams stay in the repository, along with the
@@ -26,7 +36,7 @@ diagrams stay in the repository, along with the
 [hosting and protocol reference](../design/chat-server.md).
 The public guide keeps the text of links to the Chat server documentation.
 
-Only referenced screenshots, the example files listed in
+Only referenced guide images, the playbook illustrations and example files listed in
 [build.py](../site/build.py), fonts and site assets accompany the guides.
 Review examples and screenshots for private data before merging. The
 standalone Chat server ZIP stays on GitHub Releases and follows the

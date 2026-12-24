@@ -167,7 +167,7 @@ opens beside the conversation.
 
 ![San Francisco route between the Ferry Building and the Palace of Fine Arts, with the route summary beside it](images/map_navigator_chat.jpg)
 
-*Example route from the [map navigator playbook](../../playbook/map_nav.yaml).
+*Example route from the [Map Navigator walkthrough](../../playbook/map_nav/README.md).
 During a voice call, the button below the message box reads **Hang up**.*
 Map data © [Mapbox](https://www.mapbox.com/about/maps) and
 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).

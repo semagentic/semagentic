@@ -167,6 +167,17 @@ def test_compaction_model_follows_the_agent_address_only_while_inherited():
     assert override.config == {"model": COMPACTION["model"], "allowed_tools": []}
 
 
+def test_inherited_compaction_model_respects_the_agents_output_budget():
+    declare_graph({"assistant": {"can_interact": True, "memory_instructions": INSTRUCTIONS,
+                                 "config": {"model": "vllm/local", "max_tokens": 4096}}},
+                  input="chat_server", defaults={"max_tokens": 8192})
+    graph = read_graph()
+    inherited = compaction_workflow(graph, MemoryConfig(enabled=True)).nodes[COMPACTION_TASK]
+    assert inherited.config.get("max_tokens") == 4096
+    override = compaction_workflow(graph, memory_settings()).nodes[COMPACTION_TASK]
+    assert "max_tokens" not in override.config
+
+
 def test_a_pass_tidies_only_users_whose_index_is_missing_or_out_of_date():
     current = user("current", "Weekly sync", built=True)
     missing = user("missing", "Dentist on Friday")

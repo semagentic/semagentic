@@ -13,6 +13,8 @@ In some illustrations, chat and memory settings refer to visitors as *users*.
 
 - **New here?** [Install Semagentic](#install), [connect a model](#api-keys),
   then [start your first chat](#start-your-first-chat).
+- **Looking for an example?** [Choose a playbook](../../playbook/README.md)
+  and import it into a new project.
 - **Returning to a project?** [Reopen it](#running) with `semagentic serve`.
 - **Sharing a workflow?** Set up the [Chat viewer](#chat-server) or connect
   a [messaging app](#channels).
@@ -2017,6 +2019,10 @@ Memory is kept in the project folder. Each fact is a Markdown file, so you can
 read and audit it with ordinary tools. See
 [Where memory is kept](#where-memory-is-kept).
 
+Try the [Trip Planner playbook](../../playbook/trip_planner_memory/README.md)
+to save a budget, resume a trip in a new chat and check what a second
+visitor can see.
+
 ### Turning memory on
 
 1. Press **Stop server**. Memory cannot be turned on or off while the server
@@ -2174,7 +2180,7 @@ immediately in the project's Chat server configuration. Opening a workflow file 
 | **Embedding model** | **None (keyword search only)** | The model the memory index's vectors come from. Its API key must be stored under **Manage secrets**. |
 | **Profile size** | 4,000 characters | The longest profile a visitor may have, from 500 to 20,000 characters. |
 | **Facts per visitor** | 200 | The most facts a visitor may have, from 10 to 100,000. A new fact past it is refused until one is deleted or rewritten. |
-| **Compaction model** | The Agent tab's model | Pick a separate model from the [model menu](#choosing-a-model). **Use agent model** restores the link, including the agent's local model address. |
+| **Compaction model** | The Agent tab's model | Pick a separate model from the [model menu](#choosing-a-model). **Use agent model** restores the link, including the agent's local model address and **Default output tokens**. |
 | **Compaction schedule** | Every day at 3 AM in your browser's time zone | Choose when [memory compaction](#compaction) runs. The schedule is active whenever memory is on and the Chat server workflow is running. |
 | **Compaction instructions (optional)** | Blank | Tell the model which details to merge, keep or remove during compaction. |
 
@@ -3053,7 +3059,7 @@ tools and private input: an injected task can pass along anything it can read.
 
 ### Interactive maps from MCP servers
 
-The [map navigator playbook](../../playbook/map_nav.yaml) lets visitors
+The [map navigator playbook](../../playbook/map_nav/map_nav.yaml) lets visitors
 ask for driving directions and explore the route on the
 [built-in chat server](#built-in-hosting). The `navigator` task replies
 with the distance and estimated driving time, followed by a map that

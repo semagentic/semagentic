@@ -21,10 +21,42 @@ def test_public_chapters_and_examples(tmp_path):
     assert not (docs / "guide/chat-server.md").exists()
     assert not list(docs.rglob("custom-bubble*"))
     assert (docs / "examples/map_nav.yaml").read_bytes() == (
-        build.ROOT / "playbook/map_nav.yaml"
+        build.ROOT / "playbook/map_nav/map_nav.yaml"
     ).read_bytes()
     assert not list(docs.rglob("*.zip"))
     assert not list(docs.rglob("*.py"))
+
+
+def test_catalog_links_every_public_walkthrough_and_download(tmp_path):
+    build.stage(tmp_path)
+    docs = tmp_path / "docs"
+    catalog = (docs / "playbooks/index.md").read_text()
+    config = (tmp_path / "zensical.toml").read_text()
+    assert "playbooks/index.md" in config
+    for name, slug in build.PLAYBOOKS.items():
+        assert f"]({slug}.md)" in catalog
+        assert f"playbooks/{slug}.md" in config
+        walkthrough = (docs / f"playbooks/{slug}.md").read_text()
+        assert "](../assets/" in walkthrough
+        filename = f"{name}.yaml"
+        assert f'../examples/{filename}){{download="{filename}"}}' in walkthrough
+        source = build.ROOT / "playbook" / name / filename
+        assert (docs / "examples" / filename).read_bytes() == source.read_bytes()
+
+
+def test_trip_planner_walkthrough_links_to_the_importable_playbook(tmp_path):
+    build.stage(tmp_path)
+    docs = tmp_path / "docs"
+    walkthrough = (docs / "playbooks/trip-planner-memory.md").read_text()
+    assert "playbooks/trip-planner-memory.md" in (docs / "guide/memory.md").read_text()
+    source = build.ROOT / "playbook/trip_planner_memory"
+    name = "trip_planner_memory.yaml"
+    assert f'../examples/{name}){{download="{name}"}}' in walkthrough
+    assert (docs / "examples" / name).read_bytes() == (source / name).read_bytes()
+    for image in ("trip-return.png", "trip-visitors.png"):
+        assert f"../assets/{image}" in walkthrough
+        assert (docs / "assets" / image).read_bytes() == (source / image).read_bytes()
+    assert not (docs / "examples/trip_planner.yaml").exists()
 
 
 def test_chat_server_links_keep_their_text_and_skip_code_examples(monkeypatch):

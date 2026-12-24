@@ -74,8 +74,11 @@ def compaction_workflow(graph: GraphSpec, config: MemoryConfig) -> GraphSpec:
     agent = {**graph.defaults, **interactive.config}
     model = config.compaction.model or agent.get("model") or AgentConfig.model
     task_config = {"model": model, "allowed_tools": []}
-    if not config.compaction.model and agent.get("base_url"):
-        task_config["base_url"] = agent["base_url"]
+    if not config.compaction.model:
+        # The default output budget can fill a local model's entire context window.
+        for key in ("base_url", "max_tokens"):
+            if agent.get(key):
+                task_config[key] = agent[key]
     node = NodeSpec(
         name=COMPACTION_TASK,
         prompt="\n\n".join(parts),
