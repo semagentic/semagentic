@@ -82,8 +82,9 @@ in the editor to inspect the conversation and the work each task did.
 For more on building workflows, using other channels, scheduling tasks,
 and importing or exporting projects, see the [user guide](docs/user/users.md).
 
-On a Mac with Apple silicon, follow the [quickstart](docs/user/quickstart.md)
-to build and share Navigator, a voice agent for driving directions.
+Follow the [quick start](docs/user/quickstart.md) on macOS with Apple silicon,
+Linux or Windows with WSL 2 to build and share Navigator, a voice agent
+for driving directions.
 
 ## Development from source
 
@@ -158,7 +159,7 @@ and publish them from the Markdown below.
 
 | | |
 | --- | --- |
-| [Quickstart](docs/user/quickstart.md) | Install Semagentic on a Mac with Apple silicon, build a voice agent with interactive maps, and share it through a temporary Cloudflare link. |
+| [Quick start](docs/user/quickstart.md) | Install Semagentic on macOS, Linux or Windows with WSL 2, build a voice agent with interactive maps and share it through a temporary Cloudflare link. |
 | [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
 | [Playbooks](playbook/README.md) | Try six workflows with setup instructions and sample chats. The [original Discord Trip Planner](playbook/trip_planner/README.md) is also available in this repository. |
 | [Chat server](docs/user/users.md#chat-server) | Open the built-in Chat viewer, share a temporary link or [your own domain](docs/user/users.md#permanent-chat-address), or [host the chat bubble on your website with the standalone ZIP](chat_serv/README.md). |
