@@ -1,9 +1,9 @@
-"""The memory grant: one user's memory, given to one gateway session.
+"""The memory grant: one visitor's memory, given to one gateway session.
 
 Root makes it, and sends it to the gateway over the control pipe with the
-session's registration. Nothing below root names a user or a folder: a
+session's registration. Nothing below root names a visitor or a folder: a
 supervisor's request to register a session carries no memory, and root adds
-the grant only to the session of the task it bound the user to.
+the grant only to the session of the task it bound the visitor to.
 """
 
 from __future__ import annotations
@@ -18,9 +18,9 @@ from ..runtime.errors import GatewaySessionError
 
 @dataclass(frozen=True)
 class MemoryGrant:
-    """Which user's memory one session reads and writes, and the rules it keeps.
+    """Which visitor's memory one session reads and writes, and the rules it keeps.
 
-    ``folder`` is that user's memory folder. ``instructions`` is the interactive
+    ``folder`` is that visitor's memory folder. ``instructions`` is the interactive
     task's memory prompt. ``source_conv`` is what each fact the session saves
     records as where it was written. ``compaction`` also grants access to
     the tool that lists recent facts.

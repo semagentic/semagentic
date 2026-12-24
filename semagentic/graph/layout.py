@@ -5,18 +5,18 @@ documents one of these paths should agree with it, and a change to the shape of
 the tree belongs here first.
 
 ```
-<project>/                      A folder the user chose, made a project by
+<project>/                      A folder the admin chose, made a project by
                                 `semagentic init` and served by
                                 `semagentic serve`. Root is not sandboxed and
                                 owns all paths here; no node sandbox is given
                                 this level.
 
-    workflow.yaml               USER-AUTHORED. A versioned, complete workflow
+    workflow.yaml               Written by the admin. A versioned, complete workflow
                                 document containing defaults, graph settings,
                                 edges, and every node's structure and prompt.
                                 The editor saves here.
 
-    docs/<name>/                AUTHOR-FILLED documents for node <name>, read
+    docs/<name>/                The admin's documents for node <name>, read
                                 by root when building search indexes. The
                                 gateway serves indexed passages to the node
                                 through DocumentSearch.
@@ -55,12 +55,12 @@ the tree belongs here first.
         config.json             secret_key, allow_from and provider hosts;
                                 for chat_server, the memory settings too.
         state.json              cursor and last channel state.
-        invites.json            pending participant invite hashes.
+        invites.json            pending visitor invite hashes.
 
     mcp/<server>/               ROOT-MANAGED MCP server configuration.
 
         config.json             name, url, and the secret name and header sent.
-        tools.json              the tools the user approved, their fingerprint,
+        tools.json              the tools the admin approved, their fingerprint,
                                 and the url and secret they were approved for.
 
     conv/<id>/                  One conversation's private execution root.
@@ -155,13 +155,13 @@ the tree belongs here first.
                                 node's searches of it.
 
     memory/                     ROOT- AND GATEWAY-WRITTEN. Each Chat server
-                                user's memory, kept while memory is on in that
+                                visitor's memory, kept while memory is on in that
                                 channel. Never mounted: the gateway reads and
                                 writes it for the one session root granted it.
 
         users.json              Each signed-in account's user id, email and
                                 chats. Root only.
-        <user_id>/profile.md    The user's profile.
+        <user_id>/profile.md    The visitor's profile.
         <user_id>/facts/<fact_id>.md
                                 One fact each, with YAML front matter.
         <user_id>/index.sqlite  The facts' search index, rebuilt by root during
@@ -209,7 +209,7 @@ link it left there. Everything the supervisor reads or writes below
 no symlink and opens only regular files.
 
 **Document access goes through ``DocumentSearch``.** Root builds an index
-from the author's original files. The gateway searches the indexes granted
+from the admin's original files. The gateway searches the indexes granted
 to the task and returns passages. The document folders and index files stay
 outside the task's sandbox mounts.
 

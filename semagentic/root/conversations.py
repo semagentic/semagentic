@@ -1,11 +1,11 @@
 """Root registry of isolated child supervisors, one per conversation.
 
 A conversation with no child supervisor behind it is *saved*, and is one of two
-kinds. A *frozen* one carries on when its user next writes: a conversation
-that waited too long for its user, or one running when the server stopped
-or the project shut down. An *ended* one takes no more messages. Its user
+kinds. A *frozen* one carries on when its visitor next writes: a conversation
+that waited too long for its visitor, or one running when the server stopped
+or the project shut down. An *ended* one takes no more messages. Its visitor
 ended the chat or did not come back within the
-workflow's ``suspended_timeout_minutes``. A channel user's next message after
+workflow's ``suspended_timeout_minutes``. A visitor's next message after
 that starts a new conversation. Both keep their whole
 folder under ``conv/``, because what a conversation is includes whatever its
 nodes wrote there, not only what was said.
@@ -137,7 +137,7 @@ class _ScheduledRun:
     folder: Path
     # Stops the run when it has gone on too long.
     timer: Optional[threading.Timer] = None
-    # Root runs memory compaction in a dedicated workflow for one user.
+    # Root runs memory compaction in a dedicated workflow for one visitor.
     # It publishes nothing and raises no event.
     compaction: bool = False
 
@@ -172,17 +172,17 @@ class ConversationSupervisors:
         # its rid when root read it, and brings that one.
         self.mint_rid = mint_rid if mint_rid is not None else itertools.count(1).__next__
         self._children: dict[tuple[str, str], SupervisorProcess] = {}
-        # The memory user each running Chat server conversation is bound to,
+        # The visitor whose memory each running Chat server conversation can use,
         # by conversation key. A conversation of a visitor who is not logged
         # in, or with memory off, has none.
         self._users: dict[tuple[str, str], str] = {}
-        # Told the user of each conversation that starts bound to one, so
-        # that user's compaction can stop.
+        # Notify the compactor when a visitor opens a conversation so it can
+        # stop work on that visitor's memory.
         self.on_user_opened: Optional[Callable[[str], None]] = None
         self._pending: dict[SupervisorProcess, _Pending] = {}
         self._queues: dict[tuple[str, str], deque[_Pending]] = defaultdict(deque)
         # Every conversation root knows of, in the order they began: running,
-        # waiting for their user, frozen, or ended. A frozen or ended one is
+        # waiting for their visitor, frozen, or ended. A frozen or ended one is
         # kept up to the workflow's ``max_saved_conversations``.
         self._jobs: dict[str, dict] = {}
         # The job of each conversation that has not ended, frozen ones included.
@@ -194,7 +194,7 @@ class ConversationSupervisors:
         # handed to ``on_job_event``, so a job's updates leave in the order
         # they were made. The client drops an update older than one it has.
         self._jobs_lock = threading.Lock()
-        # One per conversation that is waiting for its user. Taken
+        # One per conversation that is waiting for its visitor. Taken
         # together with ``_idle_lock`` by a new message and by the cutoff, so a
         # message that arrives as the cutoff expires either reaches the old child
         # or thaws the conversation after it has frozen, never meets one half
@@ -202,7 +202,7 @@ class ConversationSupervisors:
         # trims the saved conversations under it.
         self._idle_timers: dict[tuple[str, str], threading.Timer] = {}
         self._idle_lock = threading.RLock()
-        # How long each open conversation may wait for its user, from the
+        # How long each open conversation may wait for its visitor, from the
         # workflow snapshot its child runs, so the timeout and the graph it
         # applies to are read from the same document.
         self._idle_seconds: dict[tuple[str, str], float] = {}
@@ -244,7 +244,7 @@ class ConversationSupervisors:
             return (channel, conversation) in self._children
 
     def open_users(self) -> set:
-        """The memory users with a conversation running."""
+        """Visitors with memory and a running conversation."""
         with self._idle_lock:
             return set(self._users.values())
 
@@ -523,7 +523,7 @@ class ConversationSupervisors:
 
     @staticmethod
     def _memory_user(message: InboundMessage, wake: bool) -> Optional[str]:
-        """The memory user a message is from: a Chat server visitor's, while memory is on."""
+        """The visitor ID for this chat when Chat server memory is on."""
         if message.channel != CHAT_SERVER or memory_settings() is None:
             return None
         return user_for_message(message, wake=wake)
@@ -679,7 +679,7 @@ class ConversationSupervisors:
     def close(self) -> None:
         """Freeze every conversation, for the server stopping, and wait for their children to stop.
 
-        Frozen rather than ended, so each carries on when its user next writes
+        Frozen rather than ended, so each carries on when its visitor next writes
         after the server starts again.
         """
         self.freeze_all()
@@ -733,7 +733,7 @@ class ConversationSupervisors:
             self.end(*key, rid=rid)
 
     def _freeze(self, key: tuple[str, str], rid: Optional[int] = None) -> None:
-        """Stop a channel conversation's child, and keep its folder for the user's next message.
+        """Stop a channel conversation's child, and keep its folder for the visitor's next message.
 
         Like :meth:`end`, the registry entry goes synchronously and the child
         stops on a thread of its own. The child is told to keep what its nodes
@@ -765,7 +765,7 @@ class ConversationSupervisors:
         """Delete the saved conversations past the workflow's ``max_saved_conversations``.
 
         Saved means frozen or ended. The ones least recently active go first.
-        A frozen one loses its folder, so its user's next message starts a new
+        A frozen one loses its folder, so its visitor's next message starts a new
         conversation.
         """
         limit = _saved_limit()
@@ -783,7 +783,7 @@ class ConversationSupervisors:
                     self._discard(folder)
 
     def _arm_idle(self, key: tuple[str, str]) -> None:
-        """Start the cutoff for a conversation now waiting for its user.
+        """Start the cutoff for a conversation now waiting for its visitor.
 
         Only when nothing is running or queued, which is why the callers are
         the places a pass ends. The cutoff freezes the conversation.
@@ -936,7 +936,7 @@ class ConversationSupervisors:
         Each task the child runs that publishes is given its folder to publish
         in, holding the current version, before the child starts.
 
-        ``user_id`` binds the conversation's interactive task to that user's
+        ``user_id`` binds the conversation's interactive task to that visitor's
         memory. For compaction the caller supplies ``binding``. Either way the
         child's requests to root carry the binding, which the child never sees.
         """
@@ -1122,7 +1122,7 @@ class ConversationSupervisors:
                     if not pending.disconnected:
                         self.relay.send_call(message, ended=True)
                     if _pass_failure(event.get("result")):
-                        self._notice(message, "The voice call failed. Try again or ask the host to check the server.")
+                        self._notice(message, "The voice call failed. Try again or ask the admin to check the server.")
                 elif _is_chat(message.channel) and not pending.replied and not pending.wake:
                     self._notice(message, "This request finished without a reply. Please try again.")
                 queued = self._queues[key]
@@ -1209,7 +1209,7 @@ class ConversationSupervisors:
 
     def run_compaction(self, message: InboundMessage, workflow: GraphSpec, binding: MemoryBinding,
                        limit_seconds: float) -> None:
-        """Run the scheduled compaction task with access to one user's memory.
+        """Run the scheduled compaction task with access to one visitor's memory.
 
         ``message`` comes from the ``schedule`` channel, as a scheduled run's
         does, and its outcome goes to ``on_scheduled_outcome`` under the

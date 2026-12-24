@@ -3,7 +3,7 @@
 Keyed by the store's account id, because that stays fixed when the account's
 email address changes. The email is kept beside it. The chats are the Chat
 server chats the account has used, newest last, so a pass that an event starts
-in one of them finds the same user.
+in one of them finds the same visitor.
 
 Only root reads and writes this file, one change at a time under a lock, and
 each change is written to a temporary file renamed over the old one.
@@ -51,19 +51,19 @@ def users_path() -> Path:
 
 
 def _prepare_folder(user_id: str) -> None:
-    """Only root creates user folders, while the registry lock protects the grant."""
+    """Only root creates visitor folders, while the registry lock protects the grant."""
     if user_id in _deleting:
-        raise MemoryStoreError("this user is being forgotten", code="memory.users.deleting")
+        raise MemoryStoreError("this visitor's memory is being deleted", code="memory.users.deleting")
     try:
         user_folder(user_id).mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        raise MemoryStoreError(f"could not open the user's memory: {e}", code="memory.users.folder") from e
+        raise MemoryStoreError(f"could not open the visitor's memory: {e}", code="memory.users.folder") from e
 
 
 def resolve_user(account: str, email: str, chat: str) -> str:
     """The ``user_id`` of ``account``, made the first time, with ``email`` and ``chat`` recorded."""
     if not account:
-        raise MemoryStoreError("a user needs an account id", code="memory.users.account")
+        raise MemoryStoreError("a visitor needs an account id", code="memory.users.account")
     with _lock:
         accounts = _read()
         entry = accounts.get(account)
@@ -79,18 +79,18 @@ def resolve_user(account: str, email: str, chat: str) -> str:
 
 
 def user_for_chat(chat: str) -> Optional[MemoryUser]:
-    """The user whose account used ``chat``, or ``None``."""
+    """The visitor whose account used ``chat``, or ``None``."""
     with _lock:
         for account, entry in _read().items():
             if chat in entry["chats"]:
                 if entry["user_id"] in _deleting:
-                    raise MemoryStoreError("this user is being forgotten", code="memory.users.deleting")
+                    raise MemoryStoreError("this visitor's memory is being deleted", code="memory.users.deleting")
                 return _user(account, entry)
     return None
 
 
 def list_users() -> List[MemoryUser]:
-    """Every user, by email."""
+    """Every visitor, by email."""
     with _lock:
         accounts = _read()
         users = [_user(account, entry) for account, entry in accounts.items() if entry["user_id"] not in _deleting]
@@ -116,7 +116,7 @@ def forgetting(user_id: str) -> Iterator[MemoryUser]:
         user = next((_user(account, entry) for account, entry in _read().items()
                      if entry["user_id"] == user_id), None)
         if user is None or user_id in _deleting:
-            raise MemoryStoreError("there is no active user with this id", code="memory.users.inactive")
+            raise MemoryStoreError("there is no active visitor with this id", code="memory.users.inactive")
         _deleting.add(user_id)
     try:
         yield user
@@ -152,7 +152,7 @@ def _read() -> Dict[str, dict]:
         raise MemoryStoreError(f"could not read {path}: {e}", code="memory.users.read") from e
     accounts = data.get("accounts") if isinstance(data, dict) else None
     if not isinstance(accounts, dict) or not all(_valid_entry(entry) for entry in accounts.values()):
-        raise MemoryStoreError(f"{path} is not a users file", code="memory.users.format")
+        raise MemoryStoreError(f"{path} is not a valid visitor registry", code="memory.users.format")
     return accounts
 
 

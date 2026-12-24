@@ -189,19 +189,19 @@
       "id": "projectImportFile",
       "type": "promptString",
       "description": "Project ZIP or light YAML file to import",
-      "default": "playbook/gameday.zip"
+      "default": "playbook/gameday/gameday.yaml"
     },
     {
       "id": "projectZipFile",
       "type": "promptString",
       "description": "ZIP export path (replaces an existing file)",
-      "default": "playbook/gameday.zip"
+      "default": "playbook/gameday/gameday.zip"
     },
     {
       "id": "projectYamlFile",
       "type": "promptString",
       "description": "Light YAML export path (replaces an existing file)",
-      "default": "playbook/gameday.yaml"
+      "default": "playbook/gameday/gameday.yaml"
     }
   ]
 }

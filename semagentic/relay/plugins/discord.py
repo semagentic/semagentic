@@ -51,7 +51,7 @@ _OP_INVALID_SESSION = 9
 _OP_HELLO = 10
 _OP_HEARTBEAT_ACK = 11
 
-# Close codes after which connecting again cannot work until the operator
+# Close codes after which connecting again cannot work until the admin
 # changes something. Discord resets a bot's token when it identifies more than
 # a thousand times in a day, so these stop the plugin instead of being retried.
 FATAL_CLOSE_CODES = {

@@ -12,7 +12,7 @@ def client_directory() -> Path:
 
 
 class SharingError(Exception):
-    """An operator-facing provider failure with a stable code."""
+    """An admin-facing provider failure with a stable code."""
 
     def __init__(self, message: str, *, code: str):
         super().__init__(message)

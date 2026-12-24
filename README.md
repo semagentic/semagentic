@@ -1,6 +1,6 @@
 # Semagentic
 
-Editor for creating and publishing agentic workflows designed with AI safety and agent security as the first principle. Agents deliver tasks that run in its own container with its own files, tools, and network. Secrets are stored in the OS keychain and only accessible to a tool gateway outside of agent's containers, out of reach to any end-user or AI model. The egress proxy limits external hosts a task can reach on the internet.
+Editor for creating and publishing agentic workflows designed with AI safety and agent security as the first principle. Agents deliver tasks that run in its own container with its own files, tools, and network. Secrets are stored in the OS keychain and only accessible to a tool gateway outside of agent's containers, out of reach of visitors and AI models. The egress proxy limits external hosts a task can reach on the internet.
 
 An agentic workflow is a graph of agentic tasks with its own model, prompt, tools and documents. The agents can be shared with others either directly via web service endpoints or indirectly through messaging channels such as Telegram, Slack or Discord. They can run locally on a personal device or remotely hosted in the cloud.
 
@@ -60,8 +60,10 @@ including the token.
 
 ![Agent tab for the Navigator task showing its model, system prompt, dependencies, MCP tools, and response limits](docs/user/images/mainframe.jpg)
 
-1. Click **Add task**. The first task is interactive and can respond to user
-   messages.
+In the editor, you're the **admin** (the **workflow author**). People who
+chat with the running workflow are **visitors**.
+
+1. Click **Add task**. The first task is interactive and can reply to visitors.
 2. On **Agent**, choose a **Model**. For a hosted model, save its API key under
    **System > Settings > Danger Zone > Manage secrets**. For a local model,
    choose **Local model…** and enter its name and server address.
@@ -138,12 +140,27 @@ Run the Python suite with `python -m pytest`. Use `python -m pytest -rs` to
 see why any tests were skipped. Tests skip when their platform or prerequisites
 are unavailable. No model API keys are needed; the tests use scripted providers.
 
+The [Trip Planner acceptance check](tests/live_trip_planner.py) runs
+separately. It starts real Docker tasks in a temporary project and sends
+fictional visitor messages through the workflow. To use a local vLLM server,
+run `python tests/live_trip_planner.py --vllm MODEL --port 8000` with the
+served model name. To use the playbook’s OpenAI model, run
+`python tests/live_trip_planner.py --as-configured`. That option uses your
+stored API key and incurs model charges.
+
 ## Documentation
+
+Read the [Quick start](https://docs.semagentic.dev/quickstart/),
+[User guide](https://docs.semagentic.dev/guide/) and
+[Playbooks](https://docs.semagentic.dev/playbooks/) online.
+The [site build guide](docs/build/documentation.md) explains how to preview
+and publish them from the Markdown below.
 
 | | |
 | --- | --- |
 | [Quickstart](docs/user/quickstart.md) | Install Semagentic on a Mac with Apple silicon, build a voice agent with interactive maps, and share it through a temporary Cloudflare link. |
 | [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
+| [Playbooks](playbook/README.md) | Try six workflows with setup instructions and sample chats. The [original Discord Trip Planner](playbook/trip_planner/README.md) is also available in this repository. |
 | [Chat server](docs/user/users.md#chat-server) | Open the built-in Chat viewer, share a temporary link or [your own domain](docs/user/users.md#permanent-chat-address), or [host the chat bubble on your website with the standalone ZIP](chat_serv/README.md). |
 | [Build guide](docs/build/build.md) | Build a test bundle from a commit and install it on a test machine. |
 | [Release guide](docs/build/release.md) | Set up releases, publish a version to PyPI and GHCR, and check the public install. |

@@ -153,12 +153,12 @@ def build_system_prompt(
     reads and the one it publishes in, as assigned by the supervisor.
 
     ``memory`` is the ``# User memory`` section the gateway wrote for a node
-    given one user's memory: what to remember, how, and that user's profile.
+    given one visitor's memory: what to remember, how, and that visitor's profile.
     It follows the objective and stays the same for a typed session or one call.
 
     ``rendering`` is how the conversation's channel shows visuals, which the
-    supervisor reads from the workflow's input. It is said here so the author
-    of a workflow does not have to: the node can be given every tool a server
+    supervisor reads from the workflow's input. It is said here so the admin
+    does not have to: the node can be given every tool a server
     has, and is told which kind of visual to make with them.
 
     The prompt itself comes from the node's own workspace, put there by the
@@ -225,7 +225,7 @@ def _node_communication(spec: NodeSpec) -> str:
     """How this node exchanges messages, as the node sees it: its ports and Emit.
 
     Only the mechanism. What the node should say, to whom and when is its
-    role, and that is the author's prompt above this section. Every term used
+    role, and that is the admin's prompt above this section. Every term used
     here is one the node can observe: a message arriving as a user message, a
     port it can name, a tool call it makes.
     """
@@ -328,13 +328,13 @@ class RuntimeServer:
         if cfg.publish_dir:
             self.registry.register(PublishFilesTool())
 
-        # The gateway is the only process allowed to read the user's secrets,
+        # The gateway is the only process allowed to read the admin's secrets,
         # which also makes it the authority on which credentialed tools exist.
         # Ask it before building the agent; if it cannot answer, the session
         # does not start (GatewayCatalogError) rather than starting without its
         # credentialed half.
         self.gateway_catalog = GatewayToolCatalog.fetch(gateway, rid)
-        # Offered only when root gave this session a user's memory, and then
+        # Offered only when root gave this session a visitor's memory, and then
         # never named in the task's tool lists.
         self._memory_tools = [name for name in COMPACTION_TOOLS if self.gateway_catalog.has(name)]
         if self._memory_tools:

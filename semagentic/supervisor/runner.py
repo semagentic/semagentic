@@ -10,7 +10,7 @@ its work: it is given messages, works on them, and what it produced is collected
 There is no order to walk. A node takes a turn when all of its wired input ports
 hold a message; a message on an open port gives it a turn on its own, because an
 open port is the outside speaking, and the outside does not wait for the other
-ports. Both are read off the wiring — the author declares neither — and a node
+ports. Both are read off the wiring — the admin declares neither — and a node
 with no inputs at all takes one turn, at the start, because nothing will ever
 arrive to give it another.
 
@@ -267,7 +267,7 @@ class GraphRunner:
         whether or not anything waits on its ports.
         """
         self._begin_pass()
-        # The run's own arguments first. A mistyped endpoint here is the user's
+        # The run's own arguments first. A mistyped endpoint here is the admin's
         # command being wrong rather than their graph, and checking the graph
         # first would report a missing input instead of the typo that caused it.
         self._check_seeds(seeds)
@@ -428,7 +428,7 @@ class GraphRunner:
         """Whether ``name`` has what it needs to run.
 
         The three cases are the rule for taking a turn, and each is read off the wiring
-        rather than off anything the author declared:
+        rather than off anything the admin declared:
 
         * a message waiting on an open port gives the node a turn on its own, because
           an open port is the outside speaking and the outside does not wait;
@@ -610,7 +610,7 @@ class GraphRunner:
             # an answer that will not come.
             raise GraphError("finished without answering: it did not call Emit, even after a reminder", code="supervisor.runner.finished_without_answering_did")
         if stop_reason == MAX_TOKENS and spec.output_names():
-            # The same failure, but one the author can fix, so the setting is named.
+            # The same failure, but one the admin can fix, so the setting is named.
             raise GraphError(
                 f"finished without answering: the response reached the output limit of "
                 f"{self.config_for(spec).max_tokens} tokens before it called Emit. Raise "

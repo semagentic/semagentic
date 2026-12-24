@@ -9,7 +9,7 @@ secret's value: it sends the gateway the *name* of the secret a server uses.
 them with their fingerprint. ``approve_mcp_server`` carries that fingerprint
 back, and root stores the tools it showed for it. A server that changes its
 tools between the two is not approved by accident: the stored tools are the
-ones the user was shown, and the gateway compares the live ones with them
+ones the admin was shown, and the gateway compares the live ones with them
 before a session's first call.
 """
 
@@ -235,7 +235,7 @@ class McpAdmin:
         try:
             document = self.gateway.read_mcp_app(spec, app["tool"], app["hash"], rid, proxy=proxy_url, **options)
             if visitor:
-                # An operator may withdraw approval during the resource fetch.
+                # An admin may withdraw approval during the resource fetch.
                 self._app_server(app, visitor)
             return document
         finally:
@@ -256,7 +256,7 @@ class McpAdmin:
         """Refuse a review of a host the workflow's nodes could not reach either.
 
         The managed proxy allows semagentic's own hosts and the ones the
-        workflow lists. An MCP server's host is not added for the user. A
+        workflow lists. An MCP server's host is not added for the admin. A
         server on this machine is reached without the proxy.
         """
         if self.proxy is None or not getattr(self.proxy, "managed", False) or _is_loopback(spec.host):

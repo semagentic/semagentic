@@ -110,7 +110,7 @@ def node_workspace(name: str) -> Path:
 
 
 def node_source_dir(name: str) -> Path:
-    """The folder an author puts node ``name``'s sources in. Does not create it.
+    """The folder an admin puts node ``name``'s sources in. Does not create it.
 
     Root reads this folder when preparing document indexes for the task.
     """
@@ -417,7 +417,7 @@ def open_graph(graph_path: Optional[str] = None) -> dict:
 
 
 def grants_needing_review(graph: GraphSpec) -> set[tuple[str, str]]:
-    """Effective grants requiring author review, including inherited grants."""
+    """Effective grants requiring admin review, including inherited grants."""
     grants = set()
     for name, node in graph.nodes.items():
         if node.kind != NodeKind.AGENT:
@@ -467,7 +467,7 @@ def save_graph(params: dict, graph_path: Optional[str] = None, *, code_locked: b
         "nodes": names,
         "sources": sources,
         # What would stop it running, by the same check Start server makes, so
-        # an editor saving as it goes can say so while the author is editing.
+        # an editor saving as it goes can say so while the admin is editing.
         "problems": problems,
         "problem_details": problem_details(problems),
     }
@@ -498,10 +498,10 @@ def _make_source_dirs(names: List[str]) -> List[str]:
     """Create each node's source folder and report where they are.
 
     Made when the graph is saved rather than when a node runs, because it is the
-    author who fills them and they need somewhere to put the files. Made before
+    admin who fills them and they need somewhere to put the files. Made before
     the document is written, so a failure here leaves the saved graph alone.
 
-    The reply tells the author where to put documents for indexing.
+    The reply tells the admin where to put documents for indexing.
     """
     made = []
     for name in names:
@@ -527,7 +527,7 @@ def rename_node(params: dict, graph_path: Optional[str] = None, *, code_locked: 
     the entry in ``workflow.yaml`` that both ends of every edge and every
     ``uses_files_from`` and ``listens_to`` name, ``mount/<name>/``, which
     holds whatever the node kept between runs, ``docs/<name>/``, which holds
-    what an author prepared for it to run, ``code/<name>/`` for shared code,
+    what an admin prepared for it to run, ``code/<name>/`` for shared code,
     and ``published/<name>/`` for what it published.
     Moving one without the others leaves an edge pointing at a node that is not
     there, or a node running against an empty workspace beside its own, so all
@@ -751,7 +751,7 @@ def delete_project_files(root: Path, log_dir: Optional[Path] = None) -> List[str
     top of the project it is ``workflow.yaml``, ``docs/``, ``system/`` and
     the prepared task folders under ``code/``.
     Any other file in the folder is left: ``init`` accepts a folder that already
-    holds a git repository or the user's own files, and those were never
+    holds a git repository or the admin's own files, and those were never
     semagentic's to delete.
 
     Takes the folder rather than resolving it, because ``semagentic init``

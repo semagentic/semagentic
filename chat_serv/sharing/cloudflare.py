@@ -1,4 +1,4 @@
-"""Operator-owned Cloudflare tunnels for the built-in visitor listener."""
+"""Admin-owned Cloudflare tunnels for the built-in visitor listener."""
 
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def _provision(home, hostname, directory):
     tunnel_id = str(UUID(credential.stem))
     try:
         # Never overwrite DNS. Cloudflare can suffix a name with the
-        # authorized zone if the operator selected a different site.
+        # authorized zone if the admin selected a different site.
         reply = run("route", "dns", tunnel_id, hostname)
         if not re.search(r"(?<![\w.-])" + re.escape(hostname) + r"(?![\w.-])", reply.stdout):
             raise SharingError("Check the DNS record in Cloudflare and authorize the matching domain.",

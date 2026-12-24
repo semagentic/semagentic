@@ -62,7 +62,7 @@ def admit(
         if spec.builtin:
             return AdmissionResult(
                 Admission.REFUSE,
-                "This chat requires an invitation. Ask the host for a code, send `/invite CODE` here "
+                "This chat requires an invitation. Ask the admin for a code, send `/invite CODE` here "
                 "with that code, then resend your message.",
             )
         return AdmissionResult(Admission.REFUSE, "sender is not allowed")

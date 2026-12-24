@@ -41,9 +41,11 @@ Visitor's browser  ── sends messages, reads replies ──►  Your website
 Semagentic relay   ── reads messages, sends replies ──►  chat_serv + SQLite
 ```
 
-The website owner runs the chat service and embeds the bubble. The workflow
-operator connects Semagentic to that service. If these are different people,
-share the **API address** and **chat server token** privately with the operator.
+The website owner runs the chat service and embeds the bubble. The **admin**
+(also called the **workflow author**) configures the workflow and connects
+it to the service. If these are different people, share the **API address**
+and **chat server token** privately with the admin. **Visitors** use the
+bubble to chat with the running workflow.
 
 | Value | Example | Where it goes |
 |---|---|---|
@@ -152,10 +154,10 @@ protocol version. This checks the website even before Semagentic connects.
    Put the name `CHAT_SERVER_TOKEN` in **Token name** and the full address
    `https://shop.example/chat/api` in **Chat server address**.
 4. Review **Who can use this bot** and **Max concurrent chats**. New chat
-   servers accept anyone by default. Choose **Invited users only** for a
+   servers accept anyone by default. Choose **Invited visitors only** for a
    private test.
 5. On the task that answers visitors, set **Agent > Interaction** to
-   **Yes — agent chats with users** or [enable memory](../docs/user/users.md#turning-memory-on).
+   **Yes — agent chats with visitors** or [enable memory](../docs/user/users.md#turning-memory-on).
    Press **Start server** and wait for **Status** to show **Running**.
 
 **Send your first test message after the channel is running.** On its first
@@ -187,7 +189,7 @@ once per page. It creates the button and panel inside a shadow root.
 | `data-side` | Button position, `left` or `right` | `right` |
 | `data-identity` | [Signed account information](#signed-in-shoppers) supplied by your backend | Anonymous |
 
-Open a page, click the button and ask a question. With **Invited users only**,
+Open a page, click the button and ask a question. With **Invited visitors only**,
 click **Create invite** in the editor and send the displayed `/invite CODE`
 command in the bubble first. The supplied bubble also accepts a private link
 to the page with `?chat_invite=CODE`. It removes the parameter from the
@@ -266,7 +268,7 @@ the demo there without starting a tunnel.
 
 The bubble works anonymously by default. To associate chats with your site's
 accounts, have your backend sign a short-lived identity note for each signed-in
-visitor. [Per-user memory](../docs/user/users.md#memory) is a separate setting.
+visitor. [Visitor memory](../docs/user/users.md#memory) is a separate setting.
 Guests can still chat without memory. To restrict access to members, enforce
 your site's login on visitor routes as well as the page, or use invitations.
 

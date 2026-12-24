@@ -3,10 +3,12 @@
 Semagentic is an editor for creating and publishing AI agents.
 You configure each agent’s secure harness to control which local files,
 tools and external services it can access.
-You’ll build **Navigator**, a voice agent for driving directions.
-In the **Chat viewer**, you’ll interact with the voice agent on where you’re starting and
-where you’re going, then explore the route it produces on an interactive map.
-Finally, you’ll share the agent with others using a temporary link from
+
+You’ll build **Navigator**, a voice agent for driving directions. In the
+editor, you’re the **admin** (the **workflow author**). In the **Chat viewer**,
+you’ll try Navigator as a **visitor**. Tell it where you’re starting and
+where you’re going, then explore the route on an interactive map. Finally,
+you’ll share Navigator with other visitors using a temporary link from
 Cloudflare Tunnel.
 
 You’ll need a MacBook or Mac mini with Apple silicon, internet access, a
@@ -88,7 +90,7 @@ A **workflow** is a set of tasks. Your first workflow needs just one.
 2. On the **Agent** tab, open **Model**. Under **OpenAI**, select
    [`gpt-live-1.2`](https://developers.openai.com/api/docs/models/gpt-live-1.2)
    with the microphone icon. Leave **Interaction** on
-   **Yes — agent chats with users**.
+   **Yes — agent chats with visitors**.
 3. Paste these instructions into **System prompt**.
 
    ```text
@@ -165,7 +167,7 @@ opens beside the conversation.
 
 ![San Francisco route between the Ferry Building and the Palace of Fine Arts, with the route summary beside it](images/map_navigator_chat.jpg)
 
-*Example route from the [map navigator playbook](../../playbook/map_nav.yaml).
+*Example route from the [Map Navigator walkthrough](../../playbook/map_nav/README.md).
 During a voice call, the button below the message box reads **Hang up**.*
 Map data © [Mapbox](https://www.mapbox.com/about/maps) and
 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).

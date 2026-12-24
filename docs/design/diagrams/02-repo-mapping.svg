@@ -24,7 +24,7 @@
 <rect x="400" y="296" width="250" height="64" rx="6"/>
 </g>
 <g font-size="12" font-weight="bold" fill="#4a4a4a">
-<text x="32" y="36">USER MACHINE</text>
+<text x="32" y="36">ADMIN MACHINE</text>
 <text x="32" y="150">SUPERVISOR — none of this exists</text>
 <text x="32" y="284">DATA PLANE</text>
 <text x="32" y="492">OUTSIDE WORLD</text>

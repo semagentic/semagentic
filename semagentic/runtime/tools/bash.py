@@ -1,6 +1,6 @@
 """Bash tool.
 
-Runs a command in the task workspace. The designer must grant shell access.
+Runs a command in the task workspace. The admin must grant shell access.
 Output is captured and truncated. The destructive-command heuristic is advisory.
 """
 

@@ -51,7 +51,7 @@ const PROBLEM_MESSAGES = {
   memory_instructions_missing: (p) =>
     `Memory is on, so ${problemTaskName(p.task)} needs memory instructions. Enter them on its Memory tab.`,
   memory_instructions_not_interactive: (p) =>
-    `${problemTaskName(p.task)} has memory instructions, but only the interactive task remembers users. Set Interaction to Yes, or clear the instructions.`,
+    `${problemTaskName(p.task)} has memory instructions, but only the interactive task remembers visitors. Set Interaction to Yes, or clear the instructions.`,
   connection_duplicate: (p) =>
     `The connection "${p.connection}" from ${problemTaskName(p.source)} to ${problemTaskName(p.target)} is there twice. Delete one.`,
   connection_name_invalid: (p) =>

@@ -15,7 +15,7 @@ them.
 **A port is an edge, named.** Nothing declares one. Every edge carries a name
 and that name is the port at both of its ends, so two edges sharing a name are
 one port and two edges with different names are two — which is the whole of how
-an author says whether a node joins its inputs or takes a turn on either. The one kind
+an admin says whether a node joins its inputs or takes a turn on either. The one kind
 a node does declare is an open port, because there is no edge to name it: it is
 where the graph meets whatever is outside it.
 
@@ -135,24 +135,24 @@ EMIT_TOOL = "Emit"
 
 # The tool a task searches its indexed source folders with. The gateway offers
 # it only to a task that has an index, so it is granted by an indexed entry in
-# ``sources`` and is not a tool an author picks.
+# ``sources`` and is not a tool an admin picks.
 DOCUMENT_SEARCH_TOOL = "DocumentSearch"
 
 # The tool a task publishes files with. Granting it is what makes a task
 # publish: root gives the task a folder to publish in only when it has it.
 PUBLISH_TOOL = "PublishFiles"
 
-# The tools a task reads and writes one user's memory with
+# The tools a task reads and writes one visitor's memory with
 # (docs/design/memory.md). The gateway offers them only to a session root
-# granted that user's memory: the interactive task of a Chat server
-# conversation with a logged-in user, or that user's compaction task. They are never
+# granted that visitor's memory: the interactive task of a Chat server
+# conversation with a logged-in visitor, or that visitor's compaction task. They are never
 # written in ``allowed_tools``: the grant is what gives them.
 MEMORY_SEARCH_TOOL = "MemorySearch"
 MEMORY_SAVE_TOOL = "MemorySave"
 MEMORY_FORGET_TOOL = "MemoryForget"
 MEMORY_UPDATE_PROFILE_TOOL = "MemoryUpdateProfile"
 MEMORY_LIST_RECENT_TOOL = "MemoryListRecent"
-# Only the compaction task can also list a user's facts, newest first.
+# Only the compaction task can also list a visitor's facts, newest first.
 MEMORY_TOOLS = (MEMORY_SEARCH_TOOL, MEMORY_SAVE_TOOL, MEMORY_FORGET_TOOL, MEMORY_UPDATE_PROFILE_TOOL)
 COMPACTION_TOOLS = MEMORY_TOOLS + (MEMORY_LIST_RECENT_TOOL,)
 
@@ -338,7 +338,7 @@ class NodeSpec:
     shared_code: bool = False      # set only when loading an execution snapshot
     # How this task talks if it is on a voice model. Left out of the file when empty.
     voice: VoiceSpec = VoiceSpec()
-    # What the interactive task remembers about each user, when the Chat server
+    # What the interactive task remembers about each visitor, when the Chat server
     # channel has memory on. Left out of the file when empty.
     memory_instructions: str = ""
 
@@ -417,7 +417,7 @@ class NodeSpec:
         nobody can read or diff. It lives beside this file instead, in
         ``prompts/<name>.md``, found by the node's own name; ``load_node`` reads
         it. Saying so here rather than ignoring the key is the difference
-        between a prompt that is not applied and a prompt the user is told to
+        between a prompt that is not applied and a prompt the admin is told to
         move.
         """
         if not isinstance(data, dict):
@@ -602,7 +602,7 @@ class NodeSpec:
         if self.memory_instructions.strip() and not self.can_interact:
             found.append(Problem(
                 "memory_instructions_not_interactive",
-                f"task '{self.name}': only the interactive task remembers users, so this task "
+                f"task '{self.name}': only the interactive task remembers visitors, so this task "
                 "cannot have memory instructions. Turn on 'can_interact', or remove 'memory_instructions'",
                 task=self.name,
             ))
@@ -943,7 +943,7 @@ class GraphSpec:
         outside does.
 
         An open port whose name an edge also carries is dropped rather than
-        duplicated, and reported by :meth:`problems`: the author meant one port,
+        duplicated, and reported by :meth:`problems`: the admin meant one port,
         and which of the two they meant is not for this to guess.
         """
         for name, spec in self.nodes.items():
@@ -958,7 +958,7 @@ class GraphSpec:
         """The ``node:port`` inputs no edge feeds, so a pass has to supply them.
 
         Declared rather than deduced. A port with no edge on it used to be
-        indistinguishable from wiring the author had not finished; now a port
+        indistinguishable from wiring the admin had not finished; now a port
         exists because an edge named it, so the ones left are the ones somebody
         asked for on purpose.
         """
@@ -1020,7 +1020,7 @@ class GraphSpec:
 
         # An edge named like a communication port is two intentions on one port:
         # the graph says it is fed from inside, `can_interact` says it is fed
-        # from outside. Only the author knows which they meant.
+        # from outside. Only the admin knows which they meant.
         for name in sorted(self.nodes):
             spec = self.nodes[name]
             for side, declared, wired in (
@@ -1152,7 +1152,7 @@ class GraphSpec:
 
         The project checks the chat server's hosting mode separately.
 
-        A tool the author ticked and a call cannot run would otherwise be missing with
+        A tool the admin ticked and a call cannot run would otherwise be missing with
         nothing to say so: the model is not told of it, and says it cannot do the work.
 
         A voice model cannot be relied on to say which of several a request is for,

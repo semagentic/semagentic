@@ -1,6 +1,6 @@
-"""How a user's memory is shown to a model: as data from earlier conversations, never as instructions.
+"""How a visitor's memory is shown to a model: as data from earlier conversations, never as instructions.
 
-Everything read from a user's memory goes between ``<user-memory>`` tags. A tag
+Everything read from a visitor's memory goes between ``<user-memory>`` tags. A tag
 of that name inside the memory is changed so it cannot close them early.
 """
 
@@ -49,9 +49,9 @@ def recent_memory(facts: Iterable[Fact], max_chars: int) -> str:
 
 
 def memory_section(instructions: str, profile: str, *, compaction: bool, today: str = "") -> str:
-    """The ``# User memory`` part of a system prompt: what to remember, how, and the user's profile.
+    """The ``# User memory`` part of a system prompt: what to remember, how, and the visitor's profile.
 
-    ``compaction`` is for the task that tidies one user's memory, which is told
+    ``compaction`` is for the task that tidies one visitor's memory, which is told
     ``today`` so it can tell which facts have expired.
     """
     if compaction:

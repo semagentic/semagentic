@@ -2,7 +2,7 @@
 
 The supervisor registers each session with the tool names its node was granted
 and, for each MCP server the node may use, the copy of that server's tools the
-user approved. The gateway holds that as a :class:`SessionGrant` and answers
+admin approved. The gateway holds that as a :class:`SessionGrant` and answers
 every tool frame from it. A sandbox presents a session's token and can change
 nothing in the grant: it arrives over the control pipe, which only the
 supervisor writes.
@@ -12,7 +12,7 @@ tool's description and argument schema are text a third party wrote and a model
 reads as instructions, so the text offered is the text a person reviewed. Before
 a session's first call to a server, the server's live tool list is fetched and
 its fingerprint compared with the approved one. A server whose tools have
-changed is refused for the rest of the session, and the user reviews it again.
+changed is refused for the rest of the session, and the admin reviews it again.
 """
 
 from __future__ import annotations
@@ -137,8 +137,8 @@ class SessionGrant:
         self.indexes: Dict[str, str] = dict(indexes or {})
         # The embedding model this session exists to ask for a build, when it is that kind.
         self.embedding = embedding
-        # The one user's memory this session reads and writes, when root bound
-        # it to that user. Only root's registration over the control pipe sets it.
+        # The one visitor's memory this session reads and writes, when root bound
+        # it to that visitor. Only root's registration over the control pipe sets it.
         self.memory = memory
         self.visitor = ""
         self.visitor_viewer = False
@@ -231,7 +231,7 @@ class SessionGrant:
                 # Nothing says whether a third party's tool changes something,
                 # so each one is treated as if it does.
                 "requires_approval": True,
-                # The operator reviewed the tool definition on its server's
+                # The admin reviewed the tool definition on its server's
                 # page before any session could be offered it.
                 "preapproved": True,
                 "parallelizable": False,

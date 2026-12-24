@@ -78,7 +78,7 @@ class VoiceCall {
     this.nextStart = at + buffer.duration;
   }
 
-  /** Stop what is queued to play, because the user has started talking over it. */
+  /** Stop what is queued to play, because the visitor has started talking over it. */
   silence() {
     for (const source of this.playing) source.stop();
     this.playing.clear();

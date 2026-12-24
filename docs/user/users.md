@@ -5,8 +5,16 @@ is a folder containing one workflow. A workflow can be a single task that
 answers questions or several tasks that pass work to one another. For each
 task, you choose a model, write instructions, and decide which tools it can use.
 
+As the **admin** (also called the **workflow author**), you configure the
+workflow in the editor and decide who can use it. **Visitors** are the
+people who chat with the running workflow. When you open the Chat viewer
+to try your own workflow, you're using it as a visitor.
+In some illustrations, chat and memory settings refer to visitors as *users*.
+
 - **New here?** [Install Semagentic](#install), [connect a model](#api-keys),
   then [start your first chat](#start-your-first-chat).
+- **Looking for an example?** [Choose a playbook](../../playbook/README.md)
+  and import it into a new project.
 - **Returning to a project?** [Reopen it](#running) with `semagentic serve`.
 - **Sharing a workflow?** Set up the [Chat viewer](#chat-server) or connect
   a [messaging app](#channels).
@@ -54,7 +62,7 @@ The [architecture](../design/semagentic-architecture.md) also covers planned fea
   - [The Memory tab](#the-memory-tab)
   - [Memory tools](#memory-tools)
   - [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in)
-  - [Memory settings and users](#memory-settings-and-users)
+  - [Memory settings and visitors](#memory-settings-and-visitors)
   - [Managing visitors](#managing-visitors)
   - [Compaction](#compaction)
   - [Where memory is kept](#where-memory-is-kept)
@@ -524,7 +532,7 @@ to start when either file is missing, empty, or readable by others.
 - **The token** is at least 32 characters, each a letter, a digit, or one of
   `. _ ~ -`. Make one with `python3 -c "import secrets; print(secrets.token_hex(32))"`.
   It stays the same across restarts. The URL also depends on the port.
-- **The passphrase** is the one for the user's shared store. It is
+- **The passphrase** is the one for the OS user's shared store. It is
   read at startup, and again when a browser connects after the gateway or the
   relay restarted with its store locked. It is not kept in memory. A
   passphrase that does not open the store causes `serve` to exit before listening.
@@ -541,7 +549,7 @@ available so you can fix it.
 
 **Reaching the editor through a front end.** `serve` listens on loopback
 only. A front end on the same machine, such as a reverse proxy that adds HTTPS
-and signs users in, can forward the editor to it. The page it serves has that
+and signs you in, can forward the editor to it. The page it serves has that
 front end's origin, so name it with `--allow-origin https://app.example.com`.
 The origin is matched on scheme, host and port. The token is still required.
 The front end must forward requests at the root path `/`, and pass WebSocket
@@ -655,7 +663,7 @@ need a [model API key](#api-keys) or a running [local model](#local-models-on-vl
 
 1. In an empty project, click **Add task**. Select **Task 1** and open **Agent**.
 2. Under **Model**, [choose a text model](#choosing-a-model) for the provider
-   you set up. Leave **Interaction** on **Yes — agent chats with users**.
+   you set up. Leave **Interaction** on **Yes — agent chats with visitors**.
    This makes the task the one that receives and answers messages.
 3. Enter a **System prompt**, for example, “Answer in one sentence. Use
    `Emit` on `output` to send each answer.” The editor automatically gives
@@ -701,7 +709,7 @@ tools and connections it needs.
 | **Model** | Choose the model that runs this task. For a locally served model, enter its name and server address under **Local model…**. See [Choosing a model](#choosing-a-model). |
 | **Thinking** | Turn thinking off where supported. A new task uses the model's default. See [Thinking](#thinking). |
 | **Thinking level** | Choose a level for models that offer named levels. The menu is grayed out while thinking is off or when the model has no levels. |
-| **Interaction** | Choose **No — agent does not chat** for a background task or **Yes — agent chats with users** for the task that replies on the [channel](#channels). With [Chat server](#chat-server), choose **Yes — agent chats and remembers users** to enable [memory](#memory) for signed-in visitors. |
+| **Interaction** | Choose **No — agent does not chat** for a background task or **Yes — agent chats with visitors** for the task that replies on the [channel](#channels). With [Chat server](#chat-server), choose **Yes — agent chats and remembers visitors** to enable [memory](#memory) for signed-in visitors. |
 | **System prompt** | Give the task its instructions, including what to do with incoming messages and what to send back. |
 | **Depends on** | Choose which tasks send messages to this one. See [The graph](#the-graph). |
 | **Actions allowed** and **MCP tools** | Grant the built-in actions and external tools this task needs. See [Actions allowed](#actions-allowed) and [MCP servers](#mcp-servers). |
@@ -809,10 +817,10 @@ such as web searches and access to visitor memory.
 | Search memory | `MemorySearch` | Gateway |
 | Save to memory | `MemorySave` | Gateway |
 | Forget from memory | `MemoryForget` | Gateway |
-| Update user profile | `MemoryUpdateProfile` | Gateway |
+| Update visitor profile | `MemoryUpdateProfile` | Gateway |
 
 On the **Chat server** channel, set **Interaction** to **Yes — agent chats
-and remembers users** to enable all four [memory tools](#memory-tools).
+and remembers visitors** to enable all four [memory tools](#memory-tools).
 They appear together under **Actions allowed**. You can't add or remove
 them individually, and the editor leaves them out of `config.allowed_tools`.
 They access only the signed-in visitor's memory.
@@ -838,7 +846,7 @@ starts with no grants. Include `Emit` for a task with outputs and
 Semagentic adds `CodeTool` for registered Python tools. Use `disallowed_tools`
 to block all of them or a specific tool such as `CodeTool__prove`.
 
-**Replies must use `Emit`.** To answer the user, send
+**Replies must use `Emit`.** To answer the visitor, send
 `{"port": "output", "content": "the answer"}`. A worker uses the port named
 in [its connection](#the-graph). Plain assistant text appears only in the
 transcript. If a task with outputs omits `Emit`, it gets one reminder before
@@ -1065,7 +1073,7 @@ workflow:
       config:
         model: gpt-5.6-luna
         allowed_tools: [Emit]
-      prompt: Answer the user's message using Emit on output.
+      prompt: Answer the visitor's message using Emit on output.
   settings:
     input: telegram
 channels:
@@ -1083,7 +1091,7 @@ The export contains the workflow, the currently selected external channel's
 [admission](#admission-and-invites) and [rendering](#static-images) settings, and configured [MCP servers](#mcp-servers)' URLs and optional
 `secret`, `header`, or `query`. For **Chat server** it records `builtin: true`
 for built-in hosting or `service_url` for external hosting. It includes
-`memory`, the [memory settings](#memory-settings-and-users),
+`memory`, the [memory settings](#memory-settings-and-visitors),
 when they differ from the defaults. A channel's `max_open_chats` is written only
 when it differs from 100. An older file with a value of `0` loads with the
 default of 100. Omitted channel rendering defaults to `static`.
@@ -1239,7 +1247,7 @@ to highest cached input price, followed by voice models.
 An **embedding model** turns text into numbers so searches can match
 meaning as well as keywords. Entries with `kind: embedding` supply the
 choices for [document indexes](#building-and-managing-an-index) and
-[visitor memory](#memory-settings-and-users). They use input prices and
+[visitor memory](#memory-settings-and-visitors). They use input prices and
 omit chat model limits.
 
 ```yaml
@@ -1396,10 +1404,10 @@ alongside the conversation. You choose [which tools the task can use](#tool-perm
    connections keep **External** hosting until you change it.
 3. Review **Who can use this bot** and **Max concurrent chats**. By default,
    visitors don't need an invitation. To limit access, choose
-   [Invited users only](#inviting-visitors).
+   [Invited visitors only](#inviting-visitors).
 4. Open the task that replies to visitors. Under **Agent > Interaction**,
-   choose **Yes — agent chats with users** for anonymous chat or
-   **Yes — agent chats and remembers users** for
+   choose **Yes — agent chats with visitors** for anonymous chat or
+   **Yes — agent chats and remembers visitors** for
    [per-visitor memory](#turning-memory-on). You can change this setting
    while the server is stopped.
 5. To send visitors a link in advance, return to **Workflow > Channels >
@@ -1505,7 +1513,7 @@ per minute, and each address can open 30 chats per hour.
 
 ### Permanent chat address
 
-The workflow author needs a [Cloudflare account and a domain using
+The admin needs a [Cloudflare account and a domain using
 Cloudflare DNS](https://developers.cloudflare.com/tunnel/get-started/).
 If you registered your domain elsewhere, you can keep your registrar.
 [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/) is available
@@ -1635,23 +1643,23 @@ the next day. Changing the dropdown affects the next link you create.
 ### Inviting visitors
 
 An **invite** controls who may use the workflow. A **sign-in link**
-identifies whose memory to use. With **Invited users only** and memory
+identifies whose memory to use. With **Invited visitors only** and memory
 enabled, a new visitor needs both. The invite admits the current browser
 chat. A different browser can need another invite for the same account.
 Ending a chat or hanging up keeps admission in the same browser.
 
 1. Open **Workflow > Channels > Chat server** and set **Who can use
-   this bot** to **Invited users only**.
+   this bot** to **Invited visitors only**.
 2. Optionally enter a label and click **Create invite**. Save the command
    before leaving the page. Each code works once and expires after seven
    days.
 
-   ![Built-in Chat server with Invited users only selected, the Allowed users list, Create invite and a sample invite command](images/chat_invite.jpg)
+   ![Built-in Chat server with invitation-only access, the list of allowed visitors, Create invite and a sample invite command](images/chat_invite.jpg)
 
 3. Send the visitor their chat link and the displayed `/invite CODE`
    command privately. With memory enabled, have them open the sign-in
    link first, then send the command in that chat.
-4. Use the refresh icon beside **Status** to check **Allowed users**.
+4. Use the refresh icon beside **Status** to check **Allowed visitors**.
 
 While sharing is active, the clipboard icon beside the invite copies a
 chat address with the invite attached. It carries no visitor sign-in
@@ -1730,10 +1738,10 @@ memory leaves chat history intact.
 | I want a local preview while sharing | Click **…** and choose **Local only**. With memory off, use **Open chat** in that row. With memory on, use a local sign-in link. |
 | The visitor sees “Chat is offline” | Start the workflow with **Chat server** selected. The visitor can reload the same link. |
 | The remote link won't load | A new address can take a few minutes to work. Keep the server and tunnel running and retry the same link. Check **Workflow > Channels > Chat server** for the current address. If sharing stopped, resume the permanent address or create and send a fresh temporary link. |
-| The `cloudflared` download fails | Check that the host can reach GitHub and write to `~/.semagentic/bin/`. Retry the action. If verification fails again or your organization blocks downloads, ask your administrator to install `cloudflared` on the host's `PATH`, then refresh Chat server settings. |
+| The `cloudflared` download fails | Check that the host can reach GitHub and write to `~/.semagentic/bin/`. Retry the action. If verification fails again or your organization blocks downloads, ask your system administrator to install `cloudflared` on the host's `PATH`, then refresh Chat server settings. |
 | Permanent setup fails | Check that the domain uses Cloudflare DNS, authorize that same domain and choose an unused hostname. If setup expired, click **Cancel setup** and connect again. After a failed DNS change, check the Cloudflare dashboard for leftover records or tunnels before retrying. |
-| The page asks for a visitor sign-in link | Ask the sender for the full link from **Copy link** on the channel page or in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
-| The page says “sender is not allowed” or asks for an invitation | Have the host [create an invite](#inviting-visitors). Send `/invite CODE` with that code in the same visitor tab. After “You're connected,” resend the original message. The server can keep running. |
+| The page asks for a visitor sign-in link | Ask the admin for the full link from **Copy link** on the channel page or in the dialog. A plain tunnel address or a URL copied after sign-in lacks the code. |
+| The page says “sender is not allowed” or asks for an invitation | Ask the admin to [create an invite](#inviting-visitors). Send `/invite CODE` with that code in the same visitor tab. After “You're connected,” resend the original message. The server can keep running. |
 | The sign-in link is invalid or expired | Check the account and connection. Create a new link for the same ID if the old one expired, was replaced or was revoked. |
 | The agent doesn't recall a detail | Check the account ID in the page header and ask the agent to remember the detail. [System > Visitors](#managing-visitors) appears after the first saved fact or profile. Check the entry there, then start a new call or chat with the same account. |
 
@@ -1783,7 +1791,7 @@ address.
   clears it and ends the conversation on Semagentic. The next message starts
   a fresh conversation without needing another invite. On larger screens,
   drag the corner grip or focus it and use the arrow keys to resize the panel.
-- Any visitor can chat until you choose **Invited users only**. Then a
+- Any visitor can chat until you choose **Invited visitors only**. Then a
   visitor types `/invite CODE` into the bubble, or opens any page of your
   site with `?chat_invite=CODE` added to its address.
 - Replies are sent as text and images. The bubble shows simple Markdown
@@ -1969,7 +1977,7 @@ corner. To change it, add any of these to the line:
 | `data-side` | `left` puts the button on the left | `data-side="left"` |
 | `data-identity` | Who is signed in, for [memory](#memory). Your server writes it for each page. | See [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in) |
 
-**6. Send the token and the address to the Semagentic owner**
+**6. Send the token and the address to the workflow admin**
 
 Send the two lines you saved in step 2 to whoever runs the Semagentic
 install. They enter them under [External hosting](#external-hosting). Once their server is running, a message typed
@@ -1994,7 +2002,7 @@ README's "Try it on your own machine" has the steps.
   add `--retention-days` to the command to change that.
 - Keep the token secret. If it leaks, make a new one: in `/srv`, run
   `python3 -m chat_serv make-token --database /srv/chat-data/chats.sqlite3`. The old one
-  stops working, and the Semagentic owner needs the new one.
+  stops working, and the workflow admin needs the new one.
 - Where the law asks for it, tell visitors they are talking to an automated
   assistant. `data-greeting` is one place to say so.
 
@@ -2011,14 +2019,18 @@ Memory is kept in the project folder. Each fact is a Markdown file, so you can
 read and audit it with ordinary tools. See
 [Where memory is kept](#where-memory-is-kept).
 
+Try the [Trip Planner playbook](../../playbook/trip_planner_memory/README.md)
+to save a budget, resume a trip in a new chat and check what a second
+visitor can see.
+
 ### Turning memory on
 
 1. Press **Stop server**. Memory cannot be turned on or off while the server
    runs.
 2. In **Workflow > Settings**, choose **Chat server** as the input channel.
 3. Open the task that talks to visitors. On its **Agent** tab, set
-   **Interaction** to **Yes — agent chats and remembers users**. To keep chatting
-   without memory, select **Yes — agent chats with users**. To move
+   **Interaction** to **Yes — agent chats and remembers visitors**. To keep chatting
+   without memory, select **Yes — agent chats with visitors**. To move
    interaction to a different task, set **Interaction** to **No** on the
    current task first.
 4. Review the default **Memory instructions** on that task's **Memory** tab.
@@ -2027,15 +2039,15 @@ read and audit it with ordinary tools. See
    [Visitor sign-in](#visitor-sign-in). For external hosting, follow
    [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in).
 
-![Agent tab with Interaction set to Yes — agent chats and remembers users. The Memory tab appears between Code and Schedule.](images/chat_interaction.jpg)
+![Agent tab with visitor memory enabled. The Memory tab appears between Code and Schedule.](images/chat_interaction.jpg)
 
 ### The Memory tab
 
-When you choose **Yes — agent chats and remembers users**, open **Memory**
+When you choose **Yes — agent chats and remembers visitors**, open **Memory**
 after **Code**. The editor fills in **Memory instructions** with a starting
 prompt you can use as written or edit.
 
-> Remember the user's preferences, goals, and commitments that will help in
+> Remember the visitor's preferences, goals, and commitments that will help in
 > future chats. Keep their profile up to date. Save dates for time-sensitive
 > details and remove them when they expire. Never store passwords, payment
 > details, or government ID numbers.
@@ -2056,13 +2068,13 @@ that uses `memory_schema`, the editor combines its headings, categories,
 capture rules and exclusions into one prompt. The next save writes that text.
 Custom instructions remain editable when you switch off memory or change
 channels. Only the interactive task can use them. Clear them before making
-that task noninteractive. The [memory settings](#memory-settings-and-users)
+that task noninteractive. The [memory settings](#memory-settings-and-visitors)
 appear only when the task uses memory. [Visitors](#managing-visitors) appears
 under **System** once the project has a saved fact or a nonempty profile.
 
 ### Memory tools
 
-On the **Agent** tab, choosing **Yes — agent chats and remembers users** adds four
+On the **Agent** tab, choosing **Yes — agent chats and remembers visitors** adds four
 tools to **Actions allowed**. Changing to either of the other options hides all four.
 The tools are managed together and never saved in `allowed_tools`.
 
@@ -2071,7 +2083,7 @@ The tools are managed together and never saved in `allowed_tools`.
 | Search memory | `MemorySearch` | Finds the saved facts that best match a question. |
 | Save to memory | `MemorySave` | Saves one fact, or rewrites a saved one. |
 | Forget from memory | `MemoryForget` | Deletes one fact and discards the visitor's search index. |
-| Update user profile | `MemoryUpdateProfile` | Replaces the visitor's whole profile. |
+| Update visitor profile | `MemoryUpdateProfile` | Replaces the visitor's whole profile. |
 
 The tools run in the gateway and can reach only the signed-in visitor’s own
 memory. When a visitor asks the assistant to forget something, the assistant
@@ -2153,7 +2165,9 @@ each time:
   the visitor signs out, or a visitor who was not signed in signs in, the
   chat ends. The next message starts a new chat.
 
-### Memory settings and users
+<a name="memory-settings-and-users"></a>
+
+### Memory settings and visitors
 
 The **Memory** tab shows the following settings below the prompt.
 The editor saves these settings and the choice to remember visitors
@@ -2165,8 +2179,8 @@ immediately in the project's Chat server configuration. Opening a workflow file 
 | --- | --- | --- |
 | **Embedding model** | **None (keyword search only)** | The model the memory index's vectors come from. Its API key must be stored under **Manage secrets**. |
 | **Profile size** | 4,000 characters | The longest profile a visitor may have, from 500 to 20,000 characters. |
-| **Facts per user** | 200 | The most facts a visitor may have, from 10 to 100,000. A new fact past it is refused until one is deleted or rewritten. |
-| **Compaction model** | The Agent tab's model | Pick a separate model from the [model menu](#choosing-a-model). **Use agent model** restores the link, including the agent's local model address. |
+| **Facts per visitor** | 200 | The most facts a visitor may have, from 10 to 100,000. A new fact past it is refused until one is deleted or rewritten. |
+| **Compaction model** | The Agent tab's model | Pick a separate model from the [model menu](#choosing-a-model). **Use agent model** restores the link, including the agent's local model address and **Default output tokens**. |
 | **Compaction schedule** | Every day at 3 AM in your browser's time zone | Choose when [memory compaction](#compaction) runs. The schedule is active whenever memory is on and the Chat server workflow is running. |
 | **Compaction instructions (optional)** | Blank | Tell the model which details to merge, keep or remove during compaction. |
 
@@ -2302,7 +2316,7 @@ To set one up:
 2. On the task's **Agent** tab, choose a voice model under **Model** and write
    a **System prompt**. Voice models have a microphone beside their name.
    **Interaction** changes to **Yes**. For visitors, make this the only
-   interactive task and choose whether it [remembers users](#turning-memory-on).
+   interactive task and choose whether it [remembers visitors](#turning-memory-on).
 3. Press **Start server**, choose **Open chat** and press **Call** in the
    Chat viewer. Allow microphone access when the browser asks.
 
@@ -2436,9 +2450,9 @@ its use of content. See [Google's Gemini API terms](https://ai.google.dev/gemini
 
 Audio is not written to the logs or to the conversation's record. The built-in
 server saves transcripts alongside typed messages in the chat database.
-The host can read transcripts in **History**. Before sharing a visitor link,
+The admin can read transcripts in **History**. Before sharing a visitor link,
 review [who can call](#inviting-visitors), the task's tools and the concurrent
-chat limit. Each call uses the host's model credit.
+chat limit. Each call uses the admin's model credit.
 
 ## Searching documents
 
@@ -2688,7 +2702,7 @@ workflow. Changes affect subsequent messages without a restart.
 
 | Choice | Effect | Default |
 | --- | --- | --- |
-| **Invited users only** | Only allowed senders can use the server; others are refused. | Telegram |
+| **Invited visitors only** | Only allowed senders can use the server; others are refused. | Telegram |
 | **Anyone who can message it** | No invite required; invite controls are hidden. | Discord, Slack, Chat server |
 
 An admitted message can start containers and make requests using your model
@@ -2709,7 +2723,7 @@ share its `/start CODE` (`/invite CODE` on Chat server) privately with the bot/a
 once, expire after seven days, and allow one redemption. Leaving the channel
 page clears the displayed code. A label does not constrain who may redeem it:
 the code is a bearer grant. Redemption records the sender's platform ID; no
-phone number is needed. **Refresh channel and allowed users** shows who joined.
+phone number is needed. **Refresh channel and allowed visitors** shows who joined.
 Invites can be created before starting the server.
 
 On Discord, redeem by direct message. On Slack, put a space before
@@ -2718,9 +2732,9 @@ On Discord, redeem by direct message. On Slack, put a space before
 ### Telegram
 
 Create a bot with BotFather and store its `TELEGRAM_BOT_TOKEN`. Keep the bot
-username to share with participants. Select Telegram and start the server.
+username to share with visitors. Select Telegram and start the server.
 
-![Telegram channel settings showing Bot token name, Invited users only, and the Create invite button](images/telegram.jpg)
+![Telegram channel settings showing Bot token name, invitation-only access and the Create invite button](images/telegram.jpg)
 
 Each Telegram chat, including a group, has one conversation. The bot
 acknowledges admitted work and queued messages, and reports a pass that
@@ -2736,7 +2750,7 @@ are reported when it runs.
 ### Discord
 
 Create an application and bot in the Discord Developer Portal, copy its token
-to `DISCORD_BOT_TOKEN`, and add it to a server your participants share. No
+to `DISCORD_BOT_TOKEN`, and add it to a server your visitors share. No
 privileged intents are required.
 
 ![Discord channel settings showing Bot token name, Who can use this bot, and Rendering mode](images/discord.jpg)
@@ -2769,7 +2783,7 @@ Create an app at [api.slack.com/apps](https://api.slack.com/apps):
    `connections:write`; store it as `SLACK_APP_TOKEN` (`xapp-...`).
 2. Under **Event Subscriptions**, subscribe to bot events `message.im` and
    `app_mention`; no request URL is needed.
-3. Under **App Home**, enable the **Messages Tab** and allow users to send
+3. Under **App Home**, enable the **Messages Tab** and allow workspace members to send
    messages from it.
 4. Under **OAuth & Permissions**, give the bot `chat:write`, `files:write`,
    `im:history`, and `app_mentions:read`. Add `users:read` and `channels:read`
@@ -3045,7 +3059,7 @@ tools and private input: an injected task can pass along anything it can read.
 
 ### Interactive maps from MCP servers
 
-The [map navigator playbook](../../playbook/map_nav.yaml) lets visitors
+The [map navigator playbook](../../playbook/map_nav/map_nav.yaml) lets visitors
 ask for driving directions and explore the route on the
 [built-in chat server](#built-in-hosting). The `navigator` task replies
 with the distance and estimated driving time, followed by a map that
@@ -3171,7 +3185,7 @@ static attachments.
 
 ## Permissions and the workspace
 
-As the workflow author, decide who can use the workflow and what each task
+As the admin, decide who can use the workflow and what each task
 can access on their behalf. A message the workflow accepts can start tasks
 that read files, change data, or call services using your credentials. Review
 these permissions before starting the server and whenever you give a task new
@@ -3181,7 +3195,7 @@ tools or data.
 
 Keep the editor's tokenized URL private. For Telegram, Discord, Slack and
 Chat server, set **Who can use this bot** in the channel's settings. Choose **Invited
-users only** for a workflow you want to share with specific people. Choose
+visitors only** for a workflow you want to share with specific people. Choose
 **Anyone who can message it** when the chat service's access controls match
 your intended audience. See [Admission and invites](#admission-and-invites).
 
@@ -3202,7 +3216,7 @@ Granting a tool authorizes the task to use it in tests, typed chats, voice
 calls and scheduled runs. The editor doesn't need to stay open. A visitor can
 influence what the agent does with any tool you select.
 
-The workflow author completes tool reviews in the editor before starting
+The admin completes tool reviews in the editor before starting
 the server. Visitors never approve tools. Stop the server to grant Bash or
 MCP tools or to review an MCP server. Startup lists any task that still needs
 an MCP tool approved. Unused MCP servers can stay unapproved.
@@ -3417,8 +3431,8 @@ nodes:
       model: gpt-5.6-luna
       allowed_tools: [Emit]
     prompt: |-
-      Send the user's research request to brief. When draft returns,
-      answer the user using Emit on output.
+      Send the visitor's research request to brief. When draft returns,
+      answer the visitor using Emit on output.
   - name: researcher
     kind: agent
     description: Research
@@ -3548,7 +3562,7 @@ See [Gateway and egress](#gateway-and-egress).
 | `this task works only on a call` | The task is on a voice model. Press **Call** to talk to it. |
 | `'voice' has unknown keys: model` | A task's voice model is now its own `model`. Move the name to `config.model` and take it out of the `voice` block. |
 | Call button does not appear | Choose a voice model on the interactive task, save and restart the server. Use **Chat server** with **Built-in** hosting. Reopen the Chat viewer after changing models. |
-| The visitor call disconnected or failed | Check microphone access and the connection to the Chat viewer. The host can check **History** for provider errors. Only one tab can call from the same chat at a time. |
+| The visitor call disconnected or failed | Check microphone access and the connection to the Chat viewer. The admin can check **History** for provider errors. Only one tab can call from the same chat at a time. |
 | `the microphone was not allowed` | The call did not start. Press **Call** to try again. The page asks the browser each time, but the browser may repeat a saved answer without asking you. If so, allow the microphone for this page in its site settings, or open the page in another browser. If the message ends `Permission denied by system`, the browser was allowed and the operating system refused it, so change the microphone setting there for the browser or for VS Code. Browsers allow it on `127.0.0.1` and through an SSH tunnel, but not on a plain `http://` address on another machine. |
 | A call ends by itself | The page stopped sending audio for 30 seconds, the connection ended, or the visitor's sign-in expired or was revoked. |
 | Browser cannot connect after restart | Open the newly printed URL; the old token is stale. Check the server and any forwarded port. |
@@ -3573,7 +3587,7 @@ See [Gateway and egress](#gateway-and-egress).
 | Published files look old | Every task in the pass must succeed. Check `/publish`, the `WriteFiles` grant, and whether the schedule says **Last run published nothing new**. |
 | An event reached no chat | Select the event under **Listens to** on a conversation task, and start the server on the selected channel. External chats must first send an admitted message. A failed pass raises no event, and neither does a pass an event started. |
 | `Memory is on, so ... needs memory instructions` | Write instructions or select **Use default** on the interactive task's [Memory tab](#the-memory-tab), or turn memory off. |
-| `... has memory instructions, but only the interactive task remembers users` | Set the task's **Interaction** to **Yes**, or clear its **Memory** tab. |
+| `... has memory instructions, but only the interactive task remembers visitors` | Set the task's **Interaction** to **Yes**, or clear its **Memory** tab. |
 | `stop the server before turning memory on or off` | Press **Stop server**, change **Interaction** on the **Agent** tab, and start the server again. |
 | The chat bubble says `Please reload the page to keep chatting.` | The page's sign-in note was refused or has expired, or the chat server has no identity secret. See [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in). |
 | Host is refused | Add it to **Workflow > Allowed hosts** and inspect proxy access logs. For an external proxy, check that proxy's policy instead. |

@@ -1,0 +1,70 @@
+name: Documentation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/docs.yml
+      - docs/site/**
+      - docs/user/**
+      - playbook/**
+      - semagentic/known_models.yaml
+      - semagentic/web/*.woff2
+      - sh/serve_qwen3_6_35b.sh
+      - NOTICE.md
+      - pyproject.toml
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      create_project:
+        description: Create the Cloudflare Pages project before the first deployment
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Test the documentation builder
+        run: |
+          python -m pip install uv==0.13.9 pytest
+          python -m pytest -q docs/site/test_site.py
+      - name: Build and check the site
+        run: uv run docs/site/build.py
+      - uses: actions/setup-node@v6
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          node-version: "22"
+      - name: Deploy to Cloudflare Pages
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CREATE_PROJECT: ${{ inputs.create_project }}
+          PROJECT: semagentic-docs
+        run: |
+          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" || -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              echo "::error::Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN before deploying."
+              exit 1
+            fi
+            echo "::notice::Site checked only. Configure the Cloudflare secrets in docs/build/documentation.md to publish."
+            exit 0
+          fi
+          if [[ "$CREATE_PROJECT" == true ]]; then
+            npx --yes wrangler@4.177.0 pages project create "$PROJECT" --production-branch main
+          fi
+          npx --yes wrangler@4.177.0 pages deploy build/docs --project-name "$PROJECT" --branch main

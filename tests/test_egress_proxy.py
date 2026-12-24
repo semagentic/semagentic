@@ -156,7 +156,7 @@ def test_map_navigator_test_uses_the_saved_workflows_hosts_before_any_graph_run(
     from semagentic.supervisor.workspace import graph_file
     from test_agent_workspace import CapturingBackend, StubGateway
 
-    project = load_project_file(Path(__file__).parents[1] / "playbook/map_nav.yaml")
+    project = load_project_file(Path(__file__).parents[1] / "playbook/map_nav/map_nav.yaml")
     write_workflow(project.graph, graph_file())
     proxy = EgressProxy(url="")
     monkeypatch.setattr(proxy, "network_for", lambda _: None)

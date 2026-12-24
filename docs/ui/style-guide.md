@@ -11,6 +11,10 @@ The editor uses [app.css](../../semagentic/web/app.css) for shared styles,
 [theme.js](../../semagentic/web/theme.js) for theme selection. Reuse these
 components and tokens. Keep page-specific CSS focused on layout.
 
+Use **admin** for the person configuring a workflow and **visitor** for
+someone interacting with the running workflow. **Workflow author** is another
+name for the admin. Use the same terms in labels, help text and errors.
+
 ## Choose the right component
 
 | Content | Pattern | Example |
@@ -53,7 +57,7 @@ and status rows.
   for a weekly schedule. Hide actions that a task cannot use. For temporarily
   unavailable actions, explain how to enable them.
 - Use a sensible default. Make inherited values follow their source until
-  the author overrides them and offer a way to return to the default.
+  the admin overrides them and offer a way to return to the default.
   Use `formatCount` and `parseCount` together for grouped whole numbers.
 - Size settings-page selectors to their choices. Keep a related action beside
   its input and let the pair wrap on narrow screens. For task grids, use the

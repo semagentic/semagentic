@@ -1,6 +1,6 @@
 # Semagentic tasks
 
-Changes the hosted service needs from semagentic. Each one is written for whoever works in the semagentic repo. Each names no hosting vendor, and a self-hosting user could use it too.
+Changes the hosted service needs from semagentic. Each one is written for whoever works in the semagentic repo. Each names no hosting vendor, and a self-hosting admin could use it too.
 
 ## Store a key from the command line
 
@@ -22,6 +22,6 @@ semagentic secret set DIR NAME --value-file FILE [--passphrase-file FILE]
 
 **The open design question.** The project may be served while the command runs, and the running gateway already has the store open. The command must either hand the value to the running server, or be safe to run beside it, with the gateway picking up the new value. Semagentic decides which.
 
-**How the hosted service uses it.** Its VM agent writes the key to a memory-only file with mode 0600, runs the command with the project's passphrase file, and deletes the value file. For a user who unlocks the store themselves, the service holds no passphrase. It can store a key for them only through a running server whose store they have unlocked, which only the first option above allows.
+**How the hosted service uses it.** Its VM agent writes the key to a memory-only file with mode 0600, runs the command with the project's passphrase file, and deletes the value file. For an admin who unlocks the store themselves, the service holds no passphrase. It can store a key for them only through a running server whose store they have unlocked, which only the first option above allows.
 
 **Related.** OpenRouter as a model provider is a separate semagentic change, already planned.

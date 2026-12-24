@@ -133,7 +133,7 @@ def remember_running(running: bool, *, confirmed_bash: tuple[str, ...] = ()) -> 
 
 
 def last_start() -> Optional[dict]:
-    """Local author confirmations for a running server, or None after a stop."""
+    """Local admin confirmations for a running server, or None after a stop."""
     try:
         data = json.loads((semagentic_home() / RUNNING_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):

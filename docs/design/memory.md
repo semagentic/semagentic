@@ -1,6 +1,8 @@
-# Per-user memory for the Chat server channel
+<a name="per-user-memory-for-the-chat-server-channel"></a>
 
-*Memory lasts across conversations. Each user's interactive task and compaction
+# Per-visitor memory for the Chat server channel
+
+*Memory lasts across conversations. Each visitor's interactive task and compaction
 task share one store. See [Forgetting and reset](#6-forgetting-and-reset) for the
 deletion contract and [Decisions and next steps](#12-decisions-and-next-steps)
 for where to pick up this work.*
@@ -8,7 +10,7 @@ for where to pick up this work.*
 Section numbers written `§n.n` refer to
 [semagentic-architecture.md](semagentic-architecture.md).
 
-In this document, **memory** means this per-user memory. What a task keeps of
+In this document, **memory** means this per-visitor memory. What a task keeps of
 one conversation's messages is its **conversation history** (`history.json`).
 
 ---
@@ -22,16 +24,16 @@ tracking meetings and availability, or a store concierge remembering
 preferences and past orders.
 
 Each served project runs one workflow (§1.8), so memory kept under a project
-is per user and per workflow. Seven rules bound the design:
+is per visitor and per workflow. Seven rules bound the design:
 
-1. **Chat server channel only, and off until the operator turns it on.** Telegram,
-   Discord, Slack, group chats and scheduled chains never get memory. The operator chooses **Yes — agent chats and remembers users**
+1. **Chat server channel only, and off until the admin turns it on.** Telegram,
+   Discord, Slack, group chats and scheduled chains never get memory. The admin chooses **Yes — agent chats and remembers visitors**
    under **Agent > Interaction**. The project stores that permission with the
    channel's settings in `.semagentic/channels/chat_server/config.json`.
    Opening someone else's `workflow.yaml` never turns memory on. A project file
    restores the whole project, including the channel's memory settings (§7).
 2. **Identity comes from a verified sign-in.** Built-in hosting uses
-   operator-issued sign-in links. An external store signs a note naming
+   admin-issued sign-in links. An external store signs a note naming
    the logged-in account (§3). Chat text cannot establish an identity.
    Built-in hosting requires sign-in when memory is on. External hosting
    also supports anonymous visitors, who chat without memory.
@@ -41,7 +43,7 @@ is per user and per workflow. Seven rules bound the design:
 4. **The account and email stay outside every sandbox.** They are kept by the
    chat server, Root and the editor. No task receives them. Root maps each
    account to an opaque `user_id`.
-5. **Kept by user, not by task.** Memory outlives each `conv/<id>/` folder
+5. **Memory belongs to the visitor.** Memory outlives each `conv/<id>/` folder
    (**End chat** or `suspended_timeout_minutes`). It is kept under
    `.semagentic/memory/<user_id>/`. Renaming or replacing the interactive task
    never orphans it.
@@ -50,25 +52,27 @@ is per user and per workflow. Seven rules bound the design:
    exactly one open input). Only that task gets memory tools in a
    conversation. Worker tasks (`can_interact: false`) run in their own
    containers on their own `--internal` networks, with no memory tools and no
-   user identity. The compaction task (§5) gets access for one user
+   visitor identity. The compaction task (§5) gets access for one visitor
    at a time.
-7. **Root binds the user; nothing below it names one.** Root binds each
+7. **Root determines the visitor's identity.** Root binds each
    conversation's `user_id` to its `SupervisorProcess` on Root's side of the
    pipe. Neither a supervisor nor a sandbox can pass a `user_id` or a path to
-   reach another user's memory. Memory is served through gateway tools, never
+   reach another visitor's memory. Memory is served through gateway tools, never
    through a mount.
 
 ---
 
-## 2. What the author defines
+<a name="2-what-the-author-defines"></a>
 
-A workflow can serve any domain, so memory has no fixed categories. The author
+## 2. What the admin defines
+
+A workflow can serve any domain, so memory has no fixed categories. The admin
 says what to remember on the interactive task's **Memory** tab. The task's
 **System prompt** stays about role, tone and behaviour.
 
 ### The Memory tab
 
-Choosing **Yes — agent chats and remembers users** opens access to **Memory**
+Choosing **Yes — agent chats and remembers visitors** opens access to **Memory**
 after **Code**. The editor fills a blank prompt with editable guidance about
 preferences, goals, dated commitments and sensitive details to exclude.
 Clearing it exposes **Use default**. The workflow stores the text as
@@ -77,7 +81,7 @@ covering profile headings, fact categories, capture rules and exclusions.
 
 Root includes this prompt in both live chat grants and compaction grants.
 Built-in guidance covers search, corrections, forgetting, dates and profile
-updates. Authors can specify headings and categories when a domain needs
+updates. Admins can specify headings and categories when a domain needs
 them. The prompt travels with the workflow and contains no visitor records.
 
 The memory limits and compaction controls appear below the prompt.
@@ -97,19 +101,19 @@ to start until the task has instructions or memory is switched off.
 
 ### Built-in sign-in
 
-The operator verifies a visitor and supplies a stable account ID in the
+The admin verifies a visitor and supplies a stable account ID in the
 **Open chat …** dialog or on the Chat server channel page. Both share
 the latest remote sign-in link for that account within the editor tab.
-When the operator creates a link, a fresh random code goes over the managed
+When the admin creates a link, a fresh random code goes over the managed
 container's control pipe. While the workflow is stopped, a short-lived
 container handles the issue or revocation without opening any chat sockets.
 SQLite keeps only the code's hash. A reusable link expires 24, 48 or 72
-hours after issue, as chosen by the operator. Issuing another for that
+hours after issue, as chosen by the admin. Issuing another for that
 account invalidates the previous link.
 The page reads the URL fragment, removes it from history and exchanges the
 code by POST for a random, secure, HTTP-only session cookie. Each redemption
 creates an independent 24-hour session. Signing out removes the current
-session. The operator's **Revoke sign-in** removes the link and all sessions
+session. The admin's **Revoke sign-in** removes the link and all sessions
 for that account in one transaction. Stored memory and admission by invite
 are independent of those credentials.
 
@@ -128,7 +132,7 @@ means. So the store's server tells the chat server who is logged in, in a
 short note it signs.
 
 - **The secret.** `python -m chat_serv make-identity-secret` makes a secret and
-  keeps it in the chat server's database. The operator gives the same secret
+  keeps it in the chat server's database. The admin gives the same secret
   to the store's server.
 - **The note.** When the store's server renders a page for a logged-in
   visitor, it writes a note naming the account's id on the site, its email
@@ -158,21 +162,23 @@ Root checks the same rule. A conversation is bound to the identity of its first
 message. A later message in it with a different identity is refused with a
 coded error.
 
-### Users
+<a name="users"></a>
+
+### Visitors
 
 Root keeps `.semagentic/memory/users.json`. Each account id maps to an opaque
 `user_id`, with the account's email and the chats it has used. The key is the
 site's account id because it stays fixed when an email address changes. The
-email is kept so that a later milestone can write to the user.
+email is kept so that a later milestone can write to the visitor.
 
 Root records `(chat_server, chat) → user_id`, so a pass that an event starts in
-that chat finds the same user.
+that chat finds the same visitor.
 
 ---
 
 ## 4. The store
 
-Each user's memory is a folder of Markdown files, so an operator can read,
+Each visitor's memory is a folder of Markdown files, so an admin can read,
 search and compare it with ordinary tools.
 
 ```text
@@ -195,7 +201,7 @@ most recently written fact files by modification time, so startup only
 parses a few files even for a large store. It skips unreadable files,
 facts with a `valid_until` date and entries that exceed the remaining
 profile character budget. Each entry stays whole. The section is framed
-as user data and leaves the stored profile and its revision unchanged.
+as visitor data and leaves the stored profile and its revision unchanged.
 Compaction reads the facts through its own paging tool.
 
 **A fact** is one file. Its body is the fact itself. Its front matter holds:
@@ -205,19 +211,19 @@ Compaction reads the facts through its own paging tool.
 - `occurred_at`, `valid_until`: optional ISO-8601 dates or times
 - `created_at`, `updated_at`, `source_conv`: where and when it was written
 
-The default cap is 200 facts per user. The operator can raise it. At the cap,
+The default cap is 200 facts per visitor. The admin can raise it. At the cap,
 `MemorySave` refuses new facts with a tool error. Compaction can free space
 by merging duplicates and deleting expired facts.
 
 ### Writing
 
-- Root and the gateway lock the user's directory from the first check through
+- Root and the gateway lock the visitor's directory from the first check through
   the write or deletion. Replacements use a temporary file renamed into place
   so readers see a complete file. Searches run without the lock. Builds hold
   it briefly to prepare each batch, open their temporary file and publish it.
 - The gateway names each fact file with a random id. The model never supplies
   a path. An id the model passes (`replaces_id`, `MemoryForget`) must name an
-  existing file in that user's `facts/`.
+  existing file in that visitor's `facts/`.
 - `MemorySave` writes a new fact, or rewrites the fact named by `replaces_id`.
 - Deleting or replacing a fact discards the published index (§6). A new fact
   leaves the index available for older facts.
@@ -230,9 +236,9 @@ by merging duplicates and deleting expired facts.
 The profile, recent facts in the system prompt and every `MemorySearch`
 result are framed as data from earlier conversations, never as instructions.
 
-There is no filter on what is saved. A user's memory is written in that user's
+There is no filter on what is saved. A visitor's memory is written in that visitor's
 own conversations, by the same task with the same tools. A stored instruction
-therefore reaches nothing the user could not type into a live chat. What
+therefore reaches nothing the visitor could not type into a live chat. What
 limits the harm is what the task is allowed to do (§1.1). A filter on wording
 would also catch what memory exists to keep: "from now on, always call me Sam"
 is a preference.
@@ -259,7 +265,7 @@ build.
 
 ## 5. Compaction
 
-Memory compaction updates each user's profile, merges duplicate facts,
+Memory compaction updates each visitor's profile, merges duplicate facts,
 removes expired or superseded information and rebuilds the search index.
 It operates on saved memory across conversations. Chat history compaction
 summarizes messages within a conversation.
@@ -273,7 +279,8 @@ Without a saved schedule the server defaults to 03:00 UTC. Only
 `memory.enabled` governs scheduling.
 
 The compaction model follows the interactive task, including a custom model
-address. A separate model ID in `compaction.model` overrides this choice. The
+address and the configured output token budget. A separate model ID in
+`compaction.model` overrides this choice and uses its own defaults. The
 **Use agent model** action clears the override.
 
 ### Timing
@@ -291,9 +298,9 @@ task chain (§1.9).
 
 ### One pass
 
-1. **Check each queued identity again.** Root records the current user before
+1. **Check each queued identity again.** Root records the current visitor before
    checking the registry so **Forget visitor** can stop a pass already in progress.
-   Skip a missing or retiring user and anyone with an open conversation.
+   Skip a missing or retiring visitor and anyone with an open conversation.
 2. **Decide which work is due.** Changed facts need consolidation. A missing,
    unreadable, stale or model-mismatched index needs a build. A current index
    also counts as evidence of a completed consolidation for an existing store
@@ -304,11 +311,11 @@ task chain (§1.9).
    supervisor runs one compaction task that Root builds:
    - Its model and instructions come from the settings.
    - It is given the memory instructions, the interactive task's system prompt as context it
-     does not follow, and the user's profile. It reads the facts with
+     does not follow, and the visitor's profile. It reads the facts with
      `MemoryListRecent`. Offset zero orders the fact IDs once. Later pages
      read just their slice of that order, skipping deleted files. Deleting a
      duplicate on page one cannot shift an unread fact off page two.
-   - Its only tools are the memory tools for that one user: `MemorySearch`,
+   - Its only tools are the memory tools for that one visitor: `MemorySearch`,
      `MemoryListRecent`, `MemorySave`, `MemoryForget` and
      `MemoryUpdateProfile`. It has no `Emit`, no edges, no `PublishFiles`, and
      no web, shell or MCP tools.
@@ -316,23 +323,23 @@ task chain (§1.9).
 
    The compaction task rewrites the profile, uses consistent categories, merges
    duplicates, and deletes expired or replaced facts. Its supervisor ends
-   before the next user's starts. Root records a digest of
+   before the next visitor's starts. Root records a digest of
    the resulting fact IDs and file contents before requesting embeddings.
 4. **Rebuild when needed.** Root builds `index.sqlite` from `facts/` with the
    document-index builder. It asks the gateway for embeddings using the model
    selected at build time. A model change, a lost index or a failed build
    can be handled in this step alone if the consolidated digest still matches.
-5. **Record the outcome.** If compaction fails for any user, the pass fails.
+5. **Record the outcome.** If compaction fails for any visitor, the pass fails.
    Three consecutive failures pause the schedule. The interactive task's
    **Memory** tab shows the error.
 
 ### Live chats during a pass
 
-- **A live chat takes priority.** If a user opens a chat during compaction,
-  Root stops that user's run and skips the rebuild. The next pass checks
+- **A live chat takes priority.** If a visitor opens a chat during compaction,
+  Root stops that visitor's run and skips the rebuild. The next pass checks
   the facts again and can finish an interrupted merge or profile update.
 - **A mutation during a rebuild invalidates the candidate.** Each fact write
-  changes `facts.rev` under the user directory lock before changing Markdown.
+  changes `facts.rev` under the visitor directory lock before changing Markdown.
   A build captures that revision. It checks the revision and cancellation
   under the same lock before each embedding batch, when opening its temporary
   database and when renaming it into place. Embedding and constructing the
@@ -342,10 +349,10 @@ task chain (§1.9).
 
 ## 6. Forgetting and reset
 
-**One fact.** `MemoryForget` discards the user's
+**One fact.** `MemoryForget` discards the visitor's
 published index before removing the file. A rewrite also discards it because
 it can contain the previous text. If the index cannot be removed, the operation
-fails before changing the fact. Other users keep their indexes. Keyword search
+fails before changing the fact. Other visitors keep their indexes. Keyword search
 over the remaining Markdown works immediately.
 If a fact changes during a query embedding call, search drops those results
 and uses the current files. A later eligible pass restores vector search.
@@ -355,11 +362,11 @@ free-text profile and delete every matching fact. Each file has its own write.
 Deleting a single fact by ID cannot identify paraphrases in the profile or
 other facts. The editor treats individual facts as read-only.
 
-**One user.** Root marks the identity as being deleted under the registry
+**One visitor.** Root marks the identity as being deleted under the registry
 lock. It blocks new chat bindings, ends existing chats, stops the supervisor
 and revokes publication by an in-flight build. It removes the folder under
 its writer lock, then removes the account mapping. Only Root can create a
-user folder. A late gateway write cannot recreate it. A queued compaction task rechecks
+visitor folder. A late gateway write cannot recreate it. A queued compaction task rechecks
 the old ID even if the same account has since returned with a fresh ID.
 
 **Scope.** These operations govern saved memory and its published index.
@@ -381,7 +388,7 @@ to it:
 |---|---|
 | `memory_instructions` | yes, in the workflow |
 | The Chat server channel's memory settings, including whether memory is enabled, caps, embedding model and compaction settings | yes, under `channels` |
-| `.semagentic/memory/`: users, profiles, facts and indexes | never |
+| `.semagentic/memory/`: visitors, profiles, facts and indexes | never |
 
 Import checks the memory settings with the same checks as the editor's request
 and refuses a file whose settings fail them. The YAML export (`-l`) carries the
@@ -393,7 +400,7 @@ same settings.
 
 ```text
 <project>/
-    workflow.yaml               the interactive task's memory_instructions (no user data)
+    workflow.yaml               the interactive task's memory_instructions (no visitor data)
 
 <project>/.semagentic/
     channels/chat_server/
@@ -427,15 +434,15 @@ Root (conversations.py, supervisor_process.py, services.py)
   │  refuses a later message in it with a different identity
   │  records (chat_server, chat) -> user_id for passes an event starts
   │  register_gateway_session:
-  │    • interactive task of a bound conversation -> memory grant for that user
-  │    • compaction task for that user            -> memory grant for that user
-  │    • anything else                            -> no memory grant
+  │    • interactive task of a bound conversation -> memory grant for that visitor
+  │    • compaction task for that visitor         -> memory grant for that visitor
+  │    • anything else                           -> no memory grant
   ▼
 Gateway (worker.py, gateway/memory.py)
   │  describe: the memory tools
   │  memory_context: the # User memory section, with the instructions and the
   │    framed profile (no account, no email)
-  │  invoke: reads and writes only that user's folder
+  │  invoke: reads and writes only that visitor's folder
   ▼
 Interactive task's sandbox (runtime/server.py)
   • adds the advertised memory tools to its allowed tools
@@ -505,7 +512,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 - `search.py`: the search in §4, over `index/store.py` and `index/vectors.py`.
 - `framing.py`: how the profile and search results are framed as data, and
   the `# User memory` section of the system prompt.
-- `grant.py`: `MemoryGrant`, the one user's folder, instructions and caps that root
+- `grant.py`: `MemoryGrant`, the one visitor's folder, instructions and caps that root
   sends the gateway.
 - In `index/store.py`, `build_index` leaves out a file that is deleted while
   the build reads it, instead of failing.
@@ -517,12 +524,12 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   Record `(chat_server, chat) → user_id`, and look it up on passes an event
   starts.
 - In `RootServices.register_gateway_session`, give a memory grant only to the
-  interactive task of a bound conversation, or to that user's compaction
+  interactive task of a bound conversation, or to that visitor's compaction
   task.
 - `root/compaction.py`: the compaction pass of §5, armed through `Scheduler` under its
-  reserved name. One supervisor per user. Stop compaction for a user who
+  reserved name. One supervisor per visitor. Stop compaction for a visitor who
   opens a chat. Guard publication and retry indexing independently. Record the outcome.
-- **Forget visitor** stops the user's chats and compaction run before deleting
+- **Forget visitor** stops the visitor's chats and compaction run before deleting
   the folder.
 - `delete_project_files()` includes `memory/`.
 
@@ -534,7 +541,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 - `gateway/memory.py`: `describe(grant)` (the tool schemas),
   `session_context(session)` (the `# User memory` section with the instructions, the
   framed profile, and how to use the tools), and `invoke(session, name, input,
-  post)` (the tools, against that user's folder only).
+  post)` (the tools, against that visitor's folder only).
 - `worker.py` advertises and serves them, answers the `memory_context` frame
   with `session_context`, and refuses a call from a session with no memory
   grant.
@@ -561,7 +568,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   `codeRegistrationMark`.
 - **Agent > Interaction** combines the task's `can_interact` with the
   project's Chat server setting `memory.enabled`. Both **Yes** choices make
-  the task interactive. Only **Yes — agent chats and remembers users** enables the
+  the task interactive. Only **Yes — agent chats and remembers visitors** enables the
   memory tools under **Actions allowed** and the live **Memory** pane.
   This choice is available only with Chat server. Memory is off by default
   and cannot be turned on or off while the server runs. The editor never
@@ -580,7 +587,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   from that visitor's folder.
   **Forget visitor** asks for confirmation.
   The sign-in control in Chat server settings suggests only built-in account IDs.
-- Replies to the users-list requests carry emails, profiles and facts, so they
+- Replies to requests for the visitor list carry emails, profiles and facts, so they
   are unlogged and kept out of the transcript. So is a profile the page saves.
 - Errors go through `errorText` and `ProtocolError.fromReply`.
 
@@ -589,7 +596,7 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 ## 10. Tests
 
 - **Store and search** (`tests/test_memory_store.py`): front matter round
-  trip, caps, `replaces_id`, forget deletes the file, ids outside the user's
+  trip, caps, `replaces_id`, forget deletes the file, ids outside the visitor's
   folder refused. Search drops a hit whose file changed or was deleted after
   the build, finds a file added after the build by keyword, and works with no
   index. A build survives a fact deleted while it runs.
@@ -599,19 +606,19 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
   chat. `account` and `email` appear on relay items, and the relay refuses a
   malformed one.
 - **Flow** (`tests/test_memory_flow.py`): memory lasts across ended
-  conversations. A pass an event starts finds the user. Root refuses a message
+  conversations. A pass an event starts finds the visitor. Root refuses a message
   with a different identity. Anonymous chats get no memory, and other channels
-  never do. Export and import round-trip the settings and carry no user data.
+  never do. Export and import round-trip the settings and carry no visitor data.
   Reset and **Forget visitor** delete the folder.
 - **Compaction** (`tests/test_memory_compaction.py`): armed through the Scheduler under
-  the reserved name. Skips open chats and forgotten users. Stops a user's
+  the reserved name. Skips open chats and forgotten visitors. Stops a visitor's
   compaction run when their chat opens. Tests index-only retries, model changes and
-  deletion while a provider call is in flight. A failure for one user fails the pass.
-- **Security suite (§8.2)** (`tests/test_memory_isolation.py`): user A cannot
-  reach user B's folder. A supervisor or sandbox cannot name a `user_id` or a
+  deletion while a provider call is in flight. A failure for one visitor fails the pass.
+- **Security suite (§8.2)** (`tests/test_memory_isolation.py`): visitor A cannot
+  reach visitor B's folder. A supervisor or sandbox cannot name a `user_id` or a
   path. A worker task gets no memory tools and is refused on a direct gateway
   call. The account and email never reach a prompt, a tool result or a mount.
-  Each compaction supervisor holds one user's grant and no egress or publish tool.
+  Each compaction supervisor holds one visitor's grant and no egress or publish tool.
 - **Rename**: the existing tests of a conversation's history, updated for
   `history.json`.
 - `tests/test_process_boundaries.py`, `tests/test_error_codes.py` and
@@ -629,8 +636,8 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
    - add the isolation tests to §8.2.
 2. **[users.md](../user/users.md)**: a **Memory** section covering how to turn
    it on, the **Memory** tab, the signed note for the store's developer,
-   anonymous visitors, the memory tools under **Actions allowed**, the users
-   list, **Forget visitor**, and compaction. Links to it from **Chat server**,
+   anonymous visitors, the memory tools under **Actions allowed**, the **Visitors**
+   page, **Forget visitor**, and compaction. Links to it from **Chat server**,
    **Actions allowed**, **The project file** and **Project files on disk**.
    "History" where it means a conversation's messages.
 3. **[designs.md](designs.md)**: the mechanisms as built, including `memory_instructions` and
@@ -653,8 +660,8 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 | Source | How it reaches the model | What it is for |
 | --- | --- | --- |
 | Profile | Included once per typed session or voice call | Stable details useful in most conversations |
-| User facts | Recent facts when the profile is empty, plus `MemorySearch` | Personal history relevant to this turn |
-| Task documents | Selected by `DocumentSearch` | Reference material supplied by the workflow author |
+| Visitor facts | Recent facts when the profile is empty, plus `MemorySearch` | Personal history relevant to this turn |
+| Task documents | Selected by `DocumentSearch` | Reference material supplied by the admin |
 
 The profile saves repeated lookups. Retrieving selected facts is a form of
 retrieval-augmented generation over personal memory. The Markdown files are
@@ -672,7 +679,7 @@ index. With a keyword index they were 37, 182 and 892 ms. Both paths read,
 parse and hash every file. A separate index lookup plus five file reads
 took about 1 ms but omitted freshness checks. These timings describe one
 machine and workload. The 100,000-fact configuration ceiling is not a tested
-capacity target. The default is 200 per user.
+capacity target. The default is 200 per visitor.
 
 ### Where to resume
 
@@ -693,11 +700,11 @@ capacity target. The default is 200 per user.
    memories, with periodic full reviews for expiry and missed duplicates.
    Compare token use, runtime and missed corrections against a full pass.
 5. **Revisit storage only with evidence.** Consider a database as the
-   authoritative store if measured workloads require it. Preserve per-user
+   authoritative store if measured workloads require it. Preserve per-visitor
    isolation, inspectability and deletion semantics in any migration.
 
 For every step, rerun the deletion races in `tests/test_memory_compaction.py`,
 the file and search tests in `tests/test_memory_store.py`, and the gateway
 and identity cases in `tests/test_memory_isolation.py` and
 `tests/test_memory_flow.py`. A stale build must never restore a forgotten
-fact or recreate a forgotten user's folder.
+fact or recreate a forgotten visitor's folder.

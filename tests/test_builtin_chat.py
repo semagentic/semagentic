@@ -1090,7 +1090,7 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
     from test_supervisor_transport import FakeGateway
 
     playwright = pytest.importorskip("playwright.sync_api")
-    project = load_project_file(Path(__file__).parents[1] / "playbook/map_nav.yaml")
+    project = load_project_file(Path(__file__).parents[1] / "playbook/map_nav/map_nav.yaml")
     write_workflow(project.graph, graph_file())
     settings = project.channels["chat_server"]
     assert settings.builtin and settings.admission == "anyone" and settings.rendering == "html"

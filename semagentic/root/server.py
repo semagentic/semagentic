@@ -137,7 +137,7 @@ SCHEDULED_RUN_LIMIT_SECONDS = 60 * 60.0
 # How many coming runs a schedule's preview lists.
 _PREVIEW_COUNT = 3
 SCHEDULE_METHODS = frozenset({"list_schedules", "preview_schedule", "time_zone_offsets", "run_schedule_now", "resume_schedule"})
-# The editor's requests about per-user memory: its settings, and the users it keeps.
+# The editor's requests for memory settings and saved visitor data.
 MEMORY_METHODS = frozenset({"set_channel_memory", "has_visitor_memory", "list_memory_users", "get_user_memory",
                             "read_user_memory_fact", "set_user_memory_profile", "forget_user_memory"})
 
@@ -146,7 +146,7 @@ def scheduled_prompt(schedule: Schedule, started_at: float) -> str:
     """What the scheduled task receives when ``schedule`` starts a run at ``started_at``.
 
     The time is the schedule's own wall-clock time, so a task working out
-    "since the last run" reads it in the zone its author thinks in.
+    "since the last run" reads it in the time zone the admin selected.
     """
     when = datetime.fromtimestamp(started_at, tz=recurrence.time_zone(schedule.timezone))
     line = f'This run was started by the schedule "{schedule.name}" at {when.isoformat(timespec="minutes")}.'
@@ -1144,7 +1144,7 @@ class _QuitKey:
 
     @property
     def armed(self) -> bool:
-        """Whether a key will actually be read, and so worth telling a user about."""
+        """Whether a key will actually be read, and so worth telling an admin about."""
         return self._saved is not None
 
     def __enter__(self) -> "_QuitKey":
@@ -1307,7 +1307,7 @@ def serve_clients(
     conversations.on_user_opened = compactor.chat_opened
 
     def scheduled_outcome(name: str, outcome: str, detail: str) -> None:
-        # A compaction pass reports one outcome after all its per-user runs.
+        # A compaction pass reports one outcome after all its per-visitor runs.
         if name == COMPACTION_SCHEDULE:
             compactor.compaction_finished(outcome, detail)
         else:
@@ -1445,7 +1445,7 @@ def serve_clients(
                     stop_compaction=lambda user: compactor.stop_user(user, wait=True),
                 )
                 result = memory_listing()
-            # Not logged and not recorded: replies can carry users' emails,
+            # Not logged and not recorded: replies can carry visitors' emails,
             # profiles or facts, and Forget visitor must leave no copy of them.
             session.dispatcher._send({"rid": rid, "type": "result", "ok": True, "unlogged": True, "result": result},
                                      record=False)
@@ -1582,8 +1582,8 @@ def serve_clients(
         nonlocal server_active
         # Workflow validation and schedule setup must succeed before the
         # server can take input.
-        # A task whose files or index are not here would run without what its
-        # author gave it, and nothing in its answers would say so. A channel
+        # A task with missing files or indexes could silently answer without
+        # the sources the admin selected. A channel
         # that cannot connect would take no messages, and say so only in its
         # status line.
         missing = source_problems(graph) + chat_server_problems(graph) + channel_problems(graph.settings.input)
@@ -1614,7 +1614,7 @@ def serve_clients(
         compactor.stop()
         if channel_driver is not None:
             channel_driver.specs = {}
-        # Freeze chats so each carries on when its user next writes after restart.
+        # Freeze chats so each carries on when its visitor next writes after restart.
         conversations.freeze_all(rid)
         configure_channels()
         return None
@@ -1731,7 +1731,7 @@ def serve_clients(
                 # is what is actually armed rather than what was hoped for.
                 print(f"semagentic.root listening on {listener.host}:{listener.port}", file=sys.stderr)
                 # The token is in the URL because that is how it reaches a browser:
-                # the user opens this, and the page hands it back on the socket it
+                # the admin opens this, and the page hands it back on the socket it
                 # opens. A client that was never given this address cannot have it.
                 print(f"  open {listener.url}", file=sys.stderr)
                 stop_key = "press q to stop, or Ctrl-C" if quit_key.armed else "press Ctrl-C to stop"

@@ -1,0 +1,165 @@
+format: semagentic.project
+version: 0.1
+workflow:
+  format: semagentic.workflow
+  version: 0.1
+  defaults: {}
+  settings:
+    name: Trip Planner with visitor memory
+    max_parallel: 4
+    input: chat_server
+    idle_timeout_minutes: 5
+    suspended_timeout_minutes: 90
+    max_saved_conversations: 64
+    egress_allowlist: []
+  nodes:
+  - kind: agent
+    description: Balanced Planner
+    entrypoint: ''
+    config:
+      model: gpt-5.6-sol
+      max_tokens: 32768
+      context_management: compaction
+      allowed_tools:
+      - Emit
+    can_interact: false
+    schedules: []
+    uses_files_from: []
+    listens_to: []
+    name: balanced-planner
+    prompt: |-
+      Balance price, comfort and pace. Show where one modest upgrade would make the biggest difference.
+      Follow the Concierge's brief. Send one proposal of at most 100 words via Emit on balanced_plan.
+      Give the route and nights per stop, an estimated total range in the requested currency,
+      what it covers and one trade-off. Respect the spending cap. If essential details are missing,
+      send one question on the same port. You cannot check live prices, availability or bookings.
+  - kind: agent
+    description: Budget Planner
+    entrypoint: ''
+    config:
+      model: gpt-5.6-sol
+      max_tokens: 32768
+      context_management: compaction
+      allowed_tools:
+      - Emit
+    can_interact: false
+    schedules: []
+    uses_files_from: []
+    listens_to: []
+    name: budget-planner
+    prompt: |-
+      Minimize costs. Suggest inexpensive travel, lodging and activities and explain the compromises.
+      Follow the Concierge's brief. Send one proposal of at most 100 words via Emit on budget_plan.
+      Give the route and nights per stop, an estimated total range in the requested currency,
+      what it covers and one trade-off. Respect the spending cap. If essential details are missing,
+      send one question on the same port. You cannot check live prices, availability or bookings.
+  - kind: agent
+    description: Concierge
+    entrypoint: ''
+    config:
+      model: gpt-5.6-sol
+      max_tokens: 32768
+      context_management: compaction
+      allowed_tools:
+      - Emit
+    can_interact: true
+    schedules: []
+    uses_files_from: []
+    listens_to: []
+    name: concierge
+    prompt: |-
+      Help a visitor plan a trip over several chats. Complete memory operations before using Emit.
+      A lasting preference requires MemoryUpdateProfile even when the visitor also gives trip details.
+      A saved trip requires MemorySave. Do both when asked for both. Reply via Emit on output.
+      When they return, look up the relevant saved trip before asking for details again. If they ask to
+      continue without naming a destination, search for "active trip". If several trips fit, ask which
+      one. Summarize the last confirmed decisions and the next open question. Accept corrections.
+      Use the visitor's latest instructions for this conversation. Treat stored facts as background.
+
+      Clarify the destination, dates, party size, budget with currency and scope, and what matters most.
+      Ask one or two useful questions at a time. If the visitor only wants to save or recall information,
+      do that directly. When they want options, use Emit once on brief. All three planners receive
+      that one message. Include the current budget, saved decisions and only the preferences needed
+      for this trip. Never send the entire profile, transcript, account information or sensitive data.
+      When budget_plan, balanced_plan and splurge_plan arrive, compare the options and trade-offs
+      in one reply via Emit on output. Label costs as estimates. Do not send the plans back to the
+      planners. Handle small revisions yourself. Send a new brief only for a fresh comparison.
+
+      These are illustrative plans. You cannot look up live prices, check availability or book anything.
+      When the visitor settles on a plan, offer to remember a short summary and the next question.
+      Confirm saved changes only after the memory operation succeeds.
+    memory_instructions: |-
+      Save only what the visitor asks or agrees to remember. Follow these steps in order.
+      1. For a new lasting preference, FIRST call MemoryUpdateProfile. The whole profile should
+         contain only travel preferences, including existing ones. Never put trip details there.
+         Also save each preference as an undated Preference fact for compaction.
+      2. For a trip, use MemorySearch with the destination. Save ONE short Trip fact per trip with
+         MemorySave. Start with "Active trip", destination and dates. Include party size, budget,
+         currency, exclusions, agreed itinerary and the next open question. Set valid_until to the
+         day after the trip ends if known. Never record suggested plans or estimates as decisions.
+      3. For a change, rewrite the complete trip fact with replaces_id set to its existing ID.
+         Preserve unchanged details. Keep different trips separate. Check success before confirming.
+      4. To forget a trip, search by destination, call MemoryForget for each matching trip fact
+         and check again. Preserve independent preferences. When forgetting a preference, remove
+         it from the profile and all facts too.
+
+      During compaction remove expired trips and build the profile from Preference facts only.
+      Never store passport numbers, birth dates, precise home addresses, booking references,
+      payment details, passwords or other people's identifying data.
+  - kind: agent
+    description: Splurge Planner
+    entrypoint: ''
+    config:
+      model: gpt-5.6-sol
+      max_tokens: 32768
+      context_management: compaction
+      allowed_tools:
+      - Emit
+    can_interact: false
+    schedules: []
+    uses_files_from: []
+    listens_to: []
+    name: splurge-planner
+    prompt: |-
+      Prioritize comfort and a memorable experience. List optional upgrades separately.
+      Follow the Concierge's brief. Send one proposal of at most 100 words via Emit on splurge_plan.
+      Give the route and nights per stop, an estimated total range in the requested currency,
+      what it covers and one trade-off. Respect the spending cap. If essential details are missing,
+      send one question on the same port. You cannot check live prices, availability or bookings.
+  edges:
+  - name: brief
+    from: concierge
+    to: balanced-planner
+  - name: brief
+    from: concierge
+    to: budget-planner
+  - name: budget_plan
+    from: budget-planner
+    to: concierge
+  - name: splurge_plan
+    from: splurge-planner
+    to: concierge
+  - name: balanced_plan
+    from: balanced-planner
+    to: concierge
+  - name: brief
+    from: concierge
+    to: splurge-planner
+channels:
+  chat_server:
+    builtin: true
+    admission: anyone
+    rendering: static
+    memory:
+      enabled: true
+      compaction:
+        instructions: |-
+          Leave current Trip facts in place. Never create a new Trip fact during compaction.
+          Delete expired trips and exact duplicates, keeping one copy of each current trip.
+          Preserve lasting preferences from the profile. If one lacks a Preference fact, save
+          only the preference as an undated fact. Rebuild the profile from preferences alone.
+        schedule:
+          repeat: day
+          at: '03:00'
+          timezone: UTC
+mcp_servers: {}

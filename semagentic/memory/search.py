@@ -1,4 +1,4 @@
-"""Searching one user's facts: the index built during compaction and facts written since.
+"""Searching one visitor's facts: the index built during compaction and facts written since.
 
 **A hit from the index counts only if its file is unchanged since the build.**
 The build recorded each file's SHA-256, so a hit on a fact rewritten or deleted
@@ -44,7 +44,7 @@ class MemorySearch:
 
 def search_memory(folder: Path, query: str, limit: int, *, embedding: str = "",
                   embed: Optional[EmbedQuery] = None) -> MemorySearch:
-    """The ``limit`` facts of the user at ``folder`` that best match ``query``.
+    """The ``limit`` facts of the visitor at ``folder`` that best match ``query``.
 
     Only embed the query when the index's model matches the configured one.
     If embedding fails, the index is searched by keyword and the notes say so.

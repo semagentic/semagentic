@@ -45,7 +45,7 @@ class _Forward(socketserver.BaseRequestHandler):
                 self.request.settimeout(5)
                 if self.request.recv(65536):
                     self.request.sendall(http_response(
-                        "503 Service Unavailable", "Chat is offline. Reload this page when the host starts the server."))
+                        "503 Service Unavailable", "Chat is offline. Reload this page when the admin starts the server."))
                 return
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                 peer.settimeout(40)
