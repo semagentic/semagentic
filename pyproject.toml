@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "semagentic"
-version = "0.1.0rc1"
+version = "0.1.0rc2"
 description = "Agentic workflow harness designed for agent security and AI safety."
 readme = "docs/build/pypi.md"
 requires-python = ">=3.10"
