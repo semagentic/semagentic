@@ -24,44 +24,37 @@ def test_public_chapters_and_examples(tmp_path):
     ).read_bytes()
 
 
-def test_chat_server_guide_and_protocol_are_connected(tmp_path):
+def test_only_the_user_guide_chat_server_chapter_is_public(tmp_path):
     build.stage(tmp_path)
     docs = tmp_path / "docs"
     config = (tmp_path / "zensical.toml").read_text()
-    for path in ("guide/chat-server.md", "chat-server/index.md", "chat-server/protocol.md"):
-        assert f'"{path}"' in config
-    home = (docs / "chat-server/index.md").read_text()
-    assert "../guide/chat-server.md#built-in-hosting" in home
-    assert "../guide/chat-server.md#external-hosting" in home
-    assert "protocol.md#the-protocol" in home
+    assert '"guide/chat-server.md"' in config
+    assert '"Chat server"' not in config
+    assert '"chat-server/' not in config
+    assert not (docs / "chat-server").exists()
     guide = (docs / "guide/chat-server.md").read_text()
     assert "../assets/chat_server_builtin.jpg" in guide
+    assert "built-in-hosting" in build.heading_slugs(guide)
     assert "external-hosting" in build.heading_slugs(guide)
     assert "CHAT_SERVER_TOKEN" in guide
     assert "github.com/semagentic/semagentic/releases" not in guide
-    protocol = (docs / "chat-server/protocol.md").read_text()
-    assert "../architecture/1-the-one-idea.md#17-channels-the-outside-world-as-an-input" in protocol
-    assert "[Visitor sign-in](../guide/chat-server.md#visitor-sign-in)" in protocol
-    assert "[visitor memory](../guide/memory.md#memory)" in protocol
-    assert "UI style guide" not in protocol
-    assert "The chat script carries its styles" in protocol
 
 
-def test_standalone_chat_readme_stays_private(tmp_path):
+def test_standalone_chat_readme_and_protocol_stay_private(tmp_path):
     build.stage(tmp_path)
     docs = tmp_path / "docs"
-    assert not (docs / "chat-server/website.md").exists()
-    assert "chat-server/website.md" not in (tmp_path / "zensical.toml").read_text()
     readme = build.read("chat_serv/README.md")
-    title = readme.splitlines()[0]
-    guide = (docs / "guide/chat-server.md").read_text() + (docs / "guide/memory.md").read_text()
-    for detail in ("semagentic-chat.service", "proxy_pass http://", "def chat_identity("):
-        assert detail in readme
-        assert detail not in guide
-    for page in docs.rglob("*.md"):
-        text = page.read_text()
-        assert title not in text
-        assert "chat_serv/README.md" not in text
+    protocol = build.read("docs/design/chat-server.md")
+    public = "\n".join(page.read_text() for page in docs.rglob("*.md"))
+    assert "chat_serv/README.md" not in public
+    for source, details in (
+        (readme, ("semagentic-chat.service", "proxy_pass http://", "def chat_identity(")),
+        (protocol, ("Building a chat server: a checklist",)),
+    ):
+        assert source.splitlines()[0] not in public
+        for detail in details:
+            assert detail in source
+            assert detail not in public
 
 
 def test_private_release_link_in_public_guide_is_labelled(tmp_path):
@@ -82,7 +75,7 @@ def test_architecture_chapters_link_to_sections_and_figures(tmp_path):
         (chapter,) = architecture.glob(f"{number}-*.md")
         assert f'"architecture/{chapter.name}"' in config
     first = (architecture / "1-the-one-idea.md").read_text()
-    assert "](../chat-server/protocol.md#built-in-hosting)" in first
+    assert "](../guide/chat-server.md#built-in-hosting)" in first
     assert "[§7.5](7-mechanisms-in-outline.md#75-tool-gateway)" in first
     assert "describes it in full" not in first
     assert "[channels](../guide/channels.md#channels)" in (architecture / "6-packaging-and-distribution.md").read_text()
@@ -95,7 +88,7 @@ def test_internal_guides_and_standalone_server_stay_private(tmp_path):
     build.stage(tmp_path)
     docs = tmp_path / "docs"
     assert {p.name for p in docs.iterdir() if p.is_dir()} == {
-        "assets", "examples", "guide", "quickstart", "playbooks", "chat-server", "architecture"
+        "assets", "examples", "guide", "quickstart", "playbooks", "architecture"
     }
     for name in ("designs.md", "relay.md", "style-guide.md", "build.md", "release.md", "documentation.md"):
         assert not list(docs.rglob(name))

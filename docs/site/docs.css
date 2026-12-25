@@ -164,9 +164,8 @@ body[data-md-color-scheme=slate] {
 .actions a:last-child:hover { background: var(--surface); }
 .landing svg { width: 19px; height: 19px; }
 .landing h2 { font-size: 25px; margin: 0 0 20px; }
-.cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 18px; }
+.cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
 .cards .card {
-  grid-column: span 2;
   display: block;
   color: var(--ink);
   padding: 23px;
@@ -192,11 +191,7 @@ body[data-md-color-scheme=slate] {
 .pictogram svg { width: 24px; height: 24px; stroke-width: 1.8; }
 .card:nth-child(2) .pictogram { background: #e6f0ff; color: #2b66bd; }
 .card:nth-child(3) .pictogram { background: #ffefd8; color: #9c530b; }
-.card:nth-child(4) .pictogram { background: #eee9ff; color: #6440a8; }
-.card:nth-child(5) .pictogram { background: #ffe8ee; color: #a82d54; }
-@media (min-width: 801px) {
-  .cards .card:nth-last-child(-n+2) { grid-column: span 3; }
-}
+.card:nth-child(4) .pictogram { background: #ffe8ee; color: #a82d54; }
 .landing .card h3 { font-size: 20px; margin: 18px 0 7px; }
 .shortcuts {
   border-top: 1px solid var(--rule);
@@ -226,7 +221,7 @@ body[data-md-color-scheme=slate] {
   .intro img { max-width: 420px; justify-self: center; }
   .shortcuts { align-items: flex-start; flex-direction: column; margin-top: 28px; }
   .cards { grid-template-columns: 1fr; gap: 12px; }
-  .cards .card { grid-column: auto; padding: 18px; }
+  .cards .card { padding: 18px; }
   .landing .card h3 { margin-top: 10px; }
 }
 @media (max-width: 580px) {
