@@ -22,6 +22,15 @@ ROOT = HERE.parents[1]
 OUTPUT = ROOT / "build/docs"
 QUICK = Path("docs/user/quickstart.md")
 GUIDE = Path("docs/user/users.md")
+CHAT_HOME = Path("docs/site/chat-server.md")
+PROTOCOL = Path("docs/design/chat-server.md")
+ARCHITECTURE = Path("docs/design/semagentic-architecture.md")
+FIGURES = {
+    ARCHITECTURE.parent / "diagrams/01-reference-architecture.svg",
+    ARCHITECTURE.parent / "diagrams/03-process-boundaries.svg",
+    ARCHITECTURE.parent / "diagrams/04-edges.svg",
+    ARCHITECTURE.parent / "diagrams/05-lifecycle.svg",
+}
 PLAYBOOK = Path("playbook")
 PLAYBOOKS = {
     "trip_planner_memory": "trip-planner-memory",
@@ -32,11 +41,21 @@ PLAYBOOKS = {
     "morning": "morning-news",
 }
 PLAYBOOK_IMAGES = {
+    PLAYBOOK / "trip_planner_memory/trip-memory.png",
     PLAYBOOK / "trip_planner_memory/trip-return.png",
     PLAYBOOK / "trip_planner_memory/trip-visitors.png",
-    PLAYBOOK / "apartment/apartment.png",
-    PLAYBOOK / "gameday/gameday.png",
-    PLAYBOOK / "morning/morning.png",
+    PLAYBOOK / "apartment/apartment-telegram.png",
+    PLAYBOOK / "apartment/apartment-triage.png",
+    PLAYBOOK / "apartment/apartment-workflow.png",
+    PLAYBOOK / "ask_pg/ask-pg-files.png",
+    PLAYBOOK / "ask_pg/ask-pg-index.png",
+    PLAYBOOK / "ask_pg/ask-pg-slack.png",
+    PLAYBOOK / "ask_pg/ask-pg-upload.png",
+    PLAYBOOK / "gameday/gameday-allowed-hosts.png",
+    PLAYBOOK / "gameday/gameday-discord.png",
+    PLAYBOOK / "gameday/gameday-workflow.png",
+    PLAYBOOK / "morning/morning-announcer.png",
+    PLAYBOOK / "morning/morning-schedule.png",
 }
 EXAMPLES = {
     *(PLAYBOOK / name / f"{name}.yaml" for name in PLAYBOOKS),
@@ -49,11 +68,28 @@ FENCE = r"^ *```[^\n]*\n.*?^ *``` *$"
 HEADING = re.compile(FENCE + r"|^(#{1,6}) ([^\n]+)$", re.MULTILINE | re.DOTALL)
 CODE = re.compile(FENCE + r"|`[^`\n]+`", re.MULTILINE | re.DOTALL)
 LINK = re.compile(r"\]\(([^)\s]*)\)")
-INTERNAL = re.compile(r"\[([^\[\]]+)\]\(\.\./\.\./chat_serv/README\.md(?:#[^)]*)?\)")
+# These sentences only tell repository readers what another guide contains.
+INTERNAL_NOTE = re.compile(
+    r"\[(?:memory|relay)\.md\]\(\w+\.md\) (?:describes it in\s+full|gives the full specification)\. *"
+    r"|\[designs\.md\]\(designs\.md\) lists the test files and what each\s+holds down\."
+    r"|The \[UI style guide\]\(\.\./ui/style-guide\.md\) covers the standalone Chat viewer\s+and the embedded widget\. *"
+)
+INTERNAL = re.compile(
+    r"\[([^\[\]]+)\]\((?:designs\.md|relay\.md|memory\.md)(?:#[^)]*)?\)"
+)
+PUBLIC_LABELS = {
+    "MCP servers": "[MCP servers](../user/users.md#mcp-servers)",
+    "built-in sign-in": "[built-in sign-in](../user/users.md#visitor-sign-in)",
+    "memory.md": "see [visitor memory](../user/users.md#memory)",
+    "Memory §3": "[Visitor sign-in](../user/users.md#visitor-sign-in)",
+    "relay.md": "see [channels](../user/users.md#channels)",
+}
+CHAT_README_LINK = re.compile(r"\[([^\[\]]+)\]\(\.\./\.\./chat_serv/README\.md(?:#[^)]*)?\)")
+RELEASE = re.compile(r"\[([^\[\]]+)\]\(https://github\.com/semagentic/semagentic/releases\)")
 
 
 def slug(title):
-    return re.sub(r"[^\w -]", "", title.strip().lower()).replace(" ", "-")
+    return re.sub(r"[- ]+", "-", re.sub(r"[^\w -]", "", title.strip().lower()))
 
 
 def read(source):
@@ -77,27 +113,55 @@ def chapters(source, directory):
     starts = [m.start() for m in HEADING.finditer(text) if m[1] == "##"] + [len(text)]
     preface = text[: starts[0]]
     if source == GUIDE:
-        preface = preface.split("**Contents**")[0].split("For implementation details")[0]
+        preface = re.sub(r"^For implementation details, .*\n", "", preface, flags=re.MULTILINE)
+    elif source == ARCHITECTURE:
+        preface = preface.partition("**How this document relates")[0] + (
+            "Start with [the boundaries around each agent](#1-the-one-idea) or "
+            "explore the [process topology](#3-process-topology). "
+            "See [Designed, not built](#91-designed-not-built) for planned features."
+        )
     overview = Page(source, Path(directory, "index.md"), preface.rstrip() + "\n\n")
     pages = [overview]
-    omitted = set()
     for start, end in pairwise(starts):
         title, _, body = text[start + 3 : end].partition("\n")
         name = slug(title)
-        if source == GUIDE and name == "chat-server":
-            omitted.update(heading_slugs(text[start:end]))
+        if source == ARCHITECTURE and name == "contents":
             continue
         path = Path(directory, name + ".md")
-        overview.text += f"- [{title}](#{name})\n"
         body = body.rstrip().removesuffix("\n---")
         body = prose(body, lambda s: re.sub(r"^#(?=##+ )", "", s, flags=re.MULTILINE))
         pages.append(Page(source, path, f"# {title}\n{body}\n"))
-    if omitted:
-        # References to the excluded chapter and its subsections remain readable as text.
-        links = re.compile(r"\[([^\[\]]+)\]\(#(?:" + "|".join(omitted) + r")\)")
-        for page in pages:
-            page.text = prose(page.text, lambda s: links.sub(r"\1", s))
     return pages
+
+
+def chat_pages():
+    # Replace the repository's related reading and contents list with a public cross-reference.
+    intro, heading, body = read(PROTOCOL).partition("\n## ")
+    protocol = (
+        intro.partition("\n[designs.md]")[0]
+        + "\nNumbered sections marked § refer to the [architecture](semagentic-architecture.md).\n"
+        + heading + body
+    )
+    return [
+        Page(CHAT_HOME, Path("chat-server/index.md"), read(CHAT_HOME)),
+        Page(PROTOCOL, Path("chat-server/protocol.md"), protocol),
+    ]
+
+
+def link_sections(architecture, chat):
+    """Resolve numbered references across the split architecture chapters."""
+    sections = {}
+    for chapter in architecture:
+        for heading in HEADING.finditer(chapter.text):
+            if heading[1] and (number := re.match(r"(\d+\.\d+) ", heading[2])):
+                sections[number[1]] = slug(heading[2])
+
+    def reference(match):
+        return f"[{match[0]}]({ARCHITECTURE.name}#{sections[match[1]]})"
+
+    for page in architecture + chat:
+        if page.source in (ARCHITECTURE, PROTOCOL):
+            page.text = prose(page.text, lambda s: re.sub(r"§(\d+\.\d+)", reference, s))
 
 
 def prose(text, transform):
@@ -145,7 +209,7 @@ def render(page, targets, docs):
             return match[0]
         file, _, anchor = url.partition("#")
         src = Path(os.path.normpath(page.source.parent / file)) if file else page.source
-        if src in EXAMPLES or src in PLAYBOOK_IMAGES or (
+        if src in EXAMPLES or src in PLAYBOOK_IMAGES or src in FIGURES or (
             src.parent == Path("docs/user/images") and src.suffix in {".jpg", ".png", ".svg"}
         ):
             path = Path("assets" if src not in EXAMPLES else "examples", src.name)
@@ -162,8 +226,13 @@ def render(page, targets, docs):
         return f"]({relative}){download}"
 
     def transform(text):
-        # Retain references to repository-only documents as text.
-        text = INTERNAL.sub(r"\1", text)
+        if page.source in (ARCHITECTURE, PROTOCOL):
+            text = INTERNAL_NOTE.sub("", text)
+            text = INTERNAL.sub(lambda m: PUBLIC_LABELS.get(m[1], m[1]), text)
+        # Keep the link labels in the public guides. The standalone README stays private.
+        text = CHAT_README_LINK.sub(r"\1", text)
+        if page.source == GUIDE:
+            text = RELEASE.sub(r"\1 (requires repository access)", text)
         return LINK.sub(link, text)
 
     text = prose(list_indents(page.text), transform)
@@ -189,12 +258,15 @@ def stage(work):
 
     quick = Page(QUICK, Path("quickstart/index.md"), read(QUICK))
     guide = chapters(GUIDE, "guide")
+    chat = chat_pages()
+    architecture = chapters(ARCHITECTURE, "architecture")
+    link_sections(architecture, chat)
     catalog = PLAYBOOK / "README.md"
     playbooks = [Page(catalog, Path("playbooks/index.md"), read(catalog))]
     for name, slug in PLAYBOOKS.items():
         source = PLAYBOOK / name / "README.md"
         playbooks.append(Page(source, Path("playbooks", slug + ".md"), read(source)))
-    pages = [quick, *guide, *playbooks]
+    pages = [quick, *guide, *playbooks, *chat, *architecture]
     targets = {}
     for page in pages:
         targets.setdefault((page.source, ""), page.path)
@@ -203,14 +275,17 @@ def stage(work):
     for page in pages:
         render(page, targets, docs)
 
-    guide_paths = json.dumps([page.path.as_posix() for page in guide])
-    playbook_paths = json.dumps([page.path.as_posix() for page in playbooks])
+    def paths(section):
+        return json.dumps([page.path.as_posix() for page in section])
+
     nav = f"""
 nav = [
   {{ "Home" = "index.md" }},
   {{ "Quick start" = "quickstart/index.md" }},
-  {{ "User guide" = {guide_paths} }},
-  {{ "Playbooks" = {playbook_paths} }},
+  {{ "User guide" = {paths(guide)} }},
+  {{ "Playbooks" = {paths(playbooks)} }},
+  {{ "Chat server" = {paths(chat)} }},
+  {{ "Architecture" = {paths(architecture)} }},
 ]
 [project.extra]
 release = "{VERSION}"

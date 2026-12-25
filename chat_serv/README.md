@@ -86,25 +86,62 @@ Use your downloaded filename in place of the example.
 python3 -m zipfile -e semagentic-chat-server-0.1.0.zip /srv
 ```
 
-This creates `/srv/chat_serv/`. Keep the extracted folder together. Create a
-separate `/srv/chat-data/` directory that only the service account can read
-and write. Keep both folders outside the public web root. Run the following
-as that unprivileged account from the **parent** of `chat_serv/`.
+This creates `/srv/chat_serv/`. Use a dedicated service account, called
+`semagentic-chat` in this example. Give it read access to the code and
+create a separate `/srv/chat-data/` directory that only this account can
+read and write. Keep both directories outside the public web root.
+
+Run the following as the service account from the **parent** of `chat_serv/`.
+Replace `https://shop.example` with your website's origin.
 
 ```bash
 cd /srv
-python3 -m chat_serv serve --database /srv/chat-data/chats.sqlite3 \
+python3 -m chat_serv serve --database /srv/chat-data/chats.sqlite3 --port 8080 \
     --public-url https://shop.example --trust-forwarded-for
 ```
 
-The first start prints a **chat server token** and the **API address**.
-Save the token privately. The server stores only its hash and won't show
-it again. Keep the process running, then use your service manager to run
-the same command on startup with the same working directory and database.
+On the first start, the service creates the database and prints a
+**chat server token** and the **API address**. Save both for the workflow
+admin. The service stores only a hash of the token and won't show it
+again. If you lose it, [generate a replacement](#what-you-are-responsible-for).
 
 The service listens on `127.0.0.1:8080` over HTTP. The example assumes a
 reverse proxy on the same machine that overwrites `X-Forwarded-For` as
-shown below. Omit `--trust-forwarded-for` unless you control that header.
+shown in step 2. Omit `--trust-forwarded-for` unless you control that header.
+
+#### Run the service with systemd
+
+To keep the service running after you log out or restart the host,
+press **Ctrl+C** to stop the manual run. On Linux with systemd, save
+the following unit as `/etc/systemd/system/semagentic-chat.service`.
+Use the same account, Python executable, working directory, database
+and website origin as in the manual run.
+
+```ini
+[Unit]
+Description=Semagentic chat server
+After=network.target
+
+[Service]
+User=semagentic-chat
+WorkingDirectory=/srv
+ExecStart=/usr/bin/python3 -m chat_serv serve --database /srv/chat-data/chats.sqlite3 --port 8080 --public-url https://shop.example --trust-forwarded-for
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable the service at boot and start it now.
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now semagentic-chat
+sudo systemctl status semagentic-chat
+```
+
+If you use another service manager, configure it to run the same command
+at startup. Leave the service running for the following checks.
 
 ### 2. Forward the chat routes over HTTPS
 
@@ -120,12 +157,16 @@ location ^~ /chat/ {
 }
 ```
 
-Keep [`proxy_pass`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_pass)
-as shown, without a trailing slash, to preserve `/chat/`. The timeout allows
-for 25-second polls. The [body limit](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size)
-accommodates a 10 MiB image after base64 encoding. If you use another proxy,
-preserve the same path, cookies, request headers and limits. Exclude the API
-from shared caching and login-page redirects.
+| Directive | Why it matters |
+|---|---|
+| [`proxy_pass`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_pass) | Leave off the trailing slash to preserve the `/chat/` path. |
+| `proxy_set_header` | Pass the visitor's address so the service can apply its limit of 30 new chats per IP address per hour. |
+| `proxy_read_timeout` | Allow more than 25 seconds for a long poll to complete. |
+| `proxy_buffering off` | Forward replies as they arrive. |
+| [`client_max_body_size`](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size) | Allow 16 MiB for requests carrying a 10 MiB image after base64 encoding. |
+
+If you use another proxy, preserve the same path, cookies, request headers
+and limits. Exclude the API from shared caching and login-page redirects.
 
 Check the configuration and reload nginx.
 
@@ -145,30 +186,23 @@ protocol version. This checks the website even before Semagentic connects.
 
 ### 3. Connect the workflow
 
-1. In the Semagentic editor, stop the workflow server if it's running.
-   Leave the website's Python service running.
-2. In **Workflow > Settings**, set **Channel** to **Chat server** and click
-   **Configure**. Under **Workflow > Channels > Chat server**, choose
-   **External** for **Hosting**.
-3. In **Manage secrets**, save the generated token as `CHAT_SERVER_TOKEN`.
-   Put the name `CHAT_SERVER_TOKEN` in **Token name** and the full address
-   `https://shop.example/chat/api` in **Chat server address**.
-4. Review **Who can use this bot** and **Max concurrent chats**. New chat
-   servers accept anyone by default. Choose **Invited visitors only** for a
-   private test.
-5. On the task that answers visitors, set **Agent > Interaction** to
-   **Yes — agent chats with visitors** or [enable memory](../docs/user/users.md#turning-memory-on).
-   Press **Start server** and wait for **Status** to show **Running**.
+Privately share the token and full API address from step 1 with the
+workflow admin. Use a public HTTPS address on port 443, such as
+`https://shop.example/chat/api`, without credentials, a query or a fragment.
+Keep the service running.
 
-**Send your first test message after the channel is running.** On its first
-connection the relay starts at the latest message ID and skips older messages.
-On later restarts it resumes from the saved ID. Changing the API address or
-token **name** resets that position.
+The workflow admin [connects Semagentic to the website](../docs/user/users.md#connect-semagentic-to-the-website)
+using **External** hosting. The admin saves the token in **Manage secrets**
+as `CHAT_SERVER_TOKEN` and enters the API address in **Chat server address**.
+Wait for the workflow's status to show **Running** before sending your
+first test message. Semagentic skips messages sent before it first connects.
 
 ## Put the bubble on your pages
 
 Use the one-line embed above or this customised version. Include the script
-once per page. It creates the button and panel inside a shadow root.
+once per page, just before `</body>`. By default a round button appears in
+the bottom-right corner. The script creates the button and panel inside a
+shadow root.
 
 ```html
 <script src="/chat/semagentic-chat.js"
@@ -199,6 +233,9 @@ Check that the workflow answers. **×** hides the chat. **End chat** clears
 the panel and ends the conversation. The next message in that browser starts
 a fresh conversation with the same admission. On larger screens, resize the
 panel by dragging its corner or focusing the grip and using the arrow keys.
+
+The bubble displays simple Markdown and static images, including maps.
+Semagentic splits long replies into messages of up to 16,000 characters.
 
 ## Build your own bubble
 
@@ -266,9 +303,10 @@ the demo there without starting a tunnel.
 
 ## Signed-in shoppers
 
-The bubble works anonymously by default. To associate chats with your site's
-accounts, have your backend sign a short-lived identity note for each signed-in
-visitor. [Visitor memory](../docs/user/users.md#memory) is a separate setting.
+The bubble works anonymously by default. The chat service can't read your
+website's login cookie. Have your backend sign a short-lived identity note
+for each signed-in visitor. The workflow admin can then
+[enable visitor memory](../docs/user/users.md#turning-memory-on).
 Guests can still chat without memory. To restrict access to members, enforce
 your site's login on visitor routes as well as the page, or use invitations.
 
@@ -283,9 +321,22 @@ python3 -m chat_serv make-identity-secret --database /srv/chat-data/chats.sqlite
 Store the printed value on your website's backend. Keep it separate from
 `CHAT_SERVER_TOKEN`. Running this command again invalidates existing notes
 immediately. Update your backend and have visitors reload their pages.
+The chat service can keep running.
 
-**Sign the current account on the server.** Take the stable account ID from
-your authenticated session. This Python example creates a four-hour note.
+**Sign the current account on the server.** Take the account ID from your
+authenticated session. The note has the form `<payload>.<signature>`.
+Encode the JSON payload as UTF-8, then as unpadded base64url. Sign that
+encoded text with HMAC-SHA256 using the signing secret as UTF-8. Encode
+the signature as unpadded base64url. The entire note must fit in 2,048
+characters and is readable by the visitor.
+
+| Field | Value |
+|---|---|
+| `sub` | A nonempty account ID of up to 256 characters. Use an ID that stays the same if the visitor changes their email address. |
+| `email` | The email address, up to 254 characters. Use an empty string if you don't need it. |
+| `exp` | The expiry time in Unix seconds. The visitor must reload the page to get a new note after it expires. |
+
+This Python example creates a four-hour note.
 
 ```python
 import base64
@@ -313,15 +364,13 @@ for guests. In the custom example, put the attribute on `<details id="shop-chat"
         data-identity="{{ chat_note }}" defer></script>
 ```
 
-- The note is signed and readable by the visitor. Use a nonempty `sub` of
-  up to 256 characters. Include `email` as an empty string unless needed
-  (maximum 254 characters). The whole note must fit in 2,048 characters.
 - Keep personalised pages out of shared caches. Render a fresh page after
   sign-in, sign-out or account changes. The next visitor API request with
   a different account ends the old chat.
 - Both examples send the note in `Semagentic-Identity` on JSON requests.
   A missing signing secret, invalid note or expired `exp` causes HTTP 403.
-  Image requests use the chat cookie alone.
+  The bubble asks the visitor to reload the page. Image requests use the
+  chat cookie alone.
 
 ## Settings
 

@@ -166,10 +166,19 @@ and status rows.
 
 ## User guide illustrations
 
-Use the Excalidraw style for every screen drawing in the [user guide](../user/users.md).
+Use the Excalidraw style for screen drawings in the [user guide](../user/users.md),
+[Quick start](../user/quickstart.md) and [playbooks](../../playbook/README.md).
 Match the [existing illustrations](../user/images/) with handwritten labels,
-hand-drawn outlines and lightly hatched highlights. Use screenshots as
-references and check the finished drawing against the current controls.
+hand-drawn outlines and lightly hatched highlights.
+In the capture stylesheet, use Excalifont for both `--font-sans` and
+`--font-mono` so filenames and document previews match the controls.
+Keep the editor's own font settings unchanged.
+
+Capture the running app at the step the reader is following. Keep the actual
+layout, controls, values and visible text. Never substitute lines or other
+placeholders for text. Use sample data safe to publish. Check the result
+against the same screen at the same window size and zoom. In the Graph tab,
+the size of the tasks and connections must match the displayed zoom percentage.
 
 ## Verify a change
 

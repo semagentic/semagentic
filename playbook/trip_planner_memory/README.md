@@ -1,93 +1,156 @@
 # Trip Planner with visitor memory
 
-Alex is planning a week in Japan. A few days later, Alex opens a new chat
-and asks what’s still undecided. The Concierge can pick up at the question
-of Kyoto, even though it no longer has the conversation that raised it.
+Alex is planning a week in Japan. The budget is set, but there’s still a
+question about Kyoto. A few days later Alex comes back, opens a new chat
+and asks, *“What were we still deciding?”*
 
-[Download the Trip Planner playbook](trip_planner_memory.yaml)
+You’ll try that conversation as Alex. Then you’ll change the budget,
+compare three itineraries and come back as a different visitor to check
+what stays private. Along the way you’ll see how the Concierge chooses
+what to remember and what to share with the planners.
 
-![Alex returns to a new chat. The Concierge recalls the question about Kyoto, a USD 4,000 budget and a preference for trains.](trip-return.png)
+You’ll need an OpenAI API key for the default models. The example runs
+in a local browser and uses fictional trip details. The planners estimate
+costs. They can’t look up live prices, check availability or book a trip.
 
-## Set up the playbook
+## 1. Open the project
 
-As the admin, [install Semagentic](../../docs/user/users.md#install) and
-start Docker. Open a terminal in the folder containing the downloaded YAML.
-Use a **new project folder**. Importing over an existing project clears its
-contents, including visitor memory.
+[Install Semagentic](../../docs/user/users.md#install), start Docker and
+[download the Trip Planner playbook](trip_planner_memory.yaml). Open a
+terminal in the folder containing the download. On Windows, use WSL.
+
+Choose a **new project folder**. Running `init` on an existing project
+clears its contents, including any visitor memory. You’ll only need to
+import the playbook once.
 
 ```bash
 semagentic init ~/bots/trip-memory-demo --from trip_planner_memory.yaml
 semagentic serve ~/bots/trip-memory-demo
 ```
 
-1. Open the editor URL printed in the terminal. All four tasks use
-   `gpt-5.6-sol`. Save `OPENAI_API_KEY` in [Manage secrets](../../docs/user/users.md#api-keys)
-   or [choose a model](../../docs/user/users.md#choosing-a-model) that
-   supports tool calls for each task. For a local model, leave room for
-   the prompt in its context window. For example, set **Default output tokens**
-   to 4,096 on each task for a 32,768-token context.
-2. Open **Concierge > Memory** to review what the Concierge should remember.
-   The playbook uses keyword search and schedules [compaction](../../docs/user/users.md#compaction)
-   daily at 03:00 UTC while the server runs. Chat and compaction both use model tokens.
-3. Click **Start server**, then **…** beside **Open chat**. Keep **Local only**
-   selected. Under **Visitor sign-in**, enter `alex`, click **Create sign-in link**,
-   then **Open chat** beside the link. Check that the chat header says **alex**.
-   Keep each visitor’s link private.
+Leave the terminal running. Open the full address printed after `open`
+in your browser. This is your private editor as the **admin**.
 
-## Save a trip
+In **Manage secrets**, enter `OPENAI_API_KEY` under **Models** and click
+**OK**. If the dialog didn’t open, go to **System > Settings > Danger
+zone > Manage secrets**. On Linux and WSL, set or confirm your keychain
+passphrase when asked.
 
-Use fictional details. Choose future dates if the example dates have passed.
+All four tasks use `gpt-5.6-sol`. To run locally instead, [choose a model](../../docs/user/users.md#choosing-a-model)
+that supports tool calls on each task’s **Agent** tab. Leave room for
+the prompt and the trip details. For a 32,768-token context, try setting
+**Default output tokens** to 4,096 on each task.
+
+## 2. Meet the Concierge
+
+Select **Concierge > Agent**. Check that **Interaction** says **Yes —
+agent chats and remembers visitors**. This is the task that talks to
+Alex. It’s also the only task with direct access to [visitor memory](../../docs/user/users.md#memory).
+
+Open **Memory** and read the first line of **Memory instructions**.
+The Concierge waits for the visitor’s permission to save something.
+That’s why you’ll explicitly ask it to remember the trip.
+
+![The Concierge’s Memory tab shows the instructions for saving preferences and trip facts, followed by the visitor limits and daily compaction settings.](trip-memory.png)
+
+The Concierge keeps a lasting preference, such as a love of trains,
+in the visitor’s **Profile**.
+A particular trip has a budget and an end date, so it belongs in **Facts**.
+You’ll look for both after the first chat.
+
+This playbook uses keyword search. You don’t need an embedding key.
+Both conversations and the daily memory cleanup use model tokens.
+
+## 3. Start a chat as Alex
+
+The Concierge needs to know which visitor is coming back. You’ll give
+Alex a local sign-in link that identifies the same account across chats.
+
+1. Click **Start server**. When the sidebar shows **Running**, click
+   **…** beside **Open chat**.
+2. Keep **Local only** selected. Under **Visitor sign-in**, enter `alex`
+   and click **Create sign-in link**.
+3. Click **Open chat** beside the new link. Check that the chat header
+   shows **alex**. Keep this link private. Anyone who can use it can
+   chat as Alex.
+
+In the Chat viewer, send the message below. Choose future dates if the
+example dates have passed.
 
 > Please remember that I prefer trains. Save my Japan trip for April 10–17,
 > 2027, for two people, with a total budget of USD 4,000 excluding flights.
 > I haven’t decided whether to include Kyoto.
 
-After the reply, click **End this chat**. In the editor, open
-**System > Visitors > alex**. Look for a lasting preference in **Profile**
-and the trip details under **Facts**. The number and wording of facts can vary.
+Wait for the reply, then click **End this chat**. Closing a browser tab
+can leave a conversation open. Ending the chat gives you a way to test
+what the Concierge knows without the old conversation in front of it.
 
-![The Visitors screen shows Alex’s train preference in the profile. The saved Japan trip includes the budget and the question about Kyoto.](trip-visitors.png)
+## 4. Inspect what was saved
 
-To try the overnight cleanup now, keep the server running and open
-**Concierge > Memory > Run now**. Wait for the pass to finish, then refresh
-**System > Visitors**. Alex’s profile should still include trains, and there
-should be one current Japan trip. Cleanup skips visitors with open chats.
+Return to the editor and open **System > Visitors**. Select **alex**.
+Read the **Profile**, then open the Japan trip under **Facts**. Check
+for the preference for trains, the USD 4,000 budget and the open question
+about Kyoto. The exact wording and number of facts can vary.
 
-## Return and compare options
+![Alex’s profile records a preference for trains. The saved Japan trip includes the budget and the question about Kyoto.](trip-visitors.png)
 
-Start a new chat as `alex` in the same project. If the link has expired,
-create another one with the same account ID.
+**Don’t see Visitors?** The section appears once the first profile or
+fact is saved. Open **System > History** and choose Alex’s chat. If tool
+calls are hidden, click **Show the full transcript**. Look for `MemoryUpdateProfile` and
+`MemorySave` and check whether they succeeded.
+
+The Concierge also tidies up saved information daily at 03:00 UTC while
+the server runs. To try [compaction](../../docs/user/users.md#compaction)
+now, open **Concierge > Memory** and click **Run now**. Wait for the pass
+to finish. Under **System > Visitors**, click **Refresh visitors**.
+You should still find the train preference and one current Japan trip.
+Cleanup skips visitors with open chats.
+
+## 5. Come back and change the plan
+
+Open a new chat as `alex` in this project. If the link has expired, repeat
+step 3 with the same account ID. Ask the question without giving away
+the destination or the amount.
 
 > What were we still deciding about my trip? What was the budget?
 
-Look for Kyoto and USD 4,000. Now give the Concierge a correction.
+Look for Kyoto and USD 4,000. Those details came from the saved trip.
 
-> Please update my Japan trip budget to USD 5,000, save that change and
-> compare three options that include Kyoto.
+![In a new chat, Alex asks about the unfinished decision and the Concierge recalls Kyoto and the budget.](trip-return.png)
 
-Only the Concierge has direct access to [visitor memory](../../docs/user/users.md#memory).
-It sends one brief to the Budget, Balanced and Splurge planners. Open
-**System > History** to see the three tasks run. The Concierge compares
-their replies in one message. All costs are estimates. The playbook has
-no live price search or booking tools.
+Now make a correction and ask the planners to use it.
 
-## Check what stays private and what gets forgotten
+> Please update my Japan trip budget to USD 5,000, save that change
+> and compare three options that include Kyoto.
 
-Click **End this chat** between checks so the previous transcript can’t
-provide the answer.
+In **System > History**, open the new chat and show the full transcript.
+The Concierge sends one message on `brief`. The Budget, Balanced and
+Splurge planners each get a copy. Check the brief for the new budget.
+Each planner returns a proposal, and the Concierge compares all three
+in one reply. Click **End this chat** when it finishes.
 
-1. Create a local sign-in link for `sam` and open it in a private browser window.
-   Ask *“What trip and travel preferences did I save last time?”* Sam should
-   see none of Alex’s details.
-2. Back as `alex`, ask *“What’s my current budget for Japan?”* Expect USD 5,000.
-   Check that the new amount replaced the old one under **System > Visitors**.
-3. Tell the Concierge *“Forget my entire Japan trip, but keep my travel
-   preferences.”* Check that the Japan facts disappear.
-4. Start a fresh chat as `alex`. Ask *“How do I prefer to travel? What trips
-   are still saved?”* The rail preference should remain and the Japan trip
-   should be gone.
+## 6. Switch visitors, then forget the trip
 
-Forgetting saved facts leaves earlier messages in chat history. When you’re
-finished, click **Stop server**. An admin can still
-[review or delete visitor memory](../../docs/user/users.md#managing-visitors)
-with the server stopped.
+1. Open the **…** dialog again. Create a local sign-in link for `sam`.
+   Use **Copy link** and paste it into a private browser window so you
+   can keep Alex’s tab separate. Check for **sam** in the header.
+2. Ask *“What trip and travel preferences did I save last time?”* Sam
+   should see none of Alex’s details. End Sam’s chat.
+3. Back in the original browser, open a fresh chat as `alex`. Ask
+   *“What’s my current budget for Japan?”* Expect USD 5,000. Refresh
+   **Visitors** to check that the new amount replaced the old one.
+
+Alex has decided to cancel the trip but still likes taking trains.
+Ask the Concierge to forget one thing and keep the other.
+
+> Forget my entire Japan trip, but keep my travel preferences.
+
+After the reply, click **End this chat**. Start one last chat as `alex`
+and ask *“How do I prefer to travel? What trips are still saved?”*
+The rail preference should remain and the Japan trip should be gone.
+
+Forgetting saved facts leaves earlier messages in chat history. As
+the admin, you can still [review or delete visitor memory](../../docs/user/users.md#managing-visitors)
+after clicking **Stop server**. Press **Ctrl+C** in the terminal to exit.
+Next time, run `semagentic serve ~/bots/trip-memory-demo`, click **Start
+server** and sign in with the same account ID.

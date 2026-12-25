@@ -7,6 +7,9 @@ on:
       - .github/workflows/docs.yml
       - docs/site/**
       - docs/user/**
+      - docs/design/chat-server.md
+      - docs/design/semagentic-architecture.md
+      - docs/design/diagrams/*.svg
       - playbook/**
       - semagentic/known_models.yaml
       - semagentic/web/*.woff2
