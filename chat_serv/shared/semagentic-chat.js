@@ -24,7 +24,7 @@
 
   // The chat server's protocol version. The page ships with the chat server, so
   // the two are always the same version.
-  const PROTOCOL_VERSION = "0.1.0rc1";
+  const PROTOCOL_VERSION = "0.1.0rc2";
   // How often the page asks for new rows: while the panel is open and the tab
   // is in view, and otherwise.
   const OPEN_INTERVAL_MS = 2000;

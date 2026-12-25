@@ -23,7 +23,7 @@ The architecture mirrors the original engine:
   * ``cli``        — checking and running a graph.
 """
 
-__version__ = "0.1.0rc1"
+__version__ = "0.1.0rc2"
 
 # What this thing is called, where its version is. Both are the package's own
 # identity and the client prints them together.
