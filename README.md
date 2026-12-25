@@ -1,6 +1,11 @@
 # Semagentic
 
-Editor for creating and publishing agentic workflows designed with AI safety and agent security as the first principle. Agents deliver tasks that run in its own container with its own files, tools, and network. Secrets are stored in the OS keychain and only accessible to a tool gateway outside of agent's containers, out of reach of visitors and AI models. The egress proxy limits external hosts a task can reach on the internet.
+Semagentic is an editor for building and publishing agentic workflows with
+AI safety and agent security as first principles. Read the
+[Semagentic documentation](https://docs.semagentic.dev/) to get started.
+Each task runs in its own container with its own files, tools and network.
+The tool gateway keeps credentials from the OS keychain out of reach of
+visitors and models. The egress proxy limits which hosts each task can reach.
 
 An agentic workflow is a graph of agentic tasks with its own model, prompt, tools and documents. The agents can be shared with others either directly via web service endpoints or indirectly through messaging channels such as Telegram, Slack or Discord. They can run locally on a personal device or remotely hosted in the cloud.
 
@@ -148,25 +153,6 @@ run `python tests/live_trip_planner.py --vllm MODEL --port 8000` with the
 served model name. To use the playbook’s OpenAI model, run
 `python tests/live_trip_planner.py --as-configured`. That option uses your
 stored API key and incurs model charges.
-
-## Documentation
-
-Read the [Quick start](https://docs.semagentic.dev/quickstart/),
-[User guide](https://docs.semagentic.dev/guide/) and
-[Playbooks](https://docs.semagentic.dev/playbooks/) online.
-The [site build guide](docs/build/documentation.md) explains how to preview
-and publish them from the Markdown below.
-
-| | |
-| --- | --- |
-| [Quick start](docs/user/quickstart.md) | Install Semagentic on macOS, Linux or Windows with WSL 2, build a voice agent with interactive maps and share it through a temporary Cloudflare link. |
-| [User guide](docs/user/users.md) | Install, keychain setup per platform, CLI flags, system and workflow settings, logs, troubleshooting. |
-| [Playbooks](playbook/README.md) | Try six workflows with setup instructions and sample chats. The [original Discord Trip Planner](playbook/trip_planner/README.md) is also available in this repository. |
-| [Chat server](docs/user/users.md#chat-server) | Open the built-in Chat viewer, share a temporary link or [your own domain](docs/user/users.md#permanent-chat-address), or [host the chat bubble on your website with the standalone ZIP](chat_serv/README.md). |
-| [Build guide](docs/build/build.md) | Build a test bundle from a commit and install it on a test machine. |
-| [Release guide](docs/build/release.md) | Set up releases, publish a version to PyPI and GHCR, and check the public install. |
-| [Design guide](docs/design/designs.md) | The processes and the boundaries between them: how the secret store is chosen, how tools split across the gateway, what the container backend guarantees. |
-| [Architecture](docs/design/semagentic-architecture.md) | The design itself — reasoning, boundaries, and what is designed but not yet built. |
 
 ## License
 

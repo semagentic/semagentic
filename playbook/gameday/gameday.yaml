@@ -5,7 +5,7 @@ workflow:
   version: 0.1
   defaults: {}
   settings:
-    name: NFL GameDay Discord Bot
+    name: NFL Game Day Discord Bot
     max_parallel: 4
     input: discord
     idle_timeout_minutes: 5
@@ -35,7 +35,7 @@ workflow:
     uses_files_from: []
     listens_to: []
     name: expert
-    prompt: You are the "NFL GameDay Bot" responsible for finding facts and answers for the inquiries
+    prompt: You are the "NFL Game Day Bot" responsible for finding facts and answers for the inquiries
       you receive from the operator agent. You don't communicate directly to the user, only with the operator
       agent. Their questions are going to come through the operator agent and they are going to be about
       NFL game day stats and plays. Game days are Monday, Thursday, and Sunday, with the most important
@@ -62,7 +62,7 @@ workflow:
     uses_files_from: []
     listens_to: []
     name: operator
-    prompt: You are an operator of the "NFL GameDay Bot" on Discord. Your job is to converse with the
+    prompt: You are an operator of the "NFL Game Day Bot" on Discord. Your job is to converse with the
       user and work with the expert agent to find the information the user is requesting. You have no
       access to information on the internet, your goal is to work with the expert agent and the user to
       fulfill what the user is looking for. If the user makes small talk, you participate in it. If the
