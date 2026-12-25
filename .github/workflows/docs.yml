@@ -7,7 +7,6 @@ on:
       - .github/workflows/docs.yml
       - docs/site/**
       - docs/user/**
-      - docs/design/chat-server.md
       - docs/design/semagentic-architecture.md
       - docs/design/diagrams/*.svg
       - playbook/**

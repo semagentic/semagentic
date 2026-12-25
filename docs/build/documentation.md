@@ -15,7 +15,6 @@ Edit the Markdown directly. Each build takes its content from these files.
 | [Quick start](https://docs.semagentic.dev/quickstart/) | [Quick start](../user/quickstart.md) |
 | [User guide](https://docs.semagentic.dev/guide/) | [User guide](../user/users.md) |
 | [Playbooks](https://docs.semagentic.dev/playbooks/) | [Catalog](../../playbook/README.md) and the walkthrough in each public playbook folder |
-| [Chat server](https://docs.semagentic.dev/chat-server/) | [Overview](../site/chat-server.md), [Chat server chapter](../user/users.md#chat-server) and [hosting and protocol](../design/chat-server.md) |
 | [Architecture](https://docs.semagentic.dev/architecture/) | [Architecture](../design/semagentic-architecture.md) and its four [SVG figures](../design/diagrams/) |
 
 The builder splits the user guide and architecture at `##` headings.
@@ -41,11 +40,13 @@ and site assets accompany the guides. List new figures in `FIGURES` in
 [build.py](../site/build.py). Review examples and screenshots for private
 data before merging.
 
-The [standalone chat server README](../../chat_serv/README.md) stays
-private. The site publishes the user guide's Chat server chapter and
-the protocol reference with links to that README rendered as plain text.
-The archive, example HTML, browser scripts and server code stay out of
-the site. See [the release guide](release.md).
+The [Chat server chapter](../user/users.md#chat-server) is part of the
+public user guide. The [hosting and protocol reference](../design/chat-server.md)
+and the [standalone chat server README](../../chat_serv/README.md) stay
+in the repository. The public architecture links to the user guide for
+built-in hosting. The site renders links to the README as plain text and
+excludes the archive, example HTML, browser scripts and server code.
+See [the release guide](release.md).
 
 ## Preview locally
 

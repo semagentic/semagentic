@@ -22,8 +22,6 @@ ROOT = HERE.parents[1]
 OUTPUT = ROOT / "build/docs"
 QUICK = Path("docs/user/quickstart.md")
 GUIDE = Path("docs/user/users.md")
-CHAT_HOME = Path("docs/site/chat-server.md")
-PROTOCOL = Path("docs/design/chat-server.md")
 ARCHITECTURE = Path("docs/design/semagentic-architecture.md")
 FIGURES = {
     ARCHITECTURE.parent / "diagrams/01-reference-architecture.svg",
@@ -72,16 +70,14 @@ LINK = re.compile(r"\]\(([^)\s]*)\)")
 INTERNAL_NOTE = re.compile(
     r"\[(?:memory|relay)\.md\]\(\w+\.md\) (?:describes it in\s+full|gives the full specification)\. *"
     r"|\[designs\.md\]\(designs\.md\) lists the test files and what each\s+holds down\."
-    r"|The \[UI style guide\]\(\.\./ui/style-guide\.md\) covers the standalone Chat viewer\s+and the embedded widget\. *"
 )
 INTERNAL = re.compile(
-    r"\[([^\[\]]+)\]\((?:designs\.md|relay\.md|memory\.md)(?:#[^)]*)?\)"
+    r"\[([^\[\]]+)\]\((?:designs|relay|memory|chat-server)\.md(?:#[^)]*)?\)"
 )
 PUBLIC_LABELS = {
     "MCP servers": "[MCP servers](../user/users.md#mcp-servers)",
+    "chat server": "[chat server](../user/users.md#built-in-hosting)",
     "built-in sign-in": "[built-in sign-in](../user/users.md#visitor-sign-in)",
-    "memory.md": "see [visitor memory](../user/users.md#memory)",
-    "Memory §3": "[Visitor sign-in](../user/users.md#visitor-sign-in)",
     "relay.md": "see [channels](../user/users.md#channels)",
 }
 CHAT_README_LINK = re.compile(r"\[([^\[\]]+)\]\(\.\./\.\./chat_serv/README\.md(?:#[^)]*)?\)")
@@ -134,21 +130,7 @@ def chapters(source, directory):
     return pages
 
 
-def chat_pages():
-    # Replace the repository's related reading and contents list with a public cross-reference.
-    intro, heading, body = read(PROTOCOL).partition("\n## ")
-    protocol = (
-        intro.partition("\n[designs.md]")[0]
-        + "\nNumbered sections marked § refer to the [architecture](semagentic-architecture.md).\n"
-        + heading + body
-    )
-    return [
-        Page(CHAT_HOME, Path("chat-server/index.md"), read(CHAT_HOME)),
-        Page(PROTOCOL, Path("chat-server/protocol.md"), protocol),
-    ]
-
-
-def link_sections(architecture, chat):
+def link_sections(architecture):
     """Resolve numbered references across the split architecture chapters."""
     sections = {}
     for chapter in architecture:
@@ -159,9 +141,8 @@ def link_sections(architecture, chat):
     def reference(match):
         return f"[{match[0]}]({ARCHITECTURE.name}#{sections[match[1]]})"
 
-    for page in architecture + chat:
-        if page.source in (ARCHITECTURE, PROTOCOL):
-            page.text = prose(page.text, lambda s: re.sub(r"§(\d+\.\d+)", reference, s))
+    for page in architecture:
+        page.text = prose(page.text, lambda s: re.sub(r"§(\d+\.\d+)", reference, s))
 
 
 def prose(text, transform):
@@ -226,7 +207,7 @@ def render(page, targets, docs):
         return f"]({relative}){download}"
 
     def transform(text):
-        if page.source in (ARCHITECTURE, PROTOCOL):
+        if page.source == ARCHITECTURE:
             text = INTERNAL_NOTE.sub("", text)
             text = INTERNAL.sub(lambda m: PUBLIC_LABELS.get(m[1], m[1]), text)
         # Keep the link labels in the public guides. The standalone README stays private.
@@ -258,15 +239,14 @@ def stage(work):
 
     quick = Page(QUICK, Path("quickstart/index.md"), read(QUICK))
     guide = chapters(GUIDE, "guide")
-    chat = chat_pages()
     architecture = chapters(ARCHITECTURE, "architecture")
-    link_sections(architecture, chat)
+    link_sections(architecture)
     catalog = PLAYBOOK / "README.md"
     playbooks = [Page(catalog, Path("playbooks/index.md"), read(catalog))]
     for name, slug in PLAYBOOKS.items():
         source = PLAYBOOK / name / "README.md"
         playbooks.append(Page(source, Path("playbooks", slug + ".md"), read(source)))
-    pages = [quick, *guide, *playbooks, *chat, *architecture]
+    pages = [quick, *guide, *playbooks, *architecture]
     targets = {}
     for page in pages:
         targets.setdefault((page.source, ""), page.path)
@@ -284,7 +264,6 @@ nav = [
   {{ "Quick start" = "quickstart/index.md" }},
   {{ "User guide" = {paths(guide)} }},
   {{ "Playbooks" = {paths(playbooks)} }},
-  {{ "Chat server" = {paths(chat)} }},
   {{ "Architecture" = {paths(architecture)} }},
 ]
 [project.extra]
