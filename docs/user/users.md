@@ -1,12 +1,12 @@
 # Semagentic user's guide
 
-Semagentic lets you build and run AI workflows on your computer. Each
+Semagentic lets you build and run AI agentic workflows on your computer. Each
 **project** is a folder containing one **workflow**. A workflow can have
 one [task](#working-with-tasks) or several that work together. Each task
 gives an AI agent a job. You choose its [model](#choosing-a-model),
 write its instructions, and decide [which tools it can use](#actions-allowed).
 
-As the **admin** (also called the **workflow author**), you build the
+As the **admin**, you build the
 workflow in the [editor](#the-workflow-editor) and decide who can use it.
 **Visitors** chat with the running workflow through a
 [channel](#starting-a-workflow), such as the built-in Chat server or
