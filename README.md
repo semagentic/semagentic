@@ -1,17 +1,15 @@
 # Semagentic
 
-Semagentic is an editor for building and publishing agentic workflows with
-AI safety and agent security as first principles. Read the
-[Semagentic documentation](https://docs.semagentic.dev/) to get started.
-Each task runs in its own container with its own files, tools and network.
-The tool gateway keeps credentials from the OS keychain out of reach of
-visitors and models. The egress proxy limits which hosts each task can reach.
+Semagentic is an editor for building and publishing agentic workflows with AI safety and agent security as first principles. Each task runs in its own container with its own files, tools and network. The tool gateway keeps credentials from the OS keychain out of reach of visitors and models. The egress proxy limits which hosts each task can reach.
 
 An agentic workflow is a graph of agentic tasks with its own model, prompt, tools and documents. The agents can be shared with others either directly via web service endpoints or indirectly through messaging channels such as Telegram, Slack or Discord. They can run locally on a personal device or remotely hosted in the cloud.
 
 <p align="center">
   <img src="docs/design/diagrams/03-process-boundaries.svg" alt="Semagentic host processes and containers for the egress proxy, built-in chat server and agent tasks" width="100%"/>
 </p>
+
+Read the
+[Semagentic documentation](https://docs.semagentic.dev/) to get started.
 
 ## Requirements
 
