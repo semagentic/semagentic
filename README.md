@@ -91,8 +91,8 @@ for driving directions.
 
 ## Development from source
 
-Until a release is published, or when contributing, clone the repository and
-install it in editable mode:
+To run Semagentic from source, clone the repository and install it in
+editable mode:
 
 ```bash
 git clone <repository URL>
@@ -151,6 +151,17 @@ run `python tests/live_trip_planner.py --vllm MODEL --port 8000` with the
 served model name. To use the playbook’s OpenAI model, run
 `python tests/live_trip_planner.py --as-configured`. That option uses your
 stored API key and incurs model charges.
+
+## Contributing
+
+Semagentic is in active development. We're not accepting external pull
+requests yet. We'll update this section when that changes.
+
+We welcome bug reports, feature requests, and feedback through
+[GitHub Issues](https://github.com/semagentic/semagentic/issues).
+If you've built a workflow others might find useful or surprising, we'd
+love to see it. [Share your playbook](CONTRIBUTING.md#share-a-playbook)
+in an issue.
 
 ## License
 
