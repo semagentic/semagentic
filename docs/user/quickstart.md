@@ -234,9 +234,9 @@ When you see **on a call**, try asking for this route.
 > Show me the driving route from the Ferry Building to the Palace of Fine Arts in San Francisco.
 
 You may see **Using mapbox…** above the message box while Navigator
-looks up your route. Listen for the distance and driving time. In
-Navigator’s written reply, click **Open interactive map**. The map
-opens beside the conversation.
+looks up your route. Listen for the distance and driving time. The map
+opens beside the conversation by default. If it’s closed, click
+**Open interactive map** in Navigator’s written reply.
 
 ![San Francisco route between the Ferry Building and the Palace of Fine Arts, with the route summary beside it](images/map_navigator_chat.jpg)
 
@@ -248,7 +248,7 @@ Map data © [Mapbox](https://www.mapbox.com/about/maps) and
 
 Click the route line to see the estimate. Zoom in on a street, then click
 **Fit map** to see the whole drive again. Try asking *“Can we stop at
-Fort Mason on the way?”* Open the new map to see the change.
+Fort Mason on the way?”* Check the new map to see the change.
 Click **Hang up** to stop the microphone and end the chat. Your next
 call starts a new conversation.
 

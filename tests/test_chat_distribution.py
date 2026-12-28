@@ -65,6 +65,8 @@ def test_site_can_replace_only_the_download_and_resume_a_live_chat(tmp_path):
                    cwd=tmp_path, check=True, timeout=15)
     sites = [tmp_path / "first", tmp_path / "replacement"]
     with ZipFile(tmp_path / f"semagentic-chat-server-{__version__}.zip") as archive:
+        header = f'"Semagentic-Chat-Server": "{__version__}"'.encode()
+        assert header in archive.read("chat_serv/examples/custom-bubble.html")
         for name in archive.namelist():
             assert name.startswith("chat_serv/") and ".." not in Path(name).parts
             assert not set(Path(name).parts) & {"builtin", "viewer", "vendor", "__pycache__", "semagentic"}
@@ -78,7 +80,10 @@ def test_site_can_replace_only_the_download_and_resume_a_live_chat(tmp_path):
                                     text=True, timeout=10).strip()
     relay = {"Authorization": "Bearer " + token}
     with website(sites[0], database) as port:
-        assert request(port, "semagentic-chat.js")[0] == (ROOT / "chat_serv/shared/semagentic-chat.js").read_bytes()
+        script = request(port, "semagentic-chat.js")[0]
+        template = (ROOT / "chat_serv/shared/semagentic-chat.js").read_bytes()
+        assert script == template.replace(b"__CHAT_PROTOCOL_VERSION__", __version__.encode())
+        assert header in script
         assert b"semagentic-chat.js" in request(port, "demo")[0]
         cursor = request(port, "api/relay/messages", **relay)[0]["latest"]
         sent, cookie = request(port, "api/visitor/messages", {"text": "Can I collect today?"})

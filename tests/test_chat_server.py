@@ -370,11 +370,13 @@ def test_external_server_requires_an_exact_version_match(tmp_path, caller, statu
     assert answer.get("code") == code
 
 
-def test_the_chat_server_and_its_page_speak_the_protocol_of_the_semagentic_release_they_ship_in():
-    page = (REPO / "chat_serv" / "shared" / "semagentic-chat.js").read_text(encoding="utf-8")
+def test_the_chat_server_and_its_page_speak_the_protocol_of_the_semagentic_release_they_ship_in(tmp_path):
+    server = ChatServer(tmp_path)
+    status, _, page = server.call("GET", "/chat/semagentic-chat.js")
 
-    assert PROTOCOL_VERSION == __version__
-    assert f'const PROTOCOL_VERSION = "{PROTOCOL_VERSION}";' in page
+    assert status == 200
+    assert f'"Semagentic-Chat-Server": "{__version__}"'.encode() in page
+    assert server.relay("GET", "messages")[2]["version"] == __version__
 
 
 def test_the_relay_endpoints_need_the_current_chat_server_token(tmp_path):
@@ -671,8 +673,13 @@ def _imports(folder: Path) -> set:
     return found
 
 
-def test_a_shop_can_run_the_chat_server_without_semagentic():
-    assert "semagentic" not in _imports(REPO / "chat_serv")
+def test_a_shop_can_run_the_chat_server_without_semagentic(tmp_path):
+    from zipfile import ZipFile
+    from sh.build.chat_server import build
+
+    with ZipFile(build(tmp_path)) as archive:
+        archive.extractall(tmp_path)
+    assert "semagentic" not in _imports(tmp_path / "chat_serv")
     assert "chat_serv" not in _imports(REPO / "semagentic" / "relay")
 
 

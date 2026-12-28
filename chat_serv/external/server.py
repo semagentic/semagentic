@@ -19,11 +19,10 @@ from __future__ import annotations
 import argparse
 import sys
 from dataclasses import dataclass
-from pathlib import Path
 from socketserver import ThreadingMixIn
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
-from ..core.app import MAX_WAIT_SECONDS, ChatServer, Config as ServerConfig, _Answer, _method, check_public_url
+from ..core.app import MAX_WAIT_SECONDS, ChatServer, Config as ServerConfig, _Answer, _method, chat_script, check_public_url
 from ..core.store import Store
 from ..sharing.tunnel import TunnelError, open_tunnel
 from .demo import demo_page
@@ -58,7 +57,7 @@ class ExternalServer(ChatServer):
         path = environ.get("SCRIPT_NAME", "") + environ.get("PATH_INFO", "")
         if path == self.prefix + "/semagentic-chat.js":
             _method(environ.get("REQUEST_METHOD", "GET"), "GET")
-            body = (Path(__file__).resolve().parents[1] / "shared" / "semagentic-chat.js").read_bytes()
+            body = chat_script()
             mime = "text/javascript"
         elif self.config.demo and path == self.prefix + "/demo":
             _method(environ.get("REQUEST_METHOD", "GET"), "GET")

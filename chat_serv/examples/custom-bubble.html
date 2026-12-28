@@ -76,7 +76,7 @@
   }
 
   async function request(path, options = {}) {
-    const headers = { "Semagentic-Chat-Server": "0.1.0" };
+    const headers = { "Semagentic-Chat-Server": "__CHAT_PROTOCOL_VERSION__" };
     if (options.body) headers["Content-Type"] = "application/json";
     if (chat.dataset.identity) headers["Semagentic-Identity"] = chat.dataset.identity;
     const response = await fetch(chat.dataset.api + "/visitor/" + path, {

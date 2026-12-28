@@ -145,7 +145,8 @@ and status rows.
   On the standalone page, label replies with the interactive task's name
   as written in the workflow. Place **Chat settings** with the copy and
   sign-out actions. Use labelled selects in a native modal, with immediate preview,
-  **Reset settings** and **Done**. Use one footer action. Text chats show
+  **Reset settings** and **Done**. Show the Semagentic server version in
+  an **About** section just above those buttons. Use one footer action. Text chats show
   **End this chat**. Voice chats show **Call**, which changes to **Hang up**
   during a call. Hanging up ends the chat. Keep the call status visible and
   allow the footer to wrap.

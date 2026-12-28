@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from ..core.app import chat_script
+
 VIEWER_DIR = Path(__file__).resolve().parent
 
 FILES = {
@@ -26,7 +28,7 @@ HOST_POLICY = (
 
 def asset(route: str):
     file = FILES[route]
-    body = file.read_bytes()
+    body = chat_script() if route == "/semagentic-chat.js" else file.read_bytes()
     policy = PAGE_POLICY
     if file.name == "map-host.html":
         # Only installed code runs in this network-isolated frame.

@@ -198,6 +198,8 @@ def test_public_assets_are_installed_and_the_viewer_has_its_own_policy(tmp_path)
     for route in ("", "visitor.js", "viewer.js", "maps.js", "settings.js", "semagentic-chat.js"):
         body, headers = get(route)
         assert body and "unsafe-inline" not in headers["Content-Security-Policy"]
+        if route == "semagentic-chat.js":
+            assert f'"Semagentic-Chat-Server": "{PROTOCOL_VERSION}"'.encode() in body
     body, headers = get("map-host.html")
     assert b"L.GridLayer" in body and b"/* vendor/" not in body
     assert "connect-src 'none'" in headers["Content-Security-Policy"]

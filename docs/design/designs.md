@@ -1042,8 +1042,9 @@ with `incompatible_version` for a mismatch. Every JSON response includes the
 server's `version`, even on errors. The relay rejects a successful response
 with a different version (`plugins.chat_server.incompatible_version`) before
 it accepts a poll or reply acknowledgment. Built-in hosting checks the major
-number. Tests and the release workflow keep the package, server and bundled
-chat script on the same version.
+number. In `semagentic/__init__.py`, `CHAT_PROTOCOL_VERSION` takes its value
+from `__version__`. The server fills in the browser script's version header
+when it serves the script.
 
 **The chat server channel's cursor is a message id of one chat server.** The first external request
 carries no `after`, and the chat server answers with `latest` alone, so a new
@@ -1105,8 +1106,8 @@ thread, and an event woken in a chat meanwhile is not admitted through it, so
 the count can pass the cap by the chats an event started.
 
 **The two hosting modes share a protocol and a store.** The wheel includes
-`chat_serv/`. Its Python modules use the standard library and SQLite and
-never import `semagentic`. The relay uses the HTTP protocol and never
+`chat_serv/`. Its package initializer imports only the protocol version
+from `semagentic`. The relay uses the HTTP protocol and never
 imports the server. Both hosting modes run the same `core/` API and serve
 `shared/semagentic-chat.js` at the same path under their respective prefixes.
 
@@ -1119,7 +1120,9 @@ tunnel. It receives only the visitor port. A conversation ending leaves
 the service available to other visitors.
 
 The [website ZIP](../../chat_serv/README.md) is built from an explicit
-file list in `sh/build/chat_server.py`. It includes the external service,
+file list in `sh/build/chat_server.py`. The builder writes the protocol
+version directly into the ZIP's `chat_serv/__init__.py` so the website
+needs only Python with SQLite. The ZIP includes the external service,
 protocol, store, browser script, demo and quick tunnel helper. The managed
 server, viewer, permanent sharing provider and project code stay on the
 Semagentic side. The website owner can replace the extracted folder while
@@ -1849,10 +1852,10 @@ that started it, and the replay hands the running turn the view it just drew
 into. Without it the rest of an answer would arrive in a bubble nobody can see,
 or open a second one under the first.
 
-**Where the install keeps its files is answered at the door.** `attach` reports
-it, because it is the same answer for every session and the page shows it
-whether or not one has started — putting it in a session's status would make a
-constant of the install look like a fact about a run.
+**The editor gets installation details when it connects.** The `attach`
+reply includes the project and state folders and the running package's
+`semagentic_version` for **System > Settings**. These values are available
+before any task or workflow starts.
 
 **Model and provider are the supervisor's answer, never the page's guess.** The
 front page chooses between a hosted OpenAI model and a local one, but that

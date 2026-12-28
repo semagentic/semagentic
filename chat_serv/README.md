@@ -239,8 +239,9 @@ Semagentic splits long replies into messages of up to 16,000 characters.
 
 ## Build your own bubble
 
-Copy [`examples/custom-bubble.html`](examples/custom-bubble.html) into your
-website as a normal page, for example `https://shop.example/support.html`.
+Copy [`examples/custom-bubble.html`](examples/custom-bubble.html) from the
+website ZIP into your site as a normal page, for example
+`https://shop.example/support.html`. The build fills in the version header.
 Open it after [connecting the workflow](#3-connect-the-workflow). The Python
 service only serves its own routes, so your website serves the example.
 The example uses plain HTML, CSS and JavaScript. Change `--accent` for the

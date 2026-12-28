@@ -14,7 +14,7 @@ on:
       - semagentic/web/*.woff2
       - sh/serve_qwen3_6_35b.sh
       - NOTICE.md
-      - pyproject.toml
+      - semagentic/__init__.py
   pull_request:
   workflow_dispatch:
     inputs:

@@ -24,16 +24,13 @@ from dataclasses import dataclass, replace
 from typing import List, Optional
 from urllib.parse import urlencode
 
+from ... import CHAT_PROTOCOL_VERSION as PROTOCOL_VERSION
 from ...graph.media import IMAGE_EXTENSIONS
-from ... import __version__
 from ...runtime.errors import ProviderError, ProviderRefused, ProviderStatusError
 from ..message import InboundMessage, OutboundImage, OutboundMessage
 from ..relay import ChannelContext, ChannelPlugin, ChannelStatus
 
 
-# External chat servers must match the full Semagentic release string.
-# See "Versions" in docs/design/chat-server.md.
-PROTOCOL_VERSION = __version__
 # Sent on every request, naming the relay's protocol version. A browser sends
 # no custom header from another site's page unless the chat server allows it,
 # which is what keeps another site from posting as a visitor.

@@ -12,6 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from semagentic import __version__  # noqa: E402
 from semagentic.relay.channel_http import HttpResponse  # noqa: E402
 from semagentic.relay.message import OutboundMessage  # noqa: E402
 from semagentic.relay.plugins import discord as discord_mod  # noqa: E402
@@ -321,6 +322,7 @@ def test_send_posts_to_the_channel_with_the_token_in_a_header():
     assert TOKEN not in call["url"]
     assert call["headers"]["Authorization"] == f"Bot {TOKEN}"
     assert call["headers"]["User-Agent"].startswith("DiscordBot (")
+    assert call["headers"]["User-Agent"].endswith(f", {__version__})")
     assert call["body"] == {"content": "hello @everyone", "allowed_mentions": {"parse": []}}
 
 

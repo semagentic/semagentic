@@ -94,19 +94,12 @@ git pull --ff-only
 git switch -c "release/$version"
 ```
 
-Set all four declarations to the value of `version`. The chat server and
-its browser client use the package version as their protocol version.
-
-| File | Declaration |
-| --- | --- |
-| [pyproject.toml](../../pyproject.toml) | `version` under `[project]` |
-| [semagentic/__init__.py](../../semagentic/__init__.py) | `__version__` |
-| [chat_serv/core/app.py](../../chat_serv/core/app.py) | `PROTOCOL_VERSION` |
-| [chat_serv/shared/semagentic-chat.js](../../chat_serv/shared/semagentic-chat.js) | `const PROTOCOL_VERSION` |
+Set `__version__` in [semagentic/__init__.py](../../semagentic/__init__.py)
+to the value of `version`. The wheel, documentation and chat protocol
+all use that value.
 
 ```bash
-git add pyproject.toml semagentic/__init__.py \
-    chat_serv/core/app.py chat_serv/shared/semagentic-chat.js
+git add semagentic/__init__.py
 git diff --cached
 git commit -m "Prepare Semagentic $version"
 git push --no-follow-tags -u origin "release/$version"
@@ -193,7 +186,7 @@ commit and version before tagging.
 ```bash
 commit=$(cat "$bundle/commit.txt")
 git log -1 --oneline "$commit"
-git show "$commit:pyproject.toml" | grep '^version = '
+git show "$commit:semagentic/__init__.py" | grep '^__version__ = '
 echo "v$version"
 ```
 
@@ -215,7 +208,7 @@ git push --no-follow-tags origin "refs/tags/v$version"
 Open [Actions > Release](https://github.com/semagentic/semagentic/actions/workflows/release.yml)
 and select the run for your tag. Wait for both jobs to pass.
 
-1. **`release`** checks the tag against all four versions, builds and checks
+1. **`release`** checks the tag against `semagentic.__version__`, builds and checks
    the [website ZIP](build.md#build-the-website-chat-server), then runs
    `bash sh/build/build.sh --release "$VERSION" --out-dir dist`.
    GitHub rebuilds both `linux/amd64` and `linux/arm64` even if you tested
@@ -316,8 +309,8 @@ version=0.1.0
 ```
 
 Return to [Create the release branch](#create-the-release-branch) in step 3
-and continue through step 8 with the stable value of `version`. Update all
-four declarations, merge, build a fresh bundle and tag its tested commit
+and continue through step 8 with the stable value of `version`. Update
+`__version__`, merge, build a fresh bundle and tag its tested commit
 as `v0.1.0`. Leave the candidate's tag in place. Skip the one-time setup
 for existing packages.
 
