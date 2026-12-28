@@ -27,10 +27,10 @@
 <text x="212" y="254">its own workflow snapshot · runs node turns · carries edges</text>
 <text x="212" y="378">reads its inbox · calls the model · Emits the reply</text>
 <text x="577" y="254">keys · attaches one by destination</text>
-<text x="577" y="346">allowlist · logs every hop by node</text>
+<text x="577" y="346">host rules · proxy access log</text>
 </g>
 <text x="40" y="326" font-size="11.5" font-weight="bold" fill="#b4532a">SANDBOX · the interactive node</text>
-<text x="212" y="414" font-size="10.5" fill="#b4532a" text-anchor="middle">no key · no route but the proxy</text>
+<text x="212" y="414" font-size="10.5" fill="#b4532a" text-anchor="middle">no provider key · managed proxy</text>
 <text x="364" y="497" font-size="11.5" fill="#1a1a1a" text-anchor="middle">OUTSIDE WORLD — Telegram · LLM APIs · search · the web</text>
 
 <!-- flows -->

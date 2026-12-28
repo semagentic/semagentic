@@ -12,8 +12,8 @@ two questions.
 
 Start with the [architecture](semagentic-architecture.md#8-testing-the-boundaries)
 and the [design guide's map of existing tests](designs.md#boundaries-that-are-tested-not-just-documented).
-Read nearby tests before editing. Distinguish guarantees implemented today
-from proposals marked *not built*.
+Read nearby tests before editing. Distinguish the release's guarantees
+from proposals in [open design issues](open_issues.cmd).
 
 ## Decide what to do with an existing test
 

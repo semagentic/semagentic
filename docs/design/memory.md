@@ -628,12 +628,9 @@ One piece of work, listed by area. Every new error is an `EigenError` with a
 
 ## 11. Documentation (part of the work)
 
-1. **[semagentic-architecture.md](semagentic-architecture.md)**, with no
-   section renumbered. The design is already in place in §1.2, §1.9, §1.10,
-   §2.1, §3.4, §7.8 and §9.1. When the code lands:
-   - remove the *not built* marks on §1.10 and §7.8, and the memory row in
-     §9.1;
-   - add the isolation tests to §8.2.
+1. **[semagentic-architecture.md](semagentic-architecture.md)** covers the
+   visitor boundary in §1.10, the memory grant and lifecycle in §7.8 and
+   isolation tests in §8.2.
 2. **[users.md](../user/users.md)**: a **Memory** section covering how to turn
    it on, the **Memory** tab, the signed note for the store's developer,
    anonymous visitors, the memory tools under **Actions allowed**, the **Visitors**

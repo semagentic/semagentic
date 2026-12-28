@@ -47,10 +47,10 @@
 </g>
 <g font-size="10.5" fill="#767676" text-anchor="middle">
 <text x="116" y="82">the workflow editor</text>
-<text x="116" y="97">no keys · no tools · no Docker</text>
+<text x="116" y="97">admin access to secrets</text>
 <text x="571" y="80">serves the editor · owns the project · manages the workflow and its channel</text>
 <text x="317" y="146">one per conversation</text>
-<text x="317" y="162">holds no secret</text>
+<text x="317" y="162">task session tokens</text>
 <text x="472" y="146">model keys · tool keys</text>
 <text x="472" y="162">credentialed tools · MCP tools</text>
 <text x="627" y="146">channel tokens</text>

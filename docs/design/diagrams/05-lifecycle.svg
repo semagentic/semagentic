@@ -16,13 +16,13 @@
 <text x="96" y="78">Tool gateway</text>
 <text x="272" y="78">Egress proxy</text>
 <text x="448" y="78">Relay</text>
-<text x="624" y="78">Client attaches</text>
+<text x="624" y="78">Unlock if needed</text>
 </g>
 <g font-size="10" fill="#767676" text-anchor="middle">
 <text x="96" y="95">reads the keychain</text>
 <text x="272" y="95">ACL names the gateway port</text>
 <text x="448" y="95">given the proxy's address</text>
-<text x="624" y="95">unlocks: gateway, then relay</text>
+<text x="624" y="95">gateway, then relay</text>
 </g>
 
 <!-- project startup arrows -->
@@ -51,7 +51,7 @@
 <text x="407" y="166">Start the supervisor</text>
 </g>
 <g font-size="10" fill="#767676" text-anchor="middle">
-<text x="141" y="183">into its own jobs/&lt;id&gt;/</text>
+<text x="141" y="183">into its own conv/&lt;id&gt;/</text>
 <text x="407" y="183">one child process, on its own pipes</text>
 </g>
 
@@ -104,10 +104,10 @@
 <rect x="544" y="346" width="160" height="62" rx="6"/>
 </g>
 <g font-size="11.5" font-weight="bold" fill="#1a1a1a" text-anchor="middle">
-<text x="96" y="366">1 · Stop the agent</text>
-<text x="272" y="366">2 · Revoke</text>
-<text x="448" y="366">3 · Suspend chat</text>
-<text x="624" y="366">4 · Stop built-in chat</text>
+<text x="96" y="366">Stop the agent</text>
+<text x="272" y="366">Revoke grants</text>
+<text x="448" y="366">Suspend chat</text>
+<text x="624" y="366">Stop built-in chat</text>
 </g>
 <g font-size="10" fill="#767676" text-anchor="middle">
 <text x="96" y="382">docker stop, by name</text>
@@ -118,16 +118,10 @@
 <text x="624" y="382">visitor sharing and</text>
 <text x="624" y="396">chat container stop</text>
 </g>
-<g stroke="#767676" stroke-width="1.4" fill="none">
-<path d="M 176 377 H 185"/><path d="M 352 377 H 361"/><path d="M 528 377 H 537"/>
-</g>
-<g fill="#767676">
-<path d="M 185 373 L 185 381 L 192 377 Z"/><path d="M 361 373 L 361 381 L 368 377 Z"/><path d="M 537 373 L 537 381 L 544 377 Z"/>
-</g>
 
 <g font-size="11" fill="#4a4a4a">
 <text x="16" y="440">The managed proxy, gateway and relay stay up until semagentic serve exits.</text>
-<text x="16" y="460">If any startup step fails, everything already granted is revoked before the error is reported.</text>
+<text x="16" y="460">On a failed start, the supervisor requests cleanup of the session grants and network.</text>
 <text x="16" y="480">Ending an individual chat releases its agent containers and leaves the built-in chat server running.</text>
 </g>
 </g>

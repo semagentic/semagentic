@@ -1,20 +1,24 @@
 # Release Semagentic
 
-Push one version tag to publish the Python wheel to PyPI, the Docker images
-to GitHub Container Registry (GHCR) and the standalone website chat server
-ZIP to GitHub Releases. GitHub Actions builds all three from the tagged commit.
+To update the version, change **only `__version__`** in
+[`semagentic/__init__.py`](../../semagentic/__init__.py). Merge the change,
+test the merged commit, then tag that same commit. For example, version
+`0.1.0` uses the Git tag `v0.1.0`.
 
-- **First release** — follow steps 1–8 with a release candidate such as
-  `0.1.0rc1`. A candidate is a real public release.
-- **Candidate already tested** — go to [step 9](#9-publish-the-stable-release)
-  to publish `0.1.0`, then [finish the release notes](#10-finish-the-release-notes).
-- **Later releases** — start at [step 3](#3-prepare-the-version). Skip step 7
-  for packages that are already public.
+**Pushing the tag publishes the release.** GitHub Actions builds the Python
+wheel for PyPI, the Docker images for GitHub Container Registry (GHCR) and
+the standalone chat server ZIP for GitHub Releases. Release candidates
+are public too.
 
-Use Bash from the root of the checkout, including on Windows through WSL 2.
-Keep the same shell for the commands below. If you open another shell,
-set `version` again without the leading `v`, and set `bundle` to the folder
-containing the tested wheel and `commit.txt`.
+| Where you are | Start here |
+| --- | --- |
+| Setting up publishing for the first time | [1. Prepare GitHub](#1-prepare-github) |
+| Preparing a new version, including a candidate | [3. Prepare the version](#3-prepare-the-version) |
+| `main` already contains the intended, unpublished version | [4. Build and test the merged commit](#4-build-and-test-the-merged-commit) |
+| A published candidate passed testing | [9. Publish the stable release](#9-publish-the-stable-release) |
+
+Run the commands in Bash from the checkout root, using WSL 2 on Windows.
+Keep the same shell through tagging so `version` and `bundle` stay set.
 
 ## Contents
 
@@ -75,28 +79,49 @@ to a regular one. You don't need a PyPI API token for subsequent releases.
 
 ### 3. Prepare the version
 
-Choose a version that hasn't appeared on [PyPI](https://pypi.org/project/semagentic/#history).
-The examples use `0.1.0rc1` for the first candidate and `0.1.0` for the
-stable release. Substitute your new version when repeating these steps.
+Check [PyPI history](https://pypi.org/project/semagentic/#history) and
+[GitHub tags](https://github.com/semagentic/semagentic/tags). Choose an
+unused version. Here are examples of the version and tag formats.
 
-```bash
-version=0.1.0rc1
-```
+| Release | `__version__` | Git tag |
+| --- | --- | --- |
+| Candidate | `0.1.0rc2` | `v0.1.0rc2` |
+| Stable | `0.1.0` | `v0.1.0` |
+| Patch | `0.1.1` | `v0.1.1` |
 
-#### Create the release branch
-
-Start a branch from an up-to-date `main`. Review any pending changes first.
+Start with a clean checkout. Update `main` and check the current version.
 
 ```bash
 git status --short
 git switch main
 git pull --ff-only
+python3 -c 'import semagentic; print(semagentic.__version__)'
+```
+
+If the printed version already matches your target, go to
+[step 4](#4-build-and-test-the-merged-commit). Otherwise, substitute your
+chosen version below, without the leading `v`, and create a branch.
+
+```bash
+version=0.1.0
 git switch -c "release/$version"
 ```
 
-Set `__version__` in [semagentic/__init__.py](../../semagentic/__init__.py)
-to the value of `version`. The wheel, documentation and chat protocol
-all use that value.
+In [`semagentic/__init__.py`](../../semagentic/__init__.py), set
+`__version__` to the same value. Leave `CHAT_PROTOCOL_VERSION` as shown.
+
+```python
+__version__ = "0.1.0"
+CHAT_PROTOCOL_VERSION = __version__
+```
+
+[Setuptools](../../pyproject.toml) and the [documentation builder](../site/build.py)
+read `__version__` directly. The relay and chat server use
+`CHAT_PROTOCOL_VERSION`. The [ZIP builder](../../sh/build/chat_server.py)
+embeds it in the standalone server, which supplies it to the browser.
+There are no other version numbers to edit.
+
+Review the one-line change, commit it and push the branch.
 
 ```bash
 git add semagentic/__init__.py
@@ -105,52 +130,76 @@ git commit -m "Prepare Semagentic $version"
 git push --no-follow-tags -u origin "release/$version"
 ```
 
-Open a pull request and merge it into `main`. Make sure any README updates
-you want published have also reached `main` before you build.
+Open a pull request and merge it into `main`. Include any changes to the
+[PyPI description](pypi.md) before building. Merging the version change
+triggers the separate [documentation workflow](../../.github/workflows/docs.yml).
+Package publication waits for the tag in step 5.
 
 ### 4. Build and test the merged commit
 
-Pull the merge and run the [test suite](../../README.md#running-tests).
-Check that the working tree is clean. The bundle builder exports `HEAD`
-and ignores uncommitted changes.
+#### Confirm the version on main
+
+Read the version from the merged code and check the proposed tag.
 
 ```bash
 git switch main
 git pull --ff-only
 git status --short
-.venv/bin/python -m pytest -rs
+version=$(python3 -c 'import semagentic; print(semagentic.__version__)')
+echo "Testing Semagentic $version for tag v$version"
 ```
 
-Resolve failures and review skipped tests before continuing. Check
-[Docker and uv](build.md#before-you-start) on the test machine. Choose
-a new or empty output folder for each build.
+Check that `git status --short` printed nothing and the version is the one
+you intend to publish. The [bundle builder](../../sh/build/build.sh) exports
+`HEAD` and ignores uncommitted changes.
+
+#### Run the tests
+
+Follow the [test setup](../../README.md#running-tests), including Chromium
+and the development Docker images. Run the Python and JavaScript suites
+with the project's virtual environment and Node.js.
+
+```bash
+.venv/bin/python -m pytest -rs
+node --test tests/*.js
+```
+
+Resolve failures and review skipped tests before continuing.
+
+#### Build a local test bundle
+
+Check [Docker and uv](build.md#before-you-start) on the build and test
+machines. The commands below use the local Docker platform and create a
+fresh output folder for each build.
 
 ```bash
 platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
 echo "$platform"
-output="$HOME/semagentic-test-$version"
+output=$(mktemp -d "$HOME/semagentic-test-$version.XXXXXX")
 ```
 
-**Choose one build.** For a single test machine, use its Docker platform
-(`linux/arm64` or `linux/amd64`). The bundle goes directly into `$output`.
+**Choose one build.** To test locally, build for the platform printed
+above. To test on another machine, set `platform` to that machine's
+Docker platform (`linux/arm64` or `linux/amd64`) first.
 
 ```bash
-bash sh/build/build.sh "$platform" --out-dir "$output"
-bundle="$output"
+bash sh/build/build.sh "$platform" --out-dir "$output" && bundle="$output"
 ```
 
-For both platforms, build once and choose the matching subfolder on each
-test machine. This example selects ARM64. Use `linux-amd64` on x86-64.
+For both platforms, build once. Select the subfolder matching the local
+Docker platform, either `linux-arm64` or `linux-amd64`.
 
 ```bash
-bash sh/build/build.sh --all-platforms --out-dir "$output"
-bundle="$output/linux-arm64"
+bash sh/build/build.sh --all-platforms --out-dir "$output" &&
+bundle="$output/${platform/\//-}"
 ```
 
 Both subfolders contain the same wheel and `commit.txt`. Each has its own
 `images.tar`. The [build script](../../sh/build/build.sh) builds the runtime
 and proxy images first, then writes their local tags into the wheel's
-`semagentic/images.json`. No separate Docker build is needed.
+`semagentic/images.json`.
+
+#### Install and check the bundle
 
 Keep bundles on your own machines. To let others test, publish a candidate
 so they can also get the [Debian source](../../NOTICE.md#source-of-the-debian-packages).
@@ -172,16 +221,25 @@ project=$(mktemp -d "$HOME/semagentic-local.XXXXXX")
 "$cli" init "$project" && "$cli" serve "$project"
 ```
 
-Open the full URL printed by `serve`. [Create a task and start a chat](../user/users.md#start-your-first-chat).
-Check that the model replies. Stop with Ctrl-C, run `"$cli" serve "$project"`
-again and check that the task is still there. Stop the server and run
-`uv tool uninstall semagentic`. Keep the bundle for step 5.
+Open the full URL printed by `serve` and check the installed version.
+
+1. Under [System > Settings](../user/users.md#system-settings), confirm
+   **Semagentic version** matches `$version`.
+2. [Create a task and start a chat](../user/users.md#start-your-first-chat).
+   Check that the model replies. In the Chat viewer, click the sliders icon
+   to open [Chat settings](../user/users.md#using-the-chat-viewer). Confirm
+   **About** shows the same server version.
+3. Stop with Ctrl-C. Run `"$cli" serve "$project"` again and check that
+   the task is still there.
+4. Stop the server and run `uv tool uninstall semagentic`. Keep the tested
+   bundle for step 5.
 
 ### 5. Push the tag
 
-On the build machine, use the `bundle` from step 4. For a two-platform
-build, either platform's subfolder has the tested commit. Check the
-commit and version before tagging.
+On the build machine, use the `bundle` from step 4. If you opened another
+shell, set `bundle` to the folder containing the tested wheel and
+`commit.txt`, and set `version` to the tested version without `v`.
+Check the commit and version before tagging.
 
 ```bash
 commit=$(cat "$bundle/commit.txt")
@@ -190,16 +248,20 @@ git show "$commit:semagentic/__init__.py" | grep '^__version__ = '
 echo "v$version"
 ```
 
-**Pushing the tag starts publication**, even for a candidate. The commands
-below check that the bundle contains the requested version's wheel and
-that the tested commit is on `origin/main`. They push only the new tag.
-If a check fails, stop and verify the version, bundle and branch.
+For `__version__ = "0.1.0"`, the tag must be `v0.1.0`. Check the wheel and
+confirm the tested commit is on `origin/main`, then create the tag locally.
+**Stop if any command fails**, including if the tag already exists.
 
 ```bash
 test -f "$bundle/semagentic-$version-py3-none-any.whl" &&
 git fetch origin main &&
 git merge-base --is-ancestor "$commit" origin/main &&
-git tag -a "v$version" "$commit" -m "Semagentic $version" &&
+git tag -a "v$version" "$commit" -m "Semagentic $version"
+```
+
+**The next command starts publication.** Push only the tag you just created.
+
+```bash
 git push --no-follow-tags origin "refs/tags/v$version"
 ```
 
@@ -216,8 +278,8 @@ and select the run for your tag. Wait for both jobs to pass.
    proxy by digest in the wheel, checks the installed CLI and uploads
    only the wheel to PyPI. Your local bundle stays on your machine.
 2. **`website-chat`** attaches `semagentic-chat-server-<version>.zip` to the
-   GitHub Release. It creates the release if necessary and marks candidates
-   as pre-releases. Only this job needs `contents: write`.
+   GitHub Release. If it creates the release, it marks any tag outside
+   the `vMAJOR.MINOR.PATCH` format as a pre-release.
 
 If the run fails, read the failing step's log.
 
@@ -232,10 +294,10 @@ If the run fails, read the failing step's log.
 
 ### 7. Make the image packages public
 
-Do this once for each new package. On the
-[organization's Packages page](https://github.com/orgs/semagentic/packages),
-open **Package settings > Danger Zone > Change visibility** for each of
-the following packages.
+Skip to [step 8](#8-check-the-public-install) if all three packages are
+already public. On the [organization's Packages page](https://github.com/orgs/semagentic/packages),
+open **Package settings > Danger Zone > Change visibility** for each
+package that still needs public access.
 
 | Package | Purpose |
 | --- | --- |
@@ -256,7 +318,7 @@ The existing tags become accessible without rebuilding or republishing.
 ### 8. Check the public install
 
 Use a machine signed out of GHCR. Set `version` to the version you just
-published, for example `version=0.1.0rc1`. Check all three image indexes.
+published, for example `version=0.1.0`. Check all three image indexes.
 
 ```bash
 for image in runtime proxy gpl-source; do
@@ -284,8 +346,8 @@ project=$(mktemp -d "$HOME/semagentic-public.XXXXXX")
 
 Confirm the version in `uv tool list`. With the default proxy, `serve`
 downloads the runtime and proxy images if Docker doesn't already have
-them. Repeat the chat and restart checks from step 4. Test on Linux x86-64,
-Linux ARM64, macOS on Apple silicon and Windows through WSL 2.
+them. Repeat the [version, chat and restart checks](#install-and-check-the-bundle)
+on Linux x86-64, Linux ARM64, macOS on Apple silicon and Windows through WSL 2.
 
 Check the [PyPI description](https://pypi.org/project/semagentic/) and its
 links. Download the website ZIP for your tag from
@@ -301,20 +363,14 @@ python3 -m zipfile -e "semagentic-chat-server-$version.zip" "$site" &&
 
 ### 9. Publish the stable release
 
-After the candidate passes, return to the checkout. For the first stable
-release, set the new version.
+If you just published a stable version, go to [step 10](#10-finish-the-release-notes).
 
-```bash
-version=0.1.0
-```
+After a candidate passes, repeat [steps 3–8](#3-prepare-the-version) with
+the stable version. For example, change `__version__` from `"0.1.0rc2"` to
+`"0.1.0"`, merge, build and test a fresh bundle, then tag its commit as
+`v0.1.0`. Leave the candidate's tag in place.
 
-Return to [Create the release branch](#create-the-release-branch) in step 3
-and continue through step 8 with the stable value of `version`. Update
-`__version__`, merge, build a fresh bundle and tag its tested commit
-as `v0.1.0`. Leave the candidate's tag in place. Skip the one-time setup
-for existing packages.
-
-If the candidate needs a fix, test another candidate such as `0.1.0rc2`
+If the candidate needs a fix, test another candidate such as `0.1.0rc3`
 before releasing `0.1.0`. After `0.1.0` is published, release a fix as
 `0.1.1`.
 

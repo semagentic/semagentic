@@ -113,7 +113,7 @@ def chapters(source, directory):
         preface = preface.partition("**How this document relates")[0] + (
             "Start with [the boundaries around each agent](#1-the-one-idea) or "
             "explore the [process topology](#3-process-topology). "
-            "See [Designed, not built](#91-designed-not-built) for planned features."
+            "Before deployment, review [what the admin must trust](#91-what-the-admin-must-trust)."
         )
     overview = Page(source, Path(directory, "index.md"), preface.rstrip() + "\n\n")
     pages = [overview]
