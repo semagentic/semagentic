@@ -5,7 +5,7 @@
 <rect x="200" y="20" width="320" height="70" rx="6" fill="#ffffff" stroke="#9a958c"/>
 <text x="360" y="42" font-size="12" font-weight="bold" fill="#1a1a1a" text-anchor="middle">supervisor</text>
 <text x="360" y="60" font-size="10.5" fill="#767676" text-anchor="middle">copies outbox → queue/ → inbox</text>
-<text x="360" y="76" font-size="10.5" fill="#767676" text-anchor="middle">the only process that holds two workspaces</text>
+<text x="360" y="76" font-size="10.5" fill="#767676" text-anchor="middle">delivers messages on declared connections</text>
 
 <!-- sandboxes -->
 <g fill="none" stroke="#b4532a" stroke-width="2">
@@ -18,7 +18,7 @@
 </g>
 <g font-size="10.5" fill="#767676">
 <text x="40" y="188">faces the chat · tools: Emit</text>
-<text x="422" y="188">tools: Read, Emit</text>
+<text x="422" y="188">tools: DocumentSearch, Emit</text>
 </g>
 
 <!-- workspaces and their mailboxes -->
@@ -75,10 +75,10 @@
 <!-- the path that does not exist -->
 <path d="M 314 318 H 406" stroke="#9a958c" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/>
 <text x="360" y="323" font-size="18" fill="#b4532a" text-anchor="middle">×</text>
-<text x="360" y="362" font-size="10.5" fill="#767676" text-anchor="middle">no route between sandboxes — separate networks (§1.5)</text>
+<text x="360" y="362" font-size="10.5" fill="#767676" text-anchor="middle">the managed proxy uses separate task networks (§1.5)</text>
 
 <g font-size="11.5" fill="#1a1a1a">
 <text x="24" y="398"><tspan font-weight="bold">Authority does NOT cross</tspan> — the concierge never gains the ledger or the bookkeeper's tools.</text>
-<text x="24" y="418"><tspan font-weight="bold">Information DOES cross</tspan> — it now holds a figure from a file it cannot read. That is the confused deputy.</text>
+<text x="24" y="418"><tspan font-weight="bold">Information DOES cross</tspan> — the concierge learns the balance. Check who may receive that answer.</text>
 </g>
 </svg>

@@ -1,10 +1,11 @@
 """Tests for the standalone docs build. No application or Zensical install required."""
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
-pytest.importorskip("tomllib", reason="The documentation builder requires Python 3.11 or newer")
+tomllib = pytest.importorskip("tomllib", reason="The documentation builder requires Python 3.11 or newer")
 
 from docs.site import build
 from docs.site.check import check_site
@@ -68,20 +69,37 @@ def test_architecture_chapters_link_to_sections_and_figures(tmp_path):
     build.stage(tmp_path)
     docs = tmp_path / "docs"
     architecture = docs / "architecture"
-    config = (tmp_path / "zensical.toml").read_text()
-    assert (architecture / "index.md").exists()
+    nav = tomllib.loads((tmp_path / "zensical.toml").read_text())["project"]["nav"]
+    pages = [docs / path for section in nav for path in section.get("Architecture", [])]
+    overview, *chapters = pages
+    assert overview == architecture / "index.md"
+    assert set(pages) == set(architecture.glob("*.md"))
     assert not (architecture / "contents.md").exists()
-    for number in range(1, 10):
-        (chapter,) = architecture.glob(f"{number}-*.md")
-        assert f'"architecture/{chapter.name}"' in config
-    first = (architecture / "1-the-one-idea.md").read_text()
-    assert "](../guide/chat-server.md#built-in-hosting)" in first
-    assert "[§7.5](7-mechanisms-in-outline.md#75-tool-gateway)" in first
-    assert "describes it in full" not in first
-    assert "[channels](../guide/channels.md#channels)" in (architecture / "6-packaging-and-distribution.md").read_text()
-    assert "`![Day 1 route](media/day1.png)`" in (architecture / "7-mechanisms-in-outline.md").read_text()
+    assert [int(page.stem.partition("-")[0]) for page in chapters] == list(range(1, 10))
+
+    sections = set()
+    assets = set()
+    for page in pages:
+        for href in build.LINK.findall(build.CODE.sub("", page.read_text())):
+            link = urlsplit(href)
+            if link.scheme or link.netloc:
+                continue
+            target = (page.parent / link.path).resolve() if link.path else page
+            assert target.is_file(), (page, href)
+            if link.fragment:
+                assert link.fragment in build.heading_slugs(target.read_text()), (page, href)
+                if target != page:
+                    sections.add((page, target))
+            if target.parent == docs / "assets":
+                assets.add(target)
+
+    assert any(source == overview and target in chapters for source, target in sections)
+    assert any(source in chapters and target in chapters for source, target in sections)
+    assert any(target.parent == docs / "guide" for _, target in sections)
     for figure in build.FIGURES:
-        assert (docs / "assets" / figure.name).read_bytes() == (build.ROOT / figure).read_bytes()
+        asset = docs / "assets" / figure.name
+        assert asset in assets
+        assert asset.read_bytes() == (build.ROOT / figure).read_bytes()
 
 
 def test_internal_guides_and_standalone_server_stay_private(tmp_path):
@@ -94,6 +112,7 @@ def test_internal_guides_and_standalone_server_stay_private(tmp_path):
         assert not list(docs.rglob(name))
     assert not (docs / "assets/02-repo-mapping.svg").exists()
     assert not list(docs.rglob("custom-bubble*"))
+    assert not list(docs.rglob("open_issues.cmd"))
     assert not list(docs.rglob("*.zip"))
     assert not list(docs.rglob("*.py"))
     assert not list(docs.rglob("*.js"))
