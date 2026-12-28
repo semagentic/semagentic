@@ -32,21 +32,10 @@ jobs:
       - name: Check the tag matches the package version
         run: |
           python - <<'PY'
-          import os, re, tomllib
-          tag = os.environ["VERSION"].removeprefix("v")
-          with open("pyproject.toml", "rb") as fh:
-              project = tomllib.load(fh)["project"]["version"]
-          with open("semagentic/__init__.py", encoding="utf-8") as fh:
-              package = re.search(r'__version__ = "([^"]+)"', fh.read()).group(1)
-          # The chat server and its page speak the chat server protocol of the
-          # release they ship in, so they carry its version too.
-          with open("chat_serv/core/app.py", encoding="utf-8") as fh:
-              server = re.search(r'PROTOCOL_VERSION = "([^"]+)"', fh.read()).group(1)
-          with open("chat_serv/shared/semagentic-chat.js", encoding="utf-8") as fh:
-              page = re.search(r'const PROTOCOL_VERSION = "([^"]+)"', fh.read()).group(1)
-          if not tag == project == package == server == page:
-              raise SystemExit(f"tag {tag}, pyproject.toml {project}, __version__ {package}, "
-                               f"chat_serv/core/app.py {server} and semagentic-chat.js {page} differ")
+          import os
+          from semagentic import __version__
+          if os.environ["VERSION"] != f"v{__version__}":
+              raise SystemExit(f"Expected release tag v{__version__}")
           PY
 
       - name: Build and check the standalone website download

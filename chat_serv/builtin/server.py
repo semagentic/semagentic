@@ -104,19 +104,23 @@ class BuiltinServer(ChatServer):
     public = ""
     require_signin = False
 
-    def __init__(self, config, store, *, interactive_maps=False, task_name="", voice=None):
+    def __init__(self, config, store, *, interactive_maps=False, task_name="", voice=None, semagentic_version=""):
         super().__init__(config, store)
         self.interactive_maps = interactive_maps
         self.task_name = task_name
+        self.semagentic_version = semagentic_version
         self.voice = voice
         self.calls = Calls(self) if voice else None
         self.content = ContentRequests()
 
     def _session(self, account, headers):
-        return _json(200, {"account": account, "task_name": self.task_name, "capabilities": {
-            "images": True, "interactive_maps": self.interactive_maps,
-            **({"voice": self.voice} if self.voice else {}),
-        }}, headers)
+        return _json(200, {
+            "account": account, "task_name": self.task_name, "semagentic_version": self.semagentic_version,
+            "capabilities": {
+                "images": True, "interactive_maps": self.interactive_maps,
+                **({"voice": self.voice} if self.voice else {}),
+            },
+        }, headers)
 
     def _content_owner(self, environ, key):
         chat, _ = self._visitor_chat(environ, self._identity(environ))
@@ -345,7 +349,7 @@ def main():
         return
     app = BuiltinServer(Config(database=store.path, prefix=options["prefix"]), store,
                         interactive_maps=options.get("interactive_maps", False), task_name=options.get("task_name", ""),
-                        voice=options.get("voice"))
+                        voice=options.get("voice"), semagentic_version=options.get("semagentic_version", ""))
     app.require_signin = options["require_signin"]
     with (_Server("/links/relay.sock", _Handler) as relay,
           _Server("/links/visitor.sock", _Handler) as visitor,

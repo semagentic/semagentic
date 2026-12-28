@@ -35,6 +35,30 @@ def editor():
             yield page
 
 
+def test_system_settings_show_the_connected_server_version_before_workflow_start(editor, monkeypatch):
+    from semagentic import __version__
+    from semagentic.root.project import claim_first_attach
+    from test_session_lifetime import _Server
+
+    claim_first_attach()
+    monkeypatch.setattr("semagentic.root.server.egress_proxy_for", lambda: None)
+    srv = _Server(monkeypatch)
+    try:
+        editor.goto(srv.listener.url)
+        editor.locator("#gate").wait_for(state="hidden", timeout=5000)
+        system = editor.locator("#sbSystem")
+        assert system.get_by_text("About", exact=True).count() == 0
+        system.get_by_text("Settings", exact=True).click()
+        panel = editor.locator("#detailPanel")
+        assert panel.get_by_text("Semagentic version", exact=True).is_visible()
+        assert panel.get_by_text(__version__, exact=True).is_visible()
+        keys = panel.locator(".settings-key").all_inner_texts()
+        assert [key.strip() for key in keys[:4]] == ["Project", "Semagentic version", "Theme", "History policy"]
+    finally:
+        editor.close()
+        srv.stop()
+
+
 def test_visitor_account_selection_excludes_external_identities(editor):
     page = editor
     page.evaluate("""() => {

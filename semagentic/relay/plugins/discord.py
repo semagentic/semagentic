@@ -13,6 +13,7 @@ import unicodedata
 from typing import Callable, List, Optional
 from urllib.parse import urlsplit
 
+from ... import __version__
 from ...graph.media import IMAGE_EXTENSIONS
 from ...runtime.errors import ProviderError, ProviderStatusError
 from ..channel_ws import ChannelSocket
@@ -24,7 +25,7 @@ DISCORD_API = "https://discord.com/api/v10"
 GATEWAY_URL = "wss://gateway.discord.gg"
 GATEWAY_QUERY = "/?v=10&encoding=json"
 # Discord refuses REST requests that do not name a bot library this way.
-USER_AGENT = "DiscordBot (https://github.com/semagentic/semagentic, 0.1.0)"
+USER_AGENT = f"DiscordBot (https://github.com/semagentic/semagentic, {__version__})"
 
 # Direct messages, and messages in servers the bot is a member of. Neither is
 # privileged. Without the privileged MESSAGE_CONTENT intent Discord sends the

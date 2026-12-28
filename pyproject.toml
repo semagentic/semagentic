@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "semagentic"
-version = "0.1.0rc2"
+dynamic = ["version"]
 description = "Agentic workflow harness designed for agent security and AI safety."
 readme = "docs/build/pypi.md"
 requires-python = ">=3.10"
@@ -40,6 +40,9 @@ test = [
 
 [project.scripts]
 semagentic = "semagentic.root.server:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "semagentic.__version__"}
 
 [tool.setuptools]
 packages = [

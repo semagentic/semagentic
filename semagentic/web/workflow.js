@@ -6103,8 +6103,7 @@ function wireAllowlistCard() {
  *
  * The theme row is this browser's rather than the install's. Two tabs on two
  * machines may disagree about it without the supervisor arbitrating, so it
- * stays in `localStorage`. Every other row is the supervisor's, saved as it is
- * changed.
+ * stays in `localStorage`. The supervisor saves the other editable settings.
  */
 function renderSystemSettingsPanel(panel) {
   const settings = systemSettings();
@@ -6112,14 +6111,16 @@ function renderSystemSettingsPanel(panel) {
     panelHeader("settings", "System settings") +
     '<div class="dt-body">' +
     '<div class="panel-card">' +
+    '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Project</span>" +
+    '<span class="settings-val mono" id="sysWorkspace">—</span></div>' +
+    '<div class="settings-row"><span class="settings-key">' + icon("box") + " Semagentic version</span>" +
+    '<span class="settings-val mono">' + esc(session.semagenticVersion || "Unavailable") + "</span></div>" +
     '<div class="settings-row"><label class="settings-key" for="sysTheme">' + icon("eye-check") + " Theme</label>" +
     '<span class="settings-val"><select class="settings-input" id="sysTheme">' +
     '<option value="system">System — follow this device</option>' +
     '<option value="light">Light</option>' +
     '<option value="dark">Dark</option>' +
     "</select></span></div>" +
-    '<div class="settings-row"><span class="settings-key">' + icon("folder") + " Project</span>" +
-    '<span class="settings-val mono" id="sysWorkspace">—</span></div>' +
     '<div class="settings-row"><label class="settings-key" for="sysHistoryPolicy">' + icon("history") + " History policy</label>" +
     '<span class="settings-val"><select class="settings-input" id="sysHistoryPolicy">' +
     '<option value="compaction"' + (historyPolicy() === "compaction" ? " selected" : "") + ">Compact — summarize chat history when overflow</option>" +
@@ -6189,10 +6190,7 @@ function renderSystemSettingsPanel(panel) {
   saveOnChange("sysAutoSave", "auto_save_interval_seconds", (f) => Number(f.value));
   saveOnChange("sysRetainRuns", "audit_mode", (f) => f.checked);
 
-  // The one fact only the supervisor holds: which project folder it serves —
-  // the workflow, the sources, and the state folder with every node's
-  // workspace. Reported when this page attached, so it is here whether or not
-  // a session has ever started.
+  // The project folder and server version are available as soon as the editor attaches.
   document.getElementById("sysWorkspace").textContent = projectFolder() || "not connected";
   // Named in the warning as well as in the row above it: the folder a button
   // empties is the one thing the admin has to recognise before pressing it.

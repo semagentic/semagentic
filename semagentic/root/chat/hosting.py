@@ -20,6 +20,7 @@ import chat_serv
 from chat_serv.core.app import check_public_url
 from chat_serv.sharing.provider import SharingError, SharingProvider, client_directory
 
+from ... import __version__
 from ...constants import AGENT_RUNTIME_IMAGE
 from ...graph import confined
 from ...home import instance_id, project_root
@@ -239,7 +240,7 @@ class BuiltinChat:
             self.process = subprocess.Popen(_container_command("--name", container, *sockets),
                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
             self._command(prefix=self.prefix, require_signin=require_signin, interactive_maps=interactive_maps,
-                          task_name=task_name, voice=voice)
+                          task_name=task_name, voice=voice, semagentic_version=__version__)
             if desktop:
                 for endpoint in ("visitor", "public", "relay"):
                     self.bridges.append(_DesktopSocket(links, container, endpoint, voice=bool(voice)))

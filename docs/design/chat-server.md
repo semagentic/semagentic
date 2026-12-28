@@ -139,7 +139,10 @@ handles account changes across tabs and mounts content handlers according
 to the session response's `capabilities`. At startup root passes the name
 of the task with the workflow's single open input to the built-in server.
 The session response includes this `task_name` for the labels on live,
-replayed and copied replies. The browser stores only validated
+replayed and copied replies. Root also supplies its package version at
+startup. The viewer reads `semagentic_version` from the session response
+for **Chat settings > About**. The chat protocol has its own version field.
+The browser stores only validated
 display preferences in a versioned local storage entry scoped by origin,
 project path and a digest of the account ID or the guest profile. Storage
 failure leaves in-memory preferences usable.
@@ -165,6 +168,8 @@ requests. The viewer passes the last opaque `activity` ID on its chat poll
 so a change can wake it without advancing the message cursor. Calls use
 the calling tab's WebSocket instead. Neither path adds a message to SQLite.
 
+New maps open automatically in a visible tab unless the visitor selects
+**Open on click**. Replaying saved messages leaves their maps closed.
 The Chat viewer mounts one content pane and divider beside the chat.
 `viewer.js` owns positioning, resizing, fullscreen and the lifetime of the
 selected reply. The chat stays mounted throughout. Each renderer gets an

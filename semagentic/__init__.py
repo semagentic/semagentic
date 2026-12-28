@@ -23,10 +23,11 @@ The architecture mirrors the original engine:
   * ``cli``        — checking and running a graph.
 """
 
-__version__ = "0.1.0rc2"
+__version__ = "0.1.0"
+CHAT_PROTOCOL_VERSION = __version__
 
 # What this thing is called, where its version is. Both are the package's own
 # identity and the client prints them together.
 PRODUCT = "semagentic"
 
-__all__ = ["PRODUCT", "__version__"]
+__all__ = ["PRODUCT", "__version__", "CHAT_PROTOCOL_VERSION"]

@@ -42,15 +42,14 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
 from typing import Callable, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
+from .. import PROTOCOL_VERSION
 from .store import Row, Store
 
 
-# The standalone server ships without Semagentic. Its protocol version must
-# match the full release string. See "Versions" in docs/design/chat-server.md.
-PROTOCOL_VERSION = "0.1.0rc2"
 VERSION_HEADER = "HTTP_SEMAGENTIC_CHAT_SERVER"
 # MAJOR.MINOR.PATCH, and a pre-release or build part after it, such as ``0.1.0rc1``.
 _VERSION = re.compile(r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})[0-9A-Za-z.+-]{0,40}")
@@ -83,6 +82,12 @@ _REPLY_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _IMAGE_ROUTE = "/api/visitor/images/"
 _BASE64URL = re.compile(r"[A-Za-z0-9_-]+={0,2}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def chat_script() -> bytes:
+    """Serve the same versioned browser client in both hosting modes."""
+    script = Path(__file__).resolve().parents[1] / "shared" / "semagentic-chat.js"
+    return script.read_bytes().replace(b"__CHAT_PROTOCOL_VERSION__", PROTOCOL_VERSION.encode())
 
 
 @dataclass(frozen=True)

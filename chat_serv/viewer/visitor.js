@@ -92,7 +92,7 @@ function reload() {
 }
 
 async function start(client) {
-  const { host, root, actions, header, request, say, resizeInput } = client;
+  const { actions, header, request, say } = client;
   window.addEventListener("hashchange", () => {
     if (new URLSearchParams(location.hash.slice(1)).get("signin")) reload();
   });
@@ -120,7 +120,7 @@ async function start(client) {
   }
   const maps = session.capabilities?.interactive_maps === true;
   if (maps) viewer = createViewer(client);
-  settings = await preferences(host, root, actions, session.account, maps, resizeInput);
+  settings = await preferences(client, session, maps);
   if (session.capabilities?.voice) page.call = callControls(client, session.capabilities.voice);
   fetchContent = (id, signal) => request("GET", "/visitor/content/" + id, null, signal);
   return session.task_name;

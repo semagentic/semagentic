@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import re
+import runpy
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,11 +30,11 @@ FILES = (
 
 
 def build(out_dir: Path) -> Path:
-    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    match = re.search(r'^version = "([0-9][0-9A-Za-z.+-]*)"$', project, re.M)
-    if not match:
-        raise ValueError("Missing or invalid project version in pyproject.toml")
-    version = match[1]
+    release = runpy.run_path(str(ROOT / "semagentic" / "__init__.py"))
+    version = release["__version__"]
+    protocol = release["CHAT_PROTOCOL_VERSION"]
+    if not re.fullmatch(r"[0-9][0-9A-Za-z.+-]*", version):
+        raise ValueError("Invalid release version in semagentic/__init__.py")
     source = f"https://github.com/semagentic/semagentic/blob/v{version}/"
     out_dir.mkdir(parents=True, exist_ok=True)
     output = out_dir / f"semagentic-chat-server-{version}.zip"
@@ -44,13 +45,16 @@ def build(out_dir: Path) -> Path:
                 raise ValueError(f"Expected a regular file at {path}")
             name = path.relative_to(CHAT) if path.is_relative_to(CHAT) else Path(path.name)
             data = path.read_bytes()
-            if name.name == "README.md":
+            if name == Path("__init__.py"):
+                data = f"PROTOCOL_VERSION = {protocol!r}\n".encode()
+            elif name.name == "README.md":
                 data = data.replace(b"](../docs/", f"]({source}docs/".encode())
                 data = re.sub(rb"semagentic-chat-server-[0-9][\w.+-]*\.zip", output.name.encode(), data)
+                data = re.sub(rb"(Semagentic-Chat-Server: )[0-9][\w.+-]*", lambda m: m[1] + protocol.encode(), data)
+            elif name.name == "custom-bubble.html":
+                data = data.replace(b"__CHAT_PROTOCOL_VERSION__", protocol.encode())
             elif name.name == "NOTICE.md":
                 data = re.sub(rb"\]\((chat_serv/|sh/|docs/)", lambda m: b"](" + source.encode() + m[1], data)
-            if name.name in {"README.md", "custom-bubble.html"}:
-                data = re.sub(rb'(Semagentic-Chat-Server"?: "?)[0-9][\w.+-]*', lambda m: m[1] + version.encode(), data)
             # Fixed timestamps and modes keep builds independent of checkout metadata.
             entry = ZipInfo("chat_serv/" + name.as_posix())
             entry.create_system = 3

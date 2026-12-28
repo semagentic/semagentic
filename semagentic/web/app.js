@@ -887,6 +887,7 @@ async function enterApp() {
     setState("working", "attaching");
     const caughtUp = await conn.request("attach", { after: 0 });
     session.project = caughtUp.project || "";
+    session.semagenticVersion = caughtUp.semagentic_version;
     applySystemSettings(caughtUp.system_settings);
     restoreJobs(await conn.request("list_jobs", {}));
     refreshVisitorMemory();

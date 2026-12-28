@@ -1541,8 +1541,9 @@ above the message box. The status clears when the agent answers. Saved
 chats and clipboard copies omit it. You can review the model's thinking
 text and tool calls in the editor's [History](#history).
 
-Click **Open interactive map** in a reply to see the map on the left.
-During a voice call, look for the same button in the written reply.
+By default, new interactive maps open on the left while the chat tab is
+visible. To reopen a map, click **Open interactive map** in the written
+reply, including during a voice call.
 The agent cannot see whether your browser opened the map.
 On a phone in portrait orientation, the map opens above the conversation.
 You can [explore the map](#interactive-maps-from-mcp-servers) while you type
@@ -1556,14 +1557,20 @@ stay in the box until you send them during a call. Once you start a call,
 the button changes to **Hang up**. Press it to stop the microphone and
 end the conversation.
 
-![Chat viewer with green circles around the account ID alex at the upper left, Sign out and the clipboard icon at the upper right, and End this chat below the message box.](images/chat_visitor.jpg)
+![Chat viewer. Green circles highlight alex at the upper left and End this chat below the message box. The upper-right circle contains Sign out, the clipboard icon, and the sliders icon for Chat settings.](images/chat_visitor.jpg)
+
+Click the sliders icon in the upper right to open **Chat settings**.
+Choose the appearance, text size, spacing and what **Enter** does.
+The **About** section shows the version of the Semagentic server hosting
+the chat.
+
+![Chat settings open in the Chat viewer. The sliders icon is circled in green. The dialog shows the chat and map controls and the Semagentic server version under About.](images/chat_settings.jpg)
 
 By default, **Enter** sends a message and **Shift+Enter** starts a new line.
-Use the sliders icon for **Chat settings**. Choose appearance, text size,
-spacing and whether **Enter** sends or starts a new line. The up-arrow
-button always sends. On interactive channels you can choose map size and
-whether new maps open automatically in the visible tab. Reopening a chat
-leaves saved maps closed. **Reset settings** restores the defaults.
+The up-arrow button always sends. To choose when to load each map, set
+**Interactive maps** to **Open on click**. Saved maps stay closed when
+you reopen a chat.
+**Reset settings** restores the defaults.
 
 Preferences stay in this browser for this address, project and account or
 guest profile. A different sharing address or local port has its own settings.
@@ -2726,11 +2733,12 @@ Send this message in the Chat viewer.
 > Show me the driving route from the Ferry Building to the Palace of Fine Arts in San Francisco.
 
 The [approved Mapbox tools](#tool-permissions) run without another prompt.
-Look for **Interactive Mapbox map** below the route summary from **navigator**.
+The map opens beside the chat by default. If it’s closed, click
+**Open interactive map** below the route summary from **navigator**.
 
 ![Chat viewer with Open interactive map circled below the route summary from navigator](images/map_navigator_prompt.jpg)
 
-Click **Open interactive map**. The map opens beside the chat. Drag to pan, zoom in to inspect a street,
+Drag to pan, zoom in to inspect a street,
 or click a marker to identify a stop. Click the route line to see its
 distance and driving time. **Fit map** brings the whole route back into view.
 
@@ -2749,9 +2757,9 @@ to return to chat alone. Your draft and any voice call stay active.
 
 ![Chat viewer on a phone with the map above the conversation and a horizontal divider for resizing](images/map_navigator_mobile.jpg)
 
-To open new maps automatically, click the sliders icon for
-[Chat settings](#using-the-chat-viewer) and set **Interactive maps** to
-**Open automatically**. Choose **Standard** or **Large** under **Map size**.
+In [Chat settings](#using-the-chat-viewer), **Interactive maps** defaults
+to **Open automatically**. Choose **Open on click** to wait until you select
+a map. Choose **Standard** or **Large** under **Map size**.
 These preferences stay in your browser. Saved maps start closed
 when you return to a chat.
 
@@ -2980,7 +2988,7 @@ project options to `<project>/system/settings.yaml`, independently of
 save, including during autosave, the editor copies **History policy** into
 each task's configuration in `workflow.yaml`.
 
-![Example System settings panel showing theme, history policy, proxy, logging, autosave, and Danger zone controls](images/system_settings.jpg)
+![System settings with Project and Semagentic version above Theme and History policy, followed by proxy, logging, autosave, and Danger zone controls](images/system_settings.jpg)
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -2991,8 +2999,12 @@ each task's configuration in `workflow.yaml`.
 | **Autosave interval** | 5 seconds | Set how often the editor checks for workflow changes to save. Enter a positive whole number of seconds. |
 | **Audit mode** | Off | Turn on to write an audit log for each conversation and keep its files and logs after it leaves the saved list. See [Audit mode](#audit-mode). |
 
-**Project** shows the folder the editor is connected to. Under **Danger zone**,
-use **Manage secrets** to store API keys and channel tokens. See [Secrets](#secrets).
+In **System > Settings**, **Project** shows the folder the editor is connected
+to. **Semagentic version** shows the version running on the server, even
+when the workflow is stopped.
+
+Under **Danger zone**, use **Manage secrets** to store API keys and channel
+tokens. See [Secrets](#secrets).
 
 #### Project reset
 

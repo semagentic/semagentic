@@ -34,6 +34,7 @@ import threading
 import uuid
 from typing import Any, Callable, List, Optional
 
+from .. import __version__
 from ..graph.problems import problem_details
 from ..logger import log_fatal, now_stamp, write_entry
 from ..runtime.errors import EXIT_FATAL, EXIT_OK, EigenError, error_code
@@ -706,6 +707,7 @@ class Dispatcher:
                             "workflow_run_id": self._workflow_run_id,
                             "workflow_status": self._workflow_status,
                             "workflow_events": self._workflow_transcript[after:],
+                            "semagentic_version": __version__,
                             # Which project this is, and the state folder in
                             # it. A client that has just
                             # attached is entitled to know which project it is

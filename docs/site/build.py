@@ -7,6 +7,7 @@
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -14,8 +15,6 @@ import tempfile
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
-
-import tomllib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -60,7 +59,7 @@ EXAMPLES = {
     Path("semagentic/known_models.yaml"),
     Path("sh/serve_qwen3_6_35b.sh"),
 }
-VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+VERSION = runpy.run_path(str(ROOT / "semagentic" / "__init__.py"))["__version__"]
 # Only rewrite prose. Code samples include both headings and example image links.
 FENCE = r"^ *```[^\n]*\n.*?^ *``` *$"
 HEADING = re.compile(FENCE + r"|^(#{1,6}) ([^\n]+)$", re.MULTILINE | re.DOTALL)

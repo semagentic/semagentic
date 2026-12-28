@@ -92,13 +92,13 @@ the visitor’s view. Type this message.
 > Show me the driving route from the Ferry Building to the Palace of
 > Fine Arts in San Francisco.
 
-Look for a distance and estimated driving time. Under the reply,
-find **Open interactive map**.
+Look for a distance and estimated driving time. The map opens beside the
+conversation by default. If it’s closed, click **Open interactive map**
+under the reply.
 
 ![The reply gives a driving estimate with Open interactive map below it.](../../docs/user/images/map_navigator_prompt.jpg)
 
-Click the button. The map opens beside your conversation. Click the
-route line to see its distance and time, zoom in on the destination,
+Click the route line to see its distance and time, zoom in on the destination,
 then click **Fit map** to see the whole drive.
 
 ![The route between the Ferry Building and the Palace of Fine Arts beside the conversation.](../../docs/user/images/map_navigator_chat.jpg)
@@ -113,7 +113,7 @@ Keep this chat open so Navigator has the original route. Ask a follow-up.
 > Can we stop at Fort Mason on the way? How much driving time would that add?
 
 If Navigator asks which part of Fort Mason, give it a specific entrance
-or landmark. Open the new map, check the stop and compare the estimate
+or landmark. Check the stop on the new map and compare the estimate
 with the first reply. The driving time excludes the time you spend there.
 
 Now ask for something you could send to your friend.

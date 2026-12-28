@@ -19,7 +19,7 @@ from wsgiref.simple_server import make_server
 import pytest
 
 from chat_serv.builtin.server import BuiltinServer, BuiltinStore, public_app
-from chat_serv.core.app import Config, HttpError
+from chat_serv.core.app import Config, HttpError, PROTOCOL_VERSION
 from chat_serv.core.store import _hash
 from chat_serv.sharing import cloudflare
 from semagentic.constants import AGENT_RUNTIME_IMAGE
@@ -392,6 +392,40 @@ def test_chat_control_waits_for_the_complete_acknowledgement(ending):
             assert failed.value.code == "supervisor.builtin_chat.no_response"
 
 
+def test_viewer_about_shows_the_host_version_and_preserves_the_draft(docker_chat, monkeypatch):
+    playwright = pytest.importorskip("playwright.sync_api")
+    version = "1.2.3rc4"
+    monkeypatch.setattr(builtin_chat, "__version__", version)
+    chat = BuiltinChat(sharing_provider())
+    listener = SupervisorListener("127.0.0.1:0", visitor_handler=chat.visitor_response)
+    try:
+        chat.start()
+        with playwright.sync_playwright() as api:
+            if not Path(api.chromium.executable_path).exists():
+                pytest.skip("Chromium is not installed")
+            with api.chromium.launch() as browser:
+                page = browser.new_page(viewport={"width": 360, "height": 640})
+                page.set_default_timeout(5000)
+                page.goto(f"http://127.0.0.1:{listener.port}" + chat.url)
+                draft = page.get_by_role("textbox", name="Message")
+                draft.fill("Keep this draft")
+                settings = page.get_by_role("button", name="Chat settings")
+                settings.click()
+                dialog = page.get_by_role("dialog", name="Chat settings")
+                about = dialog.get_by_role("region", name="About")
+                assert version in about.inner_text()
+                dialog.get_by_role("combobox", name="Appearance").select_option("dark")
+                dialog.get_by_role("button", name="Reset settings").click()
+                assert version in about.inner_text()
+                page.keyboard.press("Escape")
+                assert not dialog.is_visible()
+                assert settings.evaluate("button => button.matches(':focus')")
+                assert draft.input_value() == "Keep this draft"
+    finally:
+        listener.close()
+        chat.close()
+
+
 def test_local_chat_is_anonymous_without_signing_out_another_tab(docker_chat):
     playwright = pytest.importorskip("playwright.sync_api")
     chat = BuiltinChat(sharing_provider())
@@ -513,7 +547,7 @@ def test_prepare_remote_links_before_workflow_start(docker_chat, monkeypatch, me
             try:
                 path = urlsplit(url).path
                 headers = {"Host": urlsplit(url).hostname, "Origin": tunnel.url,
-                           "Content-Type": "application/json", "Semagentic-Chat-Server": "0.1.0"}
+                           "Content-Type": "application/json", "Semagentic-Chat-Server": PROTOCOL_VERSION}
                 if signin:
                     code = urlsplit(signin).fragment.removeprefix("signin=")
                     client.request("POST", path + "api/visitor/session", json.dumps({"code": code}), headers)
@@ -567,7 +601,7 @@ def test_local_signin_works_while_a_tunnel_is_active(docker_chat, monkeypatch):
             try:
                 client.request("POST", chat.prefix + "/api/visitor/session", json.dumps({"code": code}),
                                {"Host": urlsplit(tunnel.url).hostname, "Origin": tunnel.url,
-                                "Content-Type": "application/json", "Semagentic-Chat-Server": "0.1.0"})
+                                "Content-Type": "application/json", "Semagentic-Chat-Server": PROTOCOL_VERSION})
                 return client.getresponse().status
             finally:
                 client.close()
@@ -1163,6 +1197,12 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                 page.goto(origin + url)
                 assert urlsplit(page.url).hostname.endswith(".localhost")
                 assert page.evaluate("fetch('/').then(r => r.status)") == 404
+                preferences = page.get_by_role("button", name="Chat settings")
+                maps = page.get_by_role("combobox", name="Interactive maps")
+                preferences.click()
+                assert maps.input_value() == "auto"
+                maps.select_option(label="Open on click")
+                page.get_by_role("button", name="Done").click()
                 message = page.get_by_role("textbox", name="Message")
                 if invite_only:
                     message.fill("hey")
@@ -1210,17 +1250,20 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                 copied = page.evaluate("window.copied")
                 assert "navigator" in copied and "mapbox://" not in copied and SECRET not in copied
                 assert reads == []
-                history = page.evaluate("""fetch('api/visitor/chat', {headers: {'Semagentic-Chat-Server': '0.1.0'}})
-                    .then(r => r.json())""")
+                history = page.evaluate("""version => fetch('api/visitor/chat',
+                    {headers: {'Semagentic-Chat-Server': version}}).then(r => r.json())""", PROTOCOL_VERSION)
                 assert "mapbox://" not in json.dumps(history)
                 assert tool not in json.dumps(history) and "Looking up" not in json.dumps(history)
                 key = history["items"][-1]["content"]["id"]
-                lookup = """key => fetch('api/visitor/content/' + key,
-                    {headers: {'Semagentic-Chat-Server': '0.1.0'}}).then(r => r.status)"""
+
+                def lookup(tab, path):
+                    return tab.evaluate("""([key, version]) => fetch('api/visitor/content/' + key,
+                        {headers: {'Semagentic-Chat-Server': version}}).then(r => r.status)""", [path, PROTOCOL_VERSION])
+
                 other = browser.new_page()
                 other.goto(origin + url)
-                assert other.evaluate(lookup, key) == 404
-                assert other.evaluate(lookup, key + "/tiles/streets/1/0/0") == 404
+                assert lookup(other, key) == 404
+                assert lookup(other, key + "/tiles/streets/1/0/0") == 404
                 other.close()
                 pane = page.get_by_role("region", name="Interactive map")
                 divider = page.get_by_role("separator", name="Resize viewer")
@@ -1259,13 +1302,18 @@ def test_map_playbook_in_the_chat_viewer(docker_chat, monkeypatch, local_relay, 
                 assert not page.locator("iframe").count() and not divider.count()
                 assert message.input_value() == "Can we stop along the way?"
                 page.reload()
+                preferences.click()
+                assert maps.input_value() == "manual"
+                page.get_by_role("button", name="Reset settings").click()
+                assert maps.input_value() == "auto"
+                page.get_by_role("button", name="Done").click()
                 button.click()
                 view.locator(".map-pin.end").wait_for()
                 assert set(labels.all_text_contents()) == {"navigator"}
                 page.get_by_role("button", name="End this chat").click()
                 page.locator("iframe").wait_for(state="detached")
-                assert page.evaluate(lookup, key) == 404
-                assert page.evaluate(lookup, key + "/tiles/streets/1/0/0") == 404
+                assert lookup(page, key) == 404
+                assert lookup(page, key + "/tiles/streets/1/0/0") == 404
                 assert len(reads) == 4
             command("stop_server", {})
             _close(tab)
