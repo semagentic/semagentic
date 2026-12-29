@@ -4236,6 +4236,14 @@ with document source references and omits task code bundles and their generated
 tool grants. `init --from` selects the importer by extension and also accepts
 standalone YAML project files with inline code.
 
+**The version is the Semagentic release that wrote the file.** The workflow
+writer uses `semagentic.__version__` for authored files, execution snapshots
+and embedded workflows. Both project exporters write that same value in
+the manifest. The file readers and the chat relay use the same
+`protocol_major` parser to check versions against the running release. The manifest and
+workflow can differ in minor or patch number. Loading leaves the source
+unchanged. Saving writes the running version.
+
 An archive is validated and its documents staged before `init` can clear an
 existing project. Code entries must match the manifest's code paths and document
 entries must belong to a source folder within a task in the workflow. Archive

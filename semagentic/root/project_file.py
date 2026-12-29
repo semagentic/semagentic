@@ -7,9 +7,10 @@ and ``docs/<task>/<source>/`` holds its documents. Light exports use standalone
 YAML without task code bundles or document files. The manifest has these sections::
 
     format: semagentic.project
-    version: 0.2
+    version: "0.1.0"
     workflow:              the workflow document with relative paths for code files
       format: semagentic.workflow
+      version: "0.1.0"
       ...
     channels:              what the admin set for the workflow's input channel
       telegram:
@@ -60,6 +61,7 @@ from typing import Any, Callable, Dict, Iterator, Tuple
 
 import yaml
 
+from .. import __version__, protocol_major
 from ..graph import confined
 from ..graph.rendering import RENDERINGS
 from ..graph.spec import GraphSpec, NodeSpec, valid_node_name
@@ -86,8 +88,6 @@ from ..supervisor.workspace import CODE_DIR, DOCS_DIR, read_graph
 from .sources import _file_parts, _plain_file_parts
 
 FORMAT = "semagentic.project"
-VERSION = 0.1
-ARCHIVE_VERSION = 0.2
 MANIFEST = "project.yaml"
 
 _KEYS = ("format", "version", "workflow", "channels", "mcp_servers")
@@ -126,7 +126,7 @@ def load_project_file(path) -> ProjectFile:
         raw = _load_yaml(Path(path).read_bytes(), str(path))
     except OSError as e:
         raise EigenError(f"could not read the project file at {path}: {e}", code="root.project_file.could_not_read_project")
-    _check_manifest(raw, str(path), VERSION)
+    _check_manifest(raw, str(path))
     return _project_from_manifest(raw, str(path))
 
 
@@ -137,14 +137,18 @@ def _load_yaml(data: bytes, where: str):
         raise EigenError(f"{where} is not valid YAML ({e})", code="root.project_file.not_valid_yaml") from e
 
 
-def _check_manifest(raw, where: str, expected_version: float) -> None:
+def _check_manifest(raw, where: str) -> None:
     if not isinstance(raw, dict):
         raise EigenError(f"{where} must hold a YAML object", code="root.project_file.must_hold_yaml_object")
     if raw.get("format") != FORMAT:
         raise EigenError(f"{where}: 'format' must be '{FORMAT}'", code="root.project_file.format_must")
     version = raw.get("version")
-    if version != expected_version:
-        raise EigenError(f"{where}: unsupported project file version {version!r}; expected {expected_version}", code="root.project_file.unsupported_project_file_version")
+    if protocol_major(version) != protocol_major(__version__):
+        raise EigenError(
+            f"{where}: unsupported project file version {version!r}; expected a full version "
+            f"with the same major number as Semagentic {__version__}",
+            code="root.project_file.unsupported_project_file_version",
+        )
     unknown = sorted(str(key) for key in raw if key not in _KEYS)
     if unknown:
         raise EigenError(f"{where}: this version does not know {', '.join(unknown)}", code="root.project_file.version_does_not_know")
@@ -170,13 +174,13 @@ def _without_code(node: NodeSpec) -> NodeSpec:
     return replace(node, code=None, config=config)
 
 
-def _project_manifest(project: ProjectFile, version: float, *, include_code: bool = True) -> dict:
+def _project_manifest(project: ProjectFile, *, include_code: bool = True) -> dict:
     graph = project.graph
     if not include_code:
         graph = replace(graph, nodes={name: _without_code(node) for name, node in graph.nodes.items()})
     return {
         "format": FORMAT,
-        "version": version,
+        "version": __version__,
         "workflow": document_from_graph(graph),
         "channels": {
             channel: _channel_document(project.channels[channel])
@@ -205,7 +209,7 @@ def _channel_document(settings: ChannelSettings) -> dict:
 
 def dump_project_file(project: ProjectFile, *, include_code: bool = True) -> str:
     """The standalone YAML project file."""
-    manifest = _project_manifest(project, VERSION, include_code=include_code)
+    manifest = _project_manifest(project, include_code=include_code)
     return yaml.safe_dump(manifest, sort_keys=False, allow_unicode=False, width=100)
 
 
@@ -291,7 +295,7 @@ def _read_project_archive(path: Path, documents: Path) -> ProjectFile:
             if manifest is None:
                 raise EigenError(f"{where}: the archive needs {MANIFEST}", code="root.project_file.missing_manifest")
             raw = _load_yaml(archive.read(manifest), f"{where}/{MANIFEST}")
-            _check_manifest(raw, where, ARCHIVE_VERSION)
+            _check_manifest(raw, where)
             _restore_code(raw["workflow"], archive, members, where)
             project = _project_from_manifest(raw, where)
             document_from_graph(project.graph)
@@ -352,7 +356,7 @@ def _write_project_archive(
     destination: Path,
     progress: Callable[[int, int], None] | None,
 ) -> None:
-    manifest = _project_manifest(project, ARCHIVE_VERSION)
+    manifest = _project_manifest(project)
     code_files = {}
     for node in manifest["workflow"]["nodes"]:
         code = node.get("code")

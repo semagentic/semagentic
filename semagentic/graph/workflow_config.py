@@ -9,12 +9,12 @@ from typing import Any
 
 import yaml
 
+from .. import __version__, protocol_major
 from ..runtime.errors import GraphError
 from .spec import Edge, GraphSpec, NodeSpec
 from .workflow_settings import WorkflowSettings
 
 FORMAT = "semagentic.workflow"
-VERSION = 0.1
 
 
 def load_workflow(path: Path) -> GraphSpec:
@@ -71,8 +71,12 @@ def graph_from_document(raw: Any, where: str) -> GraphSpec:
     if raw.get("format") != FORMAT:
         raise GraphError(f"{where}: 'format' must be '{FORMAT}'", code="graph.workflow_config.format_must")
     version = raw.get("version")
-    if version != VERSION:
-        raise GraphError(f"{where}: unsupported workflow version {version!r}; expected {VERSION}", code="graph.workflow_config.unsupported_workflow_version_expected")
+    if protocol_major(version) != protocol_major(__version__):
+        raise GraphError(
+            f"{where}: unsupported workflow version {version!r}; expected a full version "
+            f"with the same major number as Semagentic {__version__}",
+            code="graph.workflow_config.unsupported_workflow_version_expected",
+        )
 
     defaults = raw.get("defaults", {})
     if not isinstance(defaults, dict):
@@ -134,7 +138,7 @@ def document_from_graph(graph: GraphSpec, *, execution: bool = False) -> dict:
         nodes.append(node)
     return {
         "format": FORMAT,
-        "version": VERSION,
+        "version": __version__,
         "defaults": graph.defaults,
         "settings": graph.settings.to_dict(),
         **({"code_tasks": sorted(name for name, spec in graph.nodes.items() if spec.code and spec.code.entrypoint)}

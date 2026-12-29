@@ -23,6 +23,8 @@ The architecture mirrors the original engine:
   * ``cli``        — checking and running a graph.
 """
 
+import re
+
 __version__ = "0.1.0"
 CHAT_PROTOCOL_VERSION = __version__
 
@@ -31,3 +33,12 @@ CHAT_PROTOCOL_VERSION = __version__
 PRODUCT = "semagentic"
 
 __all__ = ["PRODUCT", "__version__", "CHAT_PROTOCOL_VERSION"]
+
+# MAJOR.MINOR.PATCH and an optional prerelease or build suffix, as in the chat protocol.
+_VERSION = re.compile(r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})[0-9A-Za-z.+-]{0,40}")
+
+
+def protocol_major(version: object) -> int | None:
+    """Read the major number of a full Semagentic version in a file or chat message."""
+    match = _VERSION.fullmatch(version) if isinstance(version, str) else None
+    return int(match.group(1)) if match else None

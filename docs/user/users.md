@@ -257,6 +257,16 @@ Semagentic stores keys in the Linux distribution's
 
 ### Updating
 
+**Before upgrading a project with numeric YAML versions**, stop `serve`
+and back up the project. Semagentic now requires the full release string.
+For files created by a development build, replace the numeric `version`
+in `workflow.yaml` with the version of the build that wrote the file,
+for example `version: "0.1.0rc2"`. Check saved conversation snapshots
+under `.semagentic/conv/<id>/workflow.yaml` too. For old exports, update
+both `version` and `workflow.version` in the YAML or the ZIP's
+`project.yaml`. The old numbers `0.1` and `0.2` identified file formats.
+Neither tells you which release wrote the file.
+
 ```bash
 uv tool upgrade semagentic
 ```
@@ -907,7 +917,9 @@ semagentic init ~/bots/first-light-copy --from first-light.yaml
 needed, and overwrites an existing export. Relative paths start in the
 current directory. The command prints the full path when it finishes.
 
-`init --from` uses the extension to select the ZIP or YAML import. A ZIP
+`init --from` uses the extension to select the ZIP or YAML import. Both
+formats record the full Semagentic release in the project and its
+embedded workflow. Each must match the running major version. A ZIP
 restores the code bundles, tool registrations, and documents.
 
 ```text
@@ -929,10 +941,10 @@ and includes an [MCP server](#mcp-servers) named `acme`.
 
 ```yaml
 format: semagentic.project
-version: 0.2
+version: "0.1.0"
 workflow:
   format: semagentic.workflow
-  version: 0.1
+  version: "0.1.0"
   nodes:
     - name: operator
       can_interact: true
@@ -1693,7 +1705,7 @@ its voice and add speaking instructions.
 
 ```yaml
 format: semagentic.workflow
-version: 0.1
+version: "0.1.0"
 nodes:
   - name: concierge
     kind: agent
@@ -3073,13 +3085,16 @@ and other runtime files under `.semagentic/`.
 
 ### workflow.yaml
 
-This file stores the workflow settings and [graph](#the-graph). In the
-example below, `nodes` lists the tasks and their settings. Each entry in
-`edges` describes a connection between two tasks.
+This file stores the workflow settings and [graph](#the-graph). Each
+save writes the running Semagentic version, including any prerelease or
+build suffix. When editing by hand, use the full version without a leading
+`v`. Semagentic accepts files with the same major version. In the example
+below, `nodes` lists the tasks and their settings. Each entry in `edges`
+describes a connection between two tasks.
 
 ```yaml
 format: semagentic.workflow
-version: 0.1
+version: "0.1.0"
 defaults:
   max_tokens: 32768
 settings:
