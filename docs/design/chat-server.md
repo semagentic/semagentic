@@ -609,7 +609,7 @@ visitor.
 | Status | Meaning | Returned by |
 |---|---|---|
 | 200 | done | all five |
-| 400 | malformed request, empty text, an image that is not what it says, a missing or malformed version (code `version`), or a version mismatch (code `incompatible_version`) | all but Get an image |
+| 400 | malformed request, empty text, an image that is not what it says, a missing or malformed version (code `version`), or a major version mismatch (code `incompatible_version`) | all but Get an image |
 | 401 | the chat server token is missing or wrong | the relay's two |
 | 404 | code `unknown_chat`: a reply for a chat id the chat server has never had; or no such image in this visitor's chat | Post a reply, Get an image |
 | 405 | the wrong method for the path | all five |
@@ -618,22 +618,23 @@ visitor.
 
 ### Versions
 
-**For the initial release, Semagentic and the external chat server must
-use exactly the same version.** Compare the full Semagentic release string
-(`MAJOR.MINOR.PATCH` plus any prerelease or build suffix) character for
-character. Semagentic `0.1.0` accepts only `0.1.0`. It refuses `0.1.1`,
-`0.2.0`, `0.1.0rc1` and `0.1.0+build.7`. A custom server reports the
-Semagentic release whose protocol it implements.
+**Built-in and external hosting require the same major version.** Send the
+full version (`MAJOR.MINOR.PATCH` plus any prerelease or build suffix).
+Compare only the numeric major component. For example, `1.2.0` accepts
+`1.1.0`, `1.3.1`, `1.2.0rc1` and `1.2.0+build.7`. It refuses `2.0.0`.
+A custom server reports the Semagentic release whose protocol it implements.
+The comparison also applies when the major number is zero. The
+[API stability promise](../dev/api.md) begins at v1.0.0.
 
 The external server checks the `Semagentic-Chat-Server` header before
 processing each relay or visitor request except **Get an image**. It returns
 HTTP 400 with its own `version` and code `incompatible_version` for a
-mismatch or `version` for a missing or malformed header.
+major version mismatch or `version` for a missing or malformed header.
 
 The relay checks the `version` field on every successful poll and reply
-acknowledgment. A missing, malformed or different version fails the
-operation. A failed version check on a poll stops the channel before the
-relay delivers any messages or advances its cursor.
+acknowledgment. A missing or malformed version or a different major
+number fails the operation. A failed version check on a poll stops the
+channel before the relay delivers any messages or advances its cursor.
 
 ### The endpoints
 
@@ -927,9 +928,9 @@ deletes rows after 30 days.
 1. Create the message table and the cookie mapping.
 2. Make the chat server token.
 3. Build the API endpoints.
-4. Require the [exact protocol version](#versions) in the `Semagentic-Chat-Server`
-   header on every request except **Get an image**. Put the chat server's
-   own version in every JSON answer.
+4. Require a full version with a [matching major number](#versions) in the
+   `Semagentic-Chat-Server` header on every request except **Get an image**.
+   Put the chat server's own full version in every JSON answer.
 5. Check that each image's bytes are the type it is called, take no other
    types, and serve images only to their own chat.
 6. Write rows one at a time, so ids never appear out of order.
@@ -1083,9 +1084,9 @@ registers it. It works like the Telegram plugin, which also polls.
 | State | When |
 |---|---|
 | `connecting` | before the first answer |
-| `connected` | after a valid poll response with the exact Semagentic version |
+| `connected` | after a valid poll response with a matching major version |
 | `degraded` | while retrying a network error, a 5xx, a 429 or a body that is not JSON. The wait doubles from 1 second to at most 30, as Telegram's does. A 429's `Retry-After` is honoured, up to 60 seconds. |
-| `failed` | on 400, on 401 or 403 (the token is refused), on 404 (the address is wrong), on a missing, malformed or mismatched version, on a missing `latest`, or on a `latest` lower than the cursor (the ids went back). The plugin stops. Retrying cannot fix any of these. |
+| `failed` | on 400, on 401 or 403 (the token is refused), on 404 (the address is wrong), on a missing or malformed version, on a different major version, on a missing `latest`, or on a `latest` lower than the cursor (the ids went back). The plugin stops. Retrying cannot fix any of these. |
 
 **What it accepts.** The relay decodes what the store's site sends, and
 assumes nothing about it:

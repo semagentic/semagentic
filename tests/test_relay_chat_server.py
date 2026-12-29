@@ -32,6 +32,7 @@ from semagentic.relay.spec import ChannelSpec, default_channel_spec  # noqa: E40
 from semagentic.runtime.errors import EigenError, ProviderError, ProviderRefused, ProviderStatusError  # noqa: E402
 
 ADDRESS = "https://shop.example/chat/api"
+OTHER_MAJOR = f"{int(PROTOCOL_VERSION.split('.')[0]) + 1}.0.0"
 
 
 def _spec(**changes) -> ChannelSpec:
@@ -212,7 +213,7 @@ def test_a_full_answer_is_followed_at_once_by_a_request_for_the_rest(monkeypatch
     (_status(403), "plugins.chat_server.token_refused"),
     (_status(404), "plugins.chat_server.messages_not_found"),
     (_status(400), "plugins.chat_server.request_refused"),
-    (HttpResponse(200, {}, json.dumps({"version": "1.0.0", "latest": "50", "messages": []})),
+    (HttpResponse(200, {}, json.dumps({"version": OTHER_MAJOR, "latest": "50", "messages": []})),
      "plugins.chat_server.incompatible_version"),
     (HttpResponse(200, {}, json.dumps({"latest": "50", "messages": []})), "plugins.chat_server.no_version"),
     (HttpResponse(200, {}, json.dumps({"version": 1, "latest": "50", "messages": []})), "plugins.chat_server.no_version"),
@@ -232,18 +233,18 @@ def test_an_answer_retrying_cannot_fix_stops_the_channel(answer, code, monkeypat
 
 @pytest.mark.parametrize("version, code", [
     ("0.1.0", None),
-    ("0.0.1", "plugins.chat_server.incompatible_version"),
-    ("0.2.0", "plugins.chat_server.incompatible_version"),
-    ("0.1.1", "plugins.chat_server.incompatible_version"),
-    ("0.1.0rc2", "plugins.chat_server.incompatible_version"),
-    ("0.1.0+build.7", "plugins.chat_server.incompatible_version"),
+    ("0.0.1", None),
+    ("0.2.0", None),
+    ("0.1.1", None),
+    ("0.1.0rc2", None),
+    ("0.1.0+build.7", None),
     ("1.0.0", "plugins.chat_server.incompatible_version"),
     ("1", "plugins.chat_server.no_version"),
     (1, "plugins.chat_server.no_version"),
     ("0.1.0 ", "plugins.chat_server.no_version"),
     (None, "plugins.chat_server.no_version"),
 ])
-def test_external_chat_server_must_match_the_relay_version_exactly(version, code, monkeypatch):
+def test_external_chat_server_must_match_the_relay_major_version(version, code, monkeypatch):
     monkeypatch.setattr(chat_server_mod, "PROTOCOL_VERSION", "0.1.0")
     body = {"latest": "50", "messages": [], **({"version": version} if version is not None else {})}
     plugin, _ = _plugin(Replies([HttpResponse(200, {}, json.dumps(body))]))
@@ -263,9 +264,9 @@ def test_the_relay_speaks_the_protocol_of_the_semagentic_release_it_ships_in():
     assert protocol_major(PROTOCOL_VERSION) == int(__version__.split(".")[0])
 
 
-def test_a_version_mismatch_stops_polling_before_delivery_or_checkpoint(monkeypatch):
+def test_a_major_version_mismatch_stops_polling_before_delivery_or_checkpoint(monkeypatch):
     _, events = _poll([
-        _answer(version=__version__ + "+other", latest="41", messages=[_visitor("41")]),
+        _answer(version=OTHER_MAJOR, latest="41", messages=[_visitor("41")]),
         _answer(latest="41", messages=[_visitor("41")]),
     ], cursor="40", monkeypatch=monkeypatch)
 
@@ -353,8 +354,8 @@ def test_a_reply_is_posted_to_its_chat_with_the_token_and_the_version():
     assert call["body"]["reply_id"]
 
 
-def test_a_reply_acknowledged_by_a_different_release_is_refused_without_retry():
-    replies = Replies([_answer(version=__version__ + "+other", id="43")])
+def test_a_reply_acknowledged_by_a_different_major_version_is_refused_without_retry():
+    replies = Replies([_answer(version=OTHER_MAJOR, id="43")])
     plugin, _ = _plugin(replies)
 
     with pytest.raises(ProviderRefused) as raised:

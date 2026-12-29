@@ -1056,8 +1056,8 @@ supplies it to the browser integration.
   wheel. `serve` pulls missing release images. Source checkouts use
   locally built `:dev` images and local test bundles use their own tags.
 - The relay sends its protocol version with requests and checks the
-  response. The server checks the caller too. Built-in hosting requires
-  a matching major version. External hosting requires an exact match.
+  response. The server checks the caller too. Built-in and external
+  hosting both require a matching major version.
   The other host processes and task runtime rely on being deployed
   together, without a general startup version negotiation.
 - Workflow and project file formats have independent schema versions.

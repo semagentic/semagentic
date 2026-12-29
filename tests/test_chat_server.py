@@ -32,6 +32,7 @@ from semagentic.relay.plugins.chat_server import ChatServerChannel  # noqa: E402
 from semagentic.relay.spec import ChannelSpec  # noqa: E402
 
 VERSION = {"Semagentic-Chat-Server": PROTOCOL_VERSION}
+OTHER_MAJOR = f"{int(PROTOCOL_VERSION.split('.')[0]) + 1}.0.0"
 # Bytes that open the way a PNG file does, which is what the chat server checks.
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
@@ -325,7 +326,7 @@ def test_a_reply_is_accepted_for_a_signed_in_chat_that_has_written(tmp_path):
 
 @pytest.mark.parametrize("headers, code", [
     ({}, "version"),
-    ({"Semagentic-Chat-Server": PROTOCOL_VERSION + "+other"}, "incompatible_version"),
+    ({"Semagentic-Chat-Server": OTHER_MAJOR}, "incompatible_version"),
 ])
 @pytest.mark.parametrize("method, path", [
     ("GET", "/chat/api/relay/messages"),
@@ -347,18 +348,18 @@ def test_every_endpoint_needs_the_protocol_version(tmp_path, method, path, heade
 
 @pytest.mark.parametrize("caller, status, code", [
     ("0.1.0", 200, None),
-    ("0.0.1", 400, "incompatible_version"),
-    ("0.2.0", 400, "incompatible_version"),
-    ("0.1.1", 400, "incompatible_version"),
-    ("0.1.0rc2", 400, "incompatible_version"),
-    ("0.1.0+build.7", 400, "incompatible_version"),
+    ("0.0.1", 200, None),
+    ("0.2.0", 200, None),
+    ("0.1.1", 200, None),
+    ("0.1.0rc2", 200, None),
+    ("0.1.0+build.7", 200, None),
     ("1.0.0", 400, "incompatible_version"),
     ("12.4.1", 400, "incompatible_version"),
     ("1", 400, "version"),
     ("0.1", 400, "version"),
     ("latest", 400, "version"),
 ])
-def test_external_server_requires_an_exact_version_match(tmp_path, caller, status, code, monkeypatch):
+def test_external_server_requires_a_matching_major_version(tmp_path, caller, status, code, monkeypatch):
     monkeypatch.setattr("chat_serv.core.app.PROTOCOL_VERSION", "0.1.0")
     chat_server = ChatServer(tmp_path)
 
@@ -714,10 +715,19 @@ def _until(condition, seconds=10.0):
     return False
 
 
-def test_the_relay_channel_and_the_chat_server_carry_a_visitors_message_and_its_reply(tmp_path, monkeypatch):
+@pytest.mark.parametrize("visitor_version, server_version, relay_version", [
+    (PROTOCOL_VERSION, PROTOCOL_VERSION, PROTOCOL_VERSION),
+    ("1.2.0", "1.3.0", "1.4.0"),
+])
+def test_the_relay_channel_and_the_chat_server_carry_a_visitors_message_and_its_reply(
+    tmp_path, monkeypatch, visitor_version, server_version, relay_version,
+):
     for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(chat_server_mod, "MIN_POLL_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setitem(VERSION, "Semagentic-Chat-Server", visitor_version)
+    monkeypatch.setattr("chat_serv.core.app.PROTOCOL_VERSION", server_version)
+    monkeypatch.setattr(chat_server_mod, "PROTOCOL_VERSION", relay_version)
     app = make_app(Config(database=str(tmp_path / "chats.sqlite3"), max_wait=1))
     token = app.store.make_token()
     server = make_server("127.0.0.1", 0, app, server_class=_Server, handler_class=_Quiet)
