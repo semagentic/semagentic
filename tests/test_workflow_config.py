@@ -5,10 +5,14 @@ from __future__ import annotations
 import json
 
 import pytest
+import yaml
 
+from semagentic import __version__
 from semagentic.graph.spec import GraphSpec, NodeSpec
-from semagentic.graph.workflow_config import load_workflow, write_workflow
+from semagentic.graph.workflow_config import load_workflow, read_workflow, write_workflow
 from semagentic.runtime.errors import GraphError
+
+MAJOR = int(__version__.split(".")[0])
 
 
 def test_workflow_round_trips_prompts_defaults_and_settings(tmp_path):
@@ -29,13 +33,32 @@ def test_workflow_round_trips_prompts_defaults_and_settings(tmp_path):
     assert rebuilt.nodes["drafter"].prompt == graph.nodes["drafter"].prompt
     assert rebuilt.nodes["drafter"].config == {"model": "local"}
     assert rebuilt.defaults == {"max_tokens": 123}
-    assert "format: semagentic.workflow" in path.read_text(encoding="utf-8")
-    assert "version: 0.1" in path.read_text(encoding="utf-8")
+    document = yaml.safe_load(path.read_bytes())
+    assert document["format"] == "semagentic.workflow"
+    assert document["version"] == __version__
 
 
-def test_workflow_rejects_unknown_version(tmp_path):
+@pytest.mark.parametrize("version", [
+    f"{MAJOR}.0.0", f"{MAJOR}.20.7", f"{MAJOR}.1.0rc2", f"{MAJOR}.2.3-beta.1+build.7",
+])
+def test_workflow_loads_same_major_and_stamps_the_running_release_on_write(tmp_path, version):
     path = tmp_path / "workflow.yaml"
-    path.write_text("format: semagentic.workflow\nversion: 0.2\n", encoding="utf-8")
+    path.write_text(f"format: semagentic.workflow\nversion: {version}\n", encoding="utf-8")
+
+    graph = load_workflow(path)
+    assert yaml.safe_load(path.read_bytes())["version"] == version
+    write_workflow(graph, path, execution=True)
+    assert yaml.safe_load(path.read_bytes())["version"] == __version__
+    assert read_workflow(path, execution=True)[1] == graph
+
+
+@pytest.mark.parametrize("version", [None, 0.1, 0.2, "0.1", "latest", f"{MAJOR}.2.x", f"{MAJOR + 1}.0.0"])
+def test_workflow_rejects_unknown_version(tmp_path, version):
+    path = tmp_path / "workflow.yaml"
+    document = {"format": "semagentic.workflow"}
+    if version is not None:
+        document["version"] = version
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
     with pytest.raises(GraphError) as raised:
         load_workflow(path)
@@ -45,7 +68,7 @@ def test_workflow_rejects_unknown_version(tmp_path):
 def test_workflow_rejects_unsafe_yaml(tmp_path):
     path = tmp_path / "workflow.yaml"
     path.write_text(
-        "format: semagentic.workflow\nversion: 0.1\nvalue: !!python/object/apply:os.system ['echo bad']\n",
+        f"format: semagentic.workflow\nversion: {__version__}\nvalue: !!python/object/apply:os.system ['echo bad']\n",
         encoding="utf-8",
     )
 
@@ -57,9 +80,9 @@ def test_workflow_rejects_unsafe_yaml(tmp_path):
 def test_workflow_rejects_duplicate_nodes(tmp_path):
     path = tmp_path / "workflow.yaml"
     path.write_text(
-        """
+        f"""
 format: semagentic.workflow
-version: 0.1
+version: {__version__}
 nodes:
   - name: same
     prompt: one

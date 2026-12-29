@@ -116,12 +116,15 @@ CHAT_PROTOCOL_VERSION = __version__
 ```
 
 [Setuptools](../../pyproject.toml) and the [documentation builder](../site/build.py)
-read `__version__` directly. The relay and chat server use
+read `__version__` directly. Workflow and project writers also stamp this
+full version into their YAML. The relay and chat server use
 `CHAT_PROTOCOL_VERSION`. The [ZIP builder](../../sh/build/chat_server.py)
 embeds it in the standalone server, which supplies it to the browser.
-There are no other version numbers to edit.
+When the major number changes, update both version fields in each bundled
+playbook and test the imports on the new release. Include those playbooks
+in the release change. Otherwise they can keep their original headers.
 
-Review the one-line change, commit it and push the branch.
+Review the version change, commit it and push the branch.
 
 ```bash
 git add semagentic/__init__.py

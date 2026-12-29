@@ -1,10 +1,10 @@
 # Obtain the source documents separately before using this example.
 # Essay index: https://paulgraham.com/articles.html
 format: semagentic.project
-version: 0.1
+version: "0.1.0"
 workflow:
   format: semagentic.workflow
-  version: 0.1
+  version: "0.1.0"
   defaults: {}
   settings:
     name: Ask Paul Graham's essays

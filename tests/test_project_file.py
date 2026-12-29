@@ -15,6 +15,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from semagentic import __version__  # noqa: E402
 from semagentic.graph.spec import GraphSpec, NodeSpec  # noqa: E402
 from semagentic.graph.workflow_config import load_workflow, write_workflow  # noqa: E402
 from semagentic.home import project_root, semagentic_home  # noqa: E402
@@ -26,7 +27,6 @@ from semagentic.relay.spec import (  # noqa: E402
 )
 from semagentic.root import project, server  # noqa: E402
 from semagentic.root.project_file import (  # noqa: E402
-    ARCHIVE_VERSION,
     ChannelSettings,
     ProjectFile,
     dump_project_file,
@@ -41,6 +41,8 @@ from semagentic.supervisor.channel_store import (  # noqa: E402
     set_channel_admission,
 )
 from support import declare_graph, declare_one_node  # noqa: E402
+
+MAJOR = int(__version__.split(".")[0])
 
 
 def _graph() -> GraphSpec:
@@ -125,6 +127,40 @@ def test_a_workflow_document_is_not_a_project_file(tmp_path):
 
 
 # -- init --from ------------------------------------------------------------
+
+@pytest.mark.parametrize("suffix", [".yaml", ".zip"])
+@pytest.mark.parametrize("project_version, workflow_version, error", [
+    (f"{MAJOR}.9.1", f"{MAJOR}.0.2rc1", None),
+    (f"{MAJOR + 1}.0.0", __version__, "root.project_file.unsupported_project_file_version"),
+    (__version__, f"{MAJOR + 1}.0.0", "graph.workflow_config.unsupported_workflow_version_expected"),
+    (0.1, __version__, "root.project_file.unsupported_project_file_version"),
+    (0.2, __version__, "root.project_file.unsupported_project_file_version"),
+    ("invalid", __version__, "root.project_file.unsupported_project_file_version"),
+    (__version__, 0.1, "graph.workflow_config.unsupported_workflow_version_expected"),
+])
+def test_import_checks_both_versions_before_initializing(tmp_path, suffix, project_version, workflow_version, error):
+    manifest = yaml.safe_load(dump_project_file(ProjectFile(graph=_graph())))
+    manifest["version"] = project_version
+    manifest["workflow"]["version"] = workflow_version
+    source = tmp_path / ("source" + suffix)
+    if suffix == ".zip":
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("project.yaml", yaml.safe_dump(manifest))
+    else:
+        source.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    target = tmp_path / "copy"
+    if error:
+        with pytest.raises(EigenError) as raised:
+            project.init_project(target, source)
+        assert raised.value.code == error
+        assert not target.exists()
+    else:
+        project.init_project(target, source)
+        saved = yaml.safe_load((target / "workflow.yaml").read_bytes())
+        assert saved["version"] == __version__
+        assert saved["nodes"][0]["prompt"] == "You help."
+
 
 @pytest.mark.parametrize(
     "source",
@@ -442,6 +478,7 @@ def test_light_export_and_init_leave_source_files_to_upload(tmp_path, capsys):
     assert "Creating ZIP" not in capsys.readouterr().err
     target = tmp_path / "project.yaml"
     raw = yaml.safe_load(target.read_text(encoding="utf-8"))
+    assert raw["version"] == raw["workflow"]["version"] == __version__
     assert "code" not in raw["workflow"]["nodes"][0]
     assert "Original document." not in target.read_text(encoding="utf-8")
 
@@ -499,6 +536,7 @@ def test_zip_export_and_init_round_trip_code_and_documents(tmp_path, capsys, mon
             "docs/analyst/handbook/nested/guide.md", "docs/analyst/notes/notes.txt",
         }
         manifest = yaml.safe_load(archive.read("project.yaml"))
+        assert manifest["version"] == manifest["workflow"]["version"] == __version__
         assert manifest["workflow"]["nodes"][0]["code"]["files"] == ["helpers/extra.py", "tools.py"]
         assert archive.read("code/analyst/tools.py") == code["files"]["tools.py"].encode()
         assert archive.read("docs/analyst/handbook/nested/guide.md") == guide
@@ -530,10 +568,9 @@ def test_invalid_archive_entries_leave_an_existing_project_intact(tmp_path, entr
     original = project.init_project(tmp_path / "original", _file_with_sources(tmp_path))
     saved = (original / "workflow.yaml").read_bytes()
     path = tmp_path / "invalid.zip"
-    manifest = yaml.safe_load(_file_with_sources(tmp_path).read_bytes())
-    manifest["version"] = ARCHIVE_VERSION
+    manifest = _file_with_sources(tmp_path).read_bytes()
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("project.yaml", yaml.safe_dump(manifest))
+        archive.writestr("project.yaml", manifest)
         archive.writestr(entry, "unexpected")
     with pytest.raises(EigenError) as raised:
         project.init_project(original, path)
@@ -543,13 +580,12 @@ def test_invalid_archive_entries_leave_an_existing_project_intact(tmp_path, entr
 
 def test_zip_import_refuses_a_symlink_entry(tmp_path):
     path = tmp_path / "invalid.zip"
-    manifest = yaml.safe_load(_file_with_sources(tmp_path).read_bytes())
-    manifest["version"] = ARCHIVE_VERSION
+    manifest = _file_with_sources(tmp_path).read_bytes()
     member = zipfile.ZipInfo("docs/analyst/handbook/link.md")
     member.create_system = 3
     member.external_attr = (stat.S_IFLNK | 0o777) << 16
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("project.yaml", yaml.safe_dump(manifest))
+        archive.writestr("project.yaml", manifest)
         archive.writestr(member, "elsewhere.md")
     with pytest.raises(EigenError) as raised:
         project.init_project(tmp_path / "copy", path)
@@ -560,7 +596,6 @@ def test_zip_import_refuses_a_symlink_entry(tmp_path):
 def test_zip_import_requires_every_code_file_named_in_the_manifest(tmp_path):
     path = tmp_path / "missing-code.zip"
     manifest = yaml.safe_load(_file_with_sources(tmp_path).read_bytes())
-    manifest["version"] = ARCHIVE_VERSION
     manifest["workflow"]["nodes"][0]["code"] = {"folder": "math", "files": ["tools.py"]}
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("project.yaml", yaml.safe_dump(manifest))

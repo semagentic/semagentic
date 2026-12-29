@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from typing import List, Optional
 from urllib.parse import urlencode
 
-from ... import CHAT_PROTOCOL_VERSION as PROTOCOL_VERSION
+from ... import CHAT_PROTOCOL_VERSION as PROTOCOL_VERSION, protocol_major
 from ...graph.media import IMAGE_EXTENSIONS
 from ...runtime.errors import ProviderError, ProviderRefused, ProviderStatusError
 from ..message import InboundMessage, OutboundImage, OutboundMessage
@@ -35,8 +35,6 @@ from ..relay import ChannelContext, ChannelPlugin, ChannelStatus
 # no custom header from another site's page unless the chat server allows it,
 # which is what keeps another site from posting as a visitor.
 VERSION_HEADER = "Semagentic-Chat-Server"
-# MAJOR.MINOR.PATCH, and a pre-release or build part after it, such as ``0.1.0rc1``.
-_VERSION = re.compile(r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})[0-9A-Za-z.+-]{0,40}")
 
 # How long one request for messages offers to wait for one to arrive, and how
 # long the relay waits for the answer at all.
@@ -374,12 +372,6 @@ def chat_server_message(raw: dict, channel: str = "chat_server") -> Optional[Inb
 def _identity_text(value: object, limit: int) -> bool:
     """Whether ``value`` is text of at most ``limit`` characters with no control characters."""
     return isinstance(value, str) and len(value) <= limit and not _CONTROL.search(value)
-
-
-def protocol_major(version: object) -> Optional[int]:
-    """The major number of a protocol version such as ``0.1.0``, or ``None`` if it is not one."""
-    match = _VERSION.fullmatch(version) if isinstance(version, str) else None
-    return int(match.group(1)) if match else None
 
 
 def chat_server_image(image: OutboundImage) -> dict:

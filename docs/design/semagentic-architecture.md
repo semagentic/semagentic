@@ -1060,10 +1060,10 @@ supplies it to the browser integration.
   hosting both require a matching major version.
   The other host processes and task runtime rely on being deployed
   together, without a general startup version negotiation.
-- Workflow and project file formats have independent schema versions.
-  `semagentic.workflow` uses `0.1`. A `semagentic.project` manifest uses
-  `0.1` for light YAML and `0.2` for the ZIP. The loaders validate the
-  format and version before running the graph.
+- Workflow files, execution snapshots and project exports use the full
+  Semagentic release string. Loaders require the expected format and a
+  matching major version. Both light YAML and ZIP imports check the
+  project manifest and its embedded workflow against the running release.
 
 ### 6.5 Support without observability
 
@@ -1092,7 +1092,7 @@ data. The table lists the fields that govern execution and access.
 
 | Scope | Field | Purpose |
 |---|---|---|
-| Workflow | `format`, `version` | Identify the document format and schema version. |
+| Workflow | `format`, `version` | Identify the document format and the Semagentic release that wrote it. |
 | Workflow | `defaults` | Set defaults for node configuration. |
 | Workflow | `settings` | Select the channel, parallelism, timeouts, saved conversation limit and managed host allowlist (§1.7, §7.6). |
 | Workflow | `nodes` | Define each agent or function by name and kind. |

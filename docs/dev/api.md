@@ -43,9 +43,19 @@ Unix seconds. Treat opaque identifiers as strings unless a type is given.
 | --- | --- | --- |
 | Python package `semagentic` | [`__version__`](../../semagentic/__init__.py) | Wheel and release images ship together. |
 | Chat protocol | `CHAT_PROTOCOL_VERSION = __version__` | Built-in and external hosting require a matching major version. |
-| `semagentic.workflow` | YAML number `0.1` | Exact format and version, including inside project files. |
-| `semagentic.project` | YAML number `0.1` for YAML, `0.2` in ZIP | The importer selects the reader by the `.zip` suffix. |
+| `semagentic.workflow` | Full `__version__` string | The major number must match Semagentic, including in execution snapshots and project files. |
+| `semagentic.project` | Full `__version__` string in both YAML and ZIP | The project and its embedded workflow must each match Semagentic's major version. |
 | Task message | `semagentic.envelope/1` | Exact `marker` on disk. |
+
+Workflow files, project manifests and chat use the same version rule.
+Writers emit the running release's full `MAJOR.MINOR.PATCH` string,
+including any prerelease or build suffix, without the Git tag's `v`.
+Readers compare only the major number. For example, Semagentic `1.2.0`
+accepts `1.0.4` and `1.3.0` and rejects `2.0.0`. The rule applies during
+0.x development even though the API can still change.
+
+**Breaking change during 0.x development.** Numeric file versions are
+rejected. See [updating an existing deployment](../user/users.md#updating).
 
 ## Commands and configuration
 
@@ -151,12 +161,12 @@ Project reset, init and export leave the store intact.
 ## Workflow YAML
 
 The [reader and writer](../../semagentic/graph/workflow_config.py) use a
-UTF-8 YAML mapping at `workflow.yaml`. This minimal channel workflow
-illustrates the **file** shape.
+UTF-8 YAML mapping at `workflow.yaml`. This example uses Semagentic
+`1.2.0`. When writing a workflow by hand, use your release's full version.
 
 ```yaml
 format: semagentic.workflow
-version: 0.1
+version: "1.2.0"
 defaults:
   allowed_tools: [Emit]
 settings:
@@ -172,7 +182,7 @@ edges: []
 | Top-level field | Type and default |
 | --- | --- |
 | `format` | Required string `semagentic.workflow`. |
-| `version` | Required number `0.1`. Quoted `"0.1"` fails. |
+| `version` | Required full Semagentic version string. A missing, malformed or incompatible value raises `graph.workflow_config.unsupported_workflow_version_expected`. |
 | `defaults` | Agent configuration mapping, default `{}`. |
 | `settings` | Workflow settings mapping, default `{}`. |
 | `nodes` | List of task mappings, default `[]`. Saved in task-name order. |
@@ -443,10 +453,13 @@ passes produce no further completion events.
 ## Project exchange
 
 [Project files](../../semagentic/root/project_file.py) use these keys only.
+The `.zip` suffix selects the archive reader. Other paths use standalone
+YAML. Both readers validate the manifest and embedded workflow before
+initializing the project.
 
 | Field | Value |
 | --- | --- |
-| `format`, `version` | Required `semagentic.project` and numeric version from the version table. |
+| `format`, `version` | Required `semagentic.project` and full Semagentic version string. A missing, malformed or incompatible version raises `root.project_file.unsupported_project_file_version`. |
 | `workflow` | Required complete workflow document, including its own format and version. |
 | `channels` | Optional mapping from channel name to settings. Export writes the selected channel. |
 | `mcp_servers` | Optional mapping from server name to settings, without a nested `name`. |
@@ -901,10 +914,7 @@ example `Semagentic-Chat-Server: 1.2.0`. The [server](../../chat_serv/core/app.p
 checks this header. The [relay](../../semagentic/relay/plugins/chat_server.py)
 checks the server's `version` on successful polls and reply acknowledgments.
 
-Both require `MAJOR.MINOR.PATCH` with an optional prerelease or build
-suffix and compare only the major number. For example, `1.2.0` accepts
-`1.3.1` and rejects `2.0.0`. A bare `1` is malformed. This check also
-applies to 0.x releases, where a match alone carries no stability guarantee.
+Both compare only the major number. A bare `1` is malformed.
 
 Use UTF-8 JSON objects and `Content-Type: application/json` for JSON bodies.
 Ordinary body limit is 256 KiB. Shared endpoints return HTTP 200 with
