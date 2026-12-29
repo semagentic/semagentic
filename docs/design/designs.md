@@ -1035,16 +1035,17 @@ refuses to start an external chat server channel with no address,
 plugin's `start` refuses without an address. The address is refused while the
 server runs, as a credential change is, because it decides the grant.
 
-**External hosting requires an [exact version match](chat-server.md#versions).**
-The relay sends `semagentic.__version__` in the `Semagentic-Chat-Server`
-header. The external server compares the entire string and returns HTTP 400
-with `incompatible_version` for a mismatch. Every JSON response includes the
-server's `version`, even on errors. The relay rejects a successful response
-with a different version (`plugins.chat_server.incompatible_version`) before
-it accepts a poll or reply acknowledgment. Built-in hosting checks the major
-number. In `semagentic/__init__.py`, `CHAT_PROTOCOL_VERSION` takes its value
-from `__version__`. The server fills in the browser script's version header
-when it serves the script.
+**Both hosting modes require a [matching major version](chat-server.md#versions).**
+In `semagentic/__init__.py`, `CHAT_PROTOCOL_VERSION` takes its value from
+`__version__`. The relay sends the full version in the `Semagentic-Chat-Server`
+header. The server fills in the browser script's header when it serves the
+script. A missing or malformed header on a shared JSON route returns HTTP
+400 with `version`. A different major number returns HTTP 400 with
+`incompatible_version`. The shared routes include the server's full
+`version` in JSON responses, even on errors. Before accepting a poll or
+reply acknowledgment, the relay rejects a missing or malformed version
+(`plugins.chat_server.no_version`) or a different major number
+(`plugins.chat_server.incompatible_version`).
 
 **The chat server channel's cursor is a message id of one chat server.** The first external request
 carries no `after`, and the chat server answers with `latest` alone, so a new

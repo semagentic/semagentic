@@ -99,7 +99,6 @@ class BuiltinStore(Store):
 
 
 class BuiltinServer(ChatServer):
-    builtin = True
     permanent = False
     public = ""
     require_signin = False

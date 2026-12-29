@@ -150,7 +150,6 @@ _REASONS = {
 class ChatServer:
     """The WSGI application."""
 
-    builtin = False
     interactive_maps = False
 
     def __init__(self, config: Config, store: Optional[Store] = None):
@@ -214,12 +213,8 @@ class ChatServer:
         if major is None:
             raise HttpError(400, "send the header Semagentic-Chat-Server with your protocol version, "
                                  f"such as {PROTOCOL_VERSION}", "version")
-        if self.builtin:
-            compatible = major == protocol_major(PROTOCOL_VERSION)
-        else:
-            compatible = caller == PROTOCOL_VERSION
-        if not compatible:
-            raise HttpError(400, f"requested protocol {caller} does not match chat server version {PROTOCOL_VERSION}",
+        if major != protocol_major(PROTOCOL_VERSION):
+            raise HttpError(400, f"protocol {caller} and chat server {PROTOCOL_VERSION} have different major versions",
                             "incompatible_version")
         self.store.delete_old_now_and_then()
         return handler(environ)

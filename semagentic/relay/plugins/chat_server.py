@@ -237,7 +237,8 @@ class ChatServerChannel(ChannelPlugin):
                                      code="plugins.chat_server.messages_not_found") from e
             if e.status == 400:
                 raise ProviderRefused(
-                    f"the chat server refused the request. Check that it matches Semagentic {PROTOCOL_VERSION}.",
+                    "the chat server refused the request. "
+                    f"Check that it has the same major version as Semagentic {PROTOCOL_VERSION}.",
                     code="plugins.chat_server.request_refused") from e
             raise
         latest = payload.get("latest")
@@ -312,14 +313,10 @@ class ChatServerChannel(ChannelPlugin):
         if major is None:
             raise ProviderRefused("the chat server did not say which protocol version it speaks",
                                   code="plugins.chat_server.no_version")
-        if ctx.spec.builtin:
-            compatible = major == protocol_major(PROTOCOL_VERSION)
-        else:
-            compatible = version == PROTOCOL_VERSION
-        if not compatible:
+        if major != protocol_major(PROTOCOL_VERSION):
             raise ProviderRefused(
-                f"chat server version {version} does not match Semagentic {PROTOCOL_VERSION}. "
-                "Use the chat server from the same release.",
+                f"chat server {version} is incompatible with Semagentic {PROTOCOL_VERSION}. "
+                "Use the same major version for both.",
                 code="plugins.chat_server.incompatible_version")
         return payload
 

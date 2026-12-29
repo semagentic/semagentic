@@ -265,9 +265,12 @@ The next `semagentic serve` downloads the new release's images. Start fresh
 chats and [task tests](#testing-a-task) to use them. Existing containers
 keep their original image.
 
-If you use [external hosting](#external-hosting), [upgrade the website chat
-server](../../chat_serv/README.md#upgrade-the-service) to the same release
-before restarting the workflow.
+For [external hosting](#external-hosting), Semagentic and the website chat
+service must have the same major version. During 0.x development, check
+the release notes for breaking changes. Starting with v1.0.0, you can
+upgrade Semagentic independently within a major version. For a major
+upgrade, coordinate the [website service upgrade](../../chat_serv/README.md#upgrade-the-service)
+and any custom chat client with the workflow upgrade.
 
 ## Running
 
@@ -1618,7 +1621,7 @@ The website runs the chat service and stores messages. Semagentic connects
 to it over HTTPS to collect messages and send replies.
 
 Ask your website administrator to [set up the chat service](../../chat_serv/README.md#set-it-up)
-using the exact same release as Semagentic. You'll need the public HTTPS
+using the same major version as Semagentic. You'll need the public HTTPS
 **API address** on port 443 and the private **chat server token**.
 
 #### Connect Semagentic to the website
