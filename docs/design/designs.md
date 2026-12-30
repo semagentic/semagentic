@@ -2896,11 +2896,21 @@ conversation is bound with the setting as it was at the start.
 
 ### Whose memory a session gets
 
+**Consent is checked before binding.** The chat server reads the decision
+for the verified account when queuing a turn. Only an opt-in adds
+`memory_consent` to a typed message or voice marker. Root checks it against
+the project-local revision from `consent_revision`. A missing or stale
+revision grants no profile, facts or tools. Root records the revision in
+`users.json` for event wakes and compaction. [Visitor consent](memory.md#consent-across-conversations)
+is independent of the author's prompt. When the relay delivers a withdrawal,
+`withdraw_memory` detaches the account's chats and stops work on its memory.
+Only an explicit deletion request uses the Forget visitor path.
+
 **Root decides, from the message.** The chat server checks the store's signed
 note and puts `account` and `email` on each relay item ([The identity
 note](chat-server.md#signed-in-shoppers-the-identity-note)). The relay puts
 them on `InboundMessage` as `user_account` and `user_email`.
-`user_for_message` maps the visitor's account to a `user_id` in `users.json`,
+After opt-in, `user_for_message` maps the visitor's account to a `user_id` in `users.json`,
 creating the ID on first use. It records the chat under that ID. An event
 carries no account, so a pass it starts uses the ID recorded for the chat.
 Root refuses a message with `MemoryIdentityError` if the visitor's identity

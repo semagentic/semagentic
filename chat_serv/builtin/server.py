@@ -350,6 +350,7 @@ def main():
                         interactive_maps=options.get("interactive_maps", False), task_name=options.get("task_name", ""),
                         voice=options.get("voice"), semagentic_version=options.get("semagentic_version", ""))
     app.require_signin = options["require_signin"]
+    store.configure_memory(options.get("memory_revision", ""), options.get("consent_message", ""))
     with (_Server("/links/relay.sock", _Handler) as relay,
           _Server("/links/visitor.sock", _Handler) as visitor,
           _Server("/links/public.sock", _Handler) as public):

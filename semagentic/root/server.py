@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import logging
 import os
 import signal
 import sys
@@ -57,7 +58,7 @@ from ..supervisor.backends import (
 )
 from ..supervisor.channel_driver import ChannelDriver
 from ..supervisor.channel_store import (
-    channel_problems, create_invite, ensure_channel, read_channel_config, read_channel_state,
+    channel_problems, consent_revision, create_invite, ensure_channel, read_channel_config, read_channel_state,
     read_chats, set_channel_admission, set_channel_credential, set_channel_max_open_chats, set_channel_memory,
     set_channel_rendering, set_channel_service_url, set_chat_hosting, write_channel_state,
 )
@@ -97,6 +98,7 @@ from .memory import (
     memory_settings,
     read_user_memory_fact,
     set_user_memory_profile,
+    withdraw_memory,
 )
 from .scheduler import COMPACTION_SCHEDULE, Scheduler
 from ..index.embed import embedding_model
@@ -116,7 +118,9 @@ from .unattended import (
     require_passphrase_store,
     unlock_with_file,
 )
-from ..relay.spec import ADMIT_ANYONE, CHAT_SERVER, DEFAULT_SECRET_KEYS, MemoryConfig, default_channel_spec
+from ..relay.spec import (
+    ADMIT_ANYONE, CHAT_SERVER, DEFAULT_CONSENT_MESSAGE, DEFAULT_SECRET_KEYS, MemoryConfig, default_channel_spec,
+)
 from ..supervisor.transport import (
     SupervisorListener,
     Transport,
@@ -791,6 +795,7 @@ class Root:
                     "builtin": channel_spec.builtin,
                     "sharing": chat.status() if chat and channel_spec.builtin else None,
                     "memory": channel_spec.memory.to_dict(),
+                    "default_consent_message": DEFAULT_CONSENT_MESSAGE,
                     "embedding_models": embedding_model_choices(self.gateway, rid),
                 } if channel == CHAT_SERVER else {}),
             })
@@ -1414,7 +1419,11 @@ def serve_clients(
             if method == "set_channel_memory":
                 data = params.get("memory")
                 was = (read_channel_config(CHAT_SERVER) or default_channel_spec(CHAT_SERVER)).memory
-                if server_active and MemoryConfig.from_data(data).enabled != was.enabled:
+                proposed = MemoryConfig.from_data(data)
+                if server_active and proposed.consent_message != was.consent_message:
+                    raise EigenError("stop the server before changing the memory consent message",
+                                     code="root.server.consent_message_running")
+                if server_active and proposed.enabled != was.enabled:
                     # The start check and every conversation's binding are
                     # made with memory on or off as it was at the start.
                     raise EigenError("stop the server before turning memory on or off",
@@ -1493,6 +1502,13 @@ def serve_clients(
             relay.send_content(event, result)
 
     def on_relay_event(event: dict) -> None:
+        if event.get("type") in ("memory_off", "memory_forget"):
+            try:
+                withdraw_memory(event, end_conversations=lambda user: conversations.end_user(user.chats),
+                                stop_compaction=lambda uid: compactor.stop_user(uid, wait=True))
+            except EigenError as error:
+                logging.getLogger(__name__).error("Could not withdraw memory access [%s]: %s", error_code(error), error)
+            return
         if event.get("type") in ("visitor_audio", "visitor_hangup"):
             conversations.visitor_call_frame(event)
             return
@@ -1525,7 +1541,8 @@ def serve_clients(
         provider = live_provider_class(task.voice_model) if task and task.voice_model else None
         voice = {"input_rate": provider.input_rate, "output_rate": provider.output_rate} if provider else None
         builtin_chat.start(require_signin=chat.memory.enabled, interactive_maps=chat.rendering == "html",
-                           task_name=task_name, voice=voice)
+                           task_name=task_name, voice=voice,
+                           memory_revision=consent_revision(chat.memory), consent_message=chat.memory.consent_message)
 
     def configure_channels() -> None:
         nonlocal session, channel_driver, relay_channels

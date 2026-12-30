@@ -1,8 +1,8 @@
 format: semagentic.project
-version: "0.1.0"
+version: 0.1.0
 workflow:
   format: semagentic.workflow
-  version: "0.1.0"
+  version: 0.1.0
   defaults: {}
   settings:
     name: Apartment Manager Telegram Bot
@@ -31,8 +31,8 @@ workflow:
       issues and keep them informed about possible actions and next steps. You are not opinionated and
       you do not give advice. Your job is to greet the customer and collect their complaint as accurately
       as you can. Ask clarifying questions to make sure you understand their situation clearly. Then,
-      you pass that information to Triage and wait for Triage to report back with the advice and next steps.
-      You then relay that info to the customer.
+      you pass that information to Triage and wait for Triage to report back with the advice and next
+      steps. You then relay that info to the customer.
   - kind: agent
     description: Triage
     entrypoint: ''

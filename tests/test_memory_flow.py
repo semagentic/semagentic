@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,15 +14,16 @@ from semagentic.home import project_root, semagentic_home
 from semagentic.memory.files import FactFields, read_facts, save_fact, user_folder
 from semagentic.memory.users import get_user, list_users, user_for_chat
 from semagentic.relay.message import InboundMessage
+from semagentic.relay.spec import DEFAULT_CONSENT_MESSAGE, MemoryConfig
 from semagentic.root import project, server
 from semagentic.root.conversations import ConversationSupervisors
 from semagentic.root.memory import (
     forget_user_memory, get_user_memory, has_visitor_memory, read_user_memory_fact, set_user_memory_profile,
-    user_for_message,
+    memory_settings, user_for_message, withdraw_memory,
 )
 from semagentic.root.services import RootServices
-from semagentic.runtime.errors import GatewayClientError, GraphError, MemoryIdentityError, MemoryStoreError
-from semagentic.supervisor.channel_store import read_channel_config, record_chat, set_channel_memory
+from semagentic.runtime.errors import EigenError, GatewayClientError, GraphError, MemoryIdentityError, MemoryStoreError
+from semagentic.supervisor.channel_store import consent_revision, read_channel_config, record_chat, set_channel_memory
 from semagentic.supervisor.workspace import check_graph, open_graph, read_graph, reset_project, save_graph
 from support import RunningGateway, declare_graph
 from test_root_conversations import FakeProcess, FakeRelay
@@ -39,10 +41,13 @@ def declare(memory=True, **graph):
 
 
 def message(chat, account="", email="", channel="chat_server", text="hello"):
-    return InboundMessage(channel, chat, chat, "1", text, user_account=account, user_email=email)
+    config = memory_settings()
+    return InboundMessage(channel, chat, chat, "1", text, user_account=account, user_email=email,
+                          memory_consent=consent_revision(config) if account and config else "")
 
 
 def test_sidebar_requires_a_saved_profile_or_fact_even_when_the_server_is_stopped():
+    declare()
     assert not has_visitor_memory()
     visitor = user_for_message(message("one", "ana"))
     assert not has_visitor_memory()
@@ -55,6 +60,7 @@ def test_sidebar_requires_a_saved_profile_or_fact_even_when_the_server_is_stoppe
 
 
 def test_raw_fact_must_belong_to_the_selected_visitor():
+    declare()
     ana = user_for_message(message("one", "ana"))
     ben = user_for_message(message("two", "ben"))
     fact = save_fact(user_folder(ana), FactFields("Likes trains.", "Travel"), max_facts=10, source_conv="one")
@@ -102,6 +108,57 @@ def root():
     yield root
     root.conversations.freeze_all()
     root.conversations.wait_for_ended()
+
+
+def test_blank_consent_text_restores_the_builtin_notice_and_only_overrides_are_exported():
+    default = MemoryConfig.from_data({"enabled": True, "consent_message": "   "})
+    assert default.consent_message == DEFAULT_CONSENT_MESSAGE
+    assert "consent_message" not in default.to_dict()
+    custom = MemoryConfig.from_data({"consent_message": "  Remember travel preferences?  "})
+    assert custom.to_dict()["consent_message"] == "Remember travel preferences?"
+    for bad in [False, "x" * 2001]:
+        with pytest.raises(EigenError) as invalid:
+            MemoryConfig.from_data({"consent_message": bad})
+        assert invalid.value.code == "relay.spec.consent_message"
+
+
+def test_a_signed_in_visitor_needs_current_consent_before_any_grant(root):
+    declare()
+    previous = message("c_one", "ana")
+    set_channel_memory("chat_server", {"enabled": True, "consent_message": "Remember me?"})
+    config = read_channel_config("chat_server")
+    assert root.grant(root.submit(previous)) is None
+    denied = replace(message("c_two", "ben"), memory_consent="")
+    assert root.grant(root.submit(denied)) is None
+    assert not list_users()
+    assert root.grant(root.submit(message("c_three", "ana"))) is not None
+    assert read_channel_config("chat_server") == config
+
+
+@pytest.mark.parametrize("forget", [False, True])
+def test_withdrawal_detaches_wakes_and_only_deletes_memory_when_requested(root, forget):
+    declare()
+    account = "\0builtin:ana"
+    chat = message("~c_one", account)
+    folder = Path(root.grant(root.submit(chat)).folder)
+    visitor = user_for_chat(chat.conversation)
+    stopped = []
+    event = replace(chat, memory_action="memory_forget" if forget else "memory_off").to_wire()
+
+    def withdraw(frame):
+        withdraw_memory(frame, end_conversations=lambda user: root.conversations.end_user(user.chats),
+                        stop_compaction=stopped.append)
+
+    withdraw({**event, "memory_consent": "b" * 32})
+    assert not stopped and user_for_chat(chat.conversation) == visitor
+    withdraw(event)
+    assert stopped == [visitor.user_id]
+    assert not root.conversations.open_users()
+    assert user_for_message(message(chat.conversation), wake=True) is None
+    assert folder.exists() == (not forget)
+    if not forget:
+        assert get_user(visitor.user_id).consent == ""
+    assert root.grant(root.submit(replace(chat, memory_consent=""))) is None
 
 
 def test_memory_lasts_across_ended_conversations(root):
@@ -331,7 +388,8 @@ def test_memory_instructions_are_required_only_for_the_task_using_memory():
 def test_export_and_import_round_trip_the_settings_and_carry_no_user_data(tmp_path):
     declare()
     settings = {
-        "enabled": True, "max_profile_chars": 6000, "max_facts": 300,
+        "enabled": True, "consent_message": "Remember your travel plans for next time?",
+        "max_profile_chars": 6000, "max_facts": 300,
         "compaction": {"model": "gpt-5.6-luna", "instructions": "Keep it short.",
                        "schedule": {"repeat": "week", "on": "sunday", "at": "02:30", "timezone": "Europe/Berlin"}},
     }
@@ -346,6 +404,8 @@ def test_export_and_import_round_trip_the_settings_and_carry_no_user_data(tmp_pa
         names = archive.namelist()
         held = b"".join(archive.read(name) for name in names)
     assert not any("memory/" in name for name in names)
+    assert consent_revision(memory_settings()).encode() not in held
+    assert settings["consent_message"].encode() in held
     for private in (b"acct-1", b"ana@example.com", b"Weekly sync with Dana", user_id.encode()):
         assert private not in held
 

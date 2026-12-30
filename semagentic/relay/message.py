@@ -26,10 +26,14 @@ class InboundMessage:
     user_account: str = ""
     user_email: str = ""
     starts_call: bool = False
+    # The chat server attests to the choice made under this project's current consent text.
+    memory_consent: str = ""
+    memory_action: str = ""
 
     def to_wire(self) -> dict:
         return {
-            "type": "chat_end" if self.ends_chat else "message",
+            "type": self.memory_action or ("chat_end" if self.ends_chat else "message"),
+            **({"memory_consent": self.memory_consent} if self.memory_consent else {}),
             "channel": self.channel,
             "conversation": self.conversation,
             "sender": self.sender,
@@ -54,10 +58,12 @@ class InboundMessage:
             message_id=str(data.get("message_id") or ""),
             text=str(data.get("text") or ""),
             reply_to=str(data.get("reply_to") or ""),
-            ends_chat=data.get("type") == "chat_end",
+            ends_chat=data.get("type") in ("chat_end", "memory_off", "memory_forget"),
+            memory_action=data["type"] if data.get("type") in ("memory_off", "memory_forget") else "",
             user_account=str(data.get("user_account") or ""),
             user_email=str(data.get("user_email") or ""),
             starts_call=data.get("starts_call") is True,
+            memory_consent=str(data.get("memory_consent") or ""),
         )
 
 

@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import secrets as random
+import threading
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -172,6 +173,23 @@ def set_channel_max_open_chats(channel: str, value) -> ChannelSpec:
     updated = replace(ensure_channel(channel), max_open_chats=limit)
     write_channel_config(updated)
     return updated
+
+
+_consent_lock = threading.Lock()
+
+
+def consent_revision(memory: MemoryConfig) -> str:
+    """One project-local revision for the wording visitors agreed to. Never exported."""
+    if not memory.enabled:
+        return ""
+    path = channel_dir(CHAT_SERVER) / "consent.json"
+    with _consent_lock:
+        policy = _read_json(path) if path.is_file() else {}
+        if (policy.get("message") != memory.consent_message or not isinstance(policy.get("revision"), str)
+                or not re.fullmatch("[0-9a-f]{32}", policy["revision"])):
+            policy = {"message": memory.consent_message, "revision": random.token_hex(16)}
+            _write_json(path, policy)
+        return policy["revision"]
 
 
 def set_channel_memory(channel: str, data) -> ChannelSpec:

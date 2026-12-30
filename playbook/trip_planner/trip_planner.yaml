@@ -1,8 +1,8 @@
 format: semagentic.project
-version: "0.1.0"
+version: 0.1.0
 workflow:
   format: semagentic.workflow
-  version: "0.1.0"
+  version: 0.1.0
   defaults: {}
   settings:
     name: Trip Planner
@@ -30,47 +30,6 @@ workflow:
       stream_chunk_timeout_secs: 600
       allowed_tools:
       - Emit
-      - mcp__maqami__cancelExperienceBooking
-      - mcp__maqami__cancel_hotel_booking
-      - mcp__maqami__getExperienceBooking
-      - mcp__maqami__getExperienceBookingCancelPreview
-      - mcp__maqami__getHotelTaxSchema
-      - mcp__maqami__get_bookings_bookingid
-      - mcp__maqami__get_data_chains
-      - mcp__maqami__get_data_cities
-      - mcp__maqami__get_data_countries
-      - mcp__maqami__get_data_currencies
-      - mcp__maqami__get_data_facilities
-      - mcp__maqami__get_data_flights_airlines
-      - mcp__maqami__get_data_flights_airlines_iatas
-      - mcp__maqami__get_data_flights_airlines_iatas_iatacode
-      - mcp__maqami__get_data_flights_airports
-      - mcp__maqami__get_data_flights_airports_iatas
-      - mcp__maqami__get_data_flights_airports_iatas_iatacode
-      - mcp__maqami__get_data_hotel
-      - mcp__maqami__get_data_hotel_ask
-      - mcp__maqami__get_data_hotel_search
-      - mcp__maqami__get_data_hotels
-      - mcp__maqami__get_data_hotels_room_search
-      - mcp__maqami__get_data_hotels_semantic_search
-      - mcp__maqami__get_data_hoteltypes
-      - mcp__maqami__get_data_iatacodes
-      - mcp__maqami__get_data_languages
-      - mcp__maqami__get_data_reviews
-      - mcp__maqami__get_flights_bookings_bookingid
-      - mcp__maqami__get_flights_bookings_bookingid_cancellations
-      - mcp__maqami__get_flights_bookings_bookingid_services
-      - mcp__maqami__get_prebooks_prebookid
-      - mcp__maqami__listBookings
-      - mcp__maqami__post_bookings_bookingid_alternative_prebooks
-      - mcp__maqami__post_data_hotel_highlights
-      - mcp__maqami__post_flights_bookings_bookingid_cancellations
-      - mcp__maqami__post_flights_rates
-      - mcp__maqami__post_flights_verify
-      - mcp__maqami__post_hotels_min_rates
-      - mcp__maqami__post_hotels_rates
-      - mcp__maqami__post_rates_prebook
-      - mcp__maqami__put_bookings_bookingid_amend
       - mcp__mapbox__area_tool
       - mcp__mapbox__bbox_tool
       - mcp__mapbox__bearing_tool
@@ -102,6 +61,42 @@ workflow:
       - mcp__mapbox__simplify_tool
       - mcp__mapbox__static_map_image_tool
       - mcp__mapbox__union_tool
+      - mcp__maqami__cancel_hotel_booking
+      - mcp__maqami__getHotelTaxSchema
+      - mcp__maqami__get_bookings_bookingid
+      - mcp__maqami__get_data_chains
+      - mcp__maqami__get_data_cities
+      - mcp__maqami__get_data_countries
+      - mcp__maqami__get_data_currencies
+      - mcp__maqami__get_data_facilities
+      - mcp__maqami__get_data_flights_airlines
+      - mcp__maqami__get_data_flights_airlines_iatas
+      - mcp__maqami__get_data_flights_airlines_iatas_iatacode
+      - mcp__maqami__get_data_flights_airports
+      - mcp__maqami__get_data_flights_airports_iatas
+      - mcp__maqami__get_data_flights_airports_iatas_iatacode
+      - mcp__maqami__get_data_hotel
+      - mcp__maqami__get_data_hotel_ask
+      - mcp__maqami__get_data_hotel_search
+      - mcp__maqami__get_data_hotels
+      - mcp__maqami__get_data_hotels_room_search
+      - mcp__maqami__get_data_hotels_semantic_search
+      - mcp__maqami__get_data_hoteltypes
+      - mcp__maqami__get_data_iatacodes
+      - mcp__maqami__get_data_languages
+      - mcp__maqami__get_data_reviews
+      - mcp__maqami__get_flights_bookings_bookingid
+      - mcp__maqami__get_flights_bookings_bookingid_cancellations
+      - mcp__maqami__get_flights_bookings_bookingid_services
+      - mcp__maqami__get_prebooks_prebookid
+      - mcp__maqami__listBookings
+      - mcp__maqami__post_bookings_bookingid_alternative_prebooks
+      - mcp__maqami__post_flights_bookings_bookingid_cancellations
+      - mcp__maqami__post_flights_rates
+      - mcp__maqami__post_flights_verify
+      - mcp__maqami__post_hotels_min_rates
+      - mcp__maqami__post_rates_prebook
+      - mcp__maqami__put_bookings_bookingid_amend
     can_interact: false
     schedules: []
     uses_files_from: []
@@ -136,47 +131,6 @@ workflow:
       stream_chunk_timeout_secs: 600
       allowed_tools:
       - Emit
-      - mcp__maqami__cancelExperienceBooking
-      - mcp__maqami__cancel_hotel_booking
-      - mcp__maqami__getExperienceBooking
-      - mcp__maqami__getExperienceBookingCancelPreview
-      - mcp__maqami__getHotelTaxSchema
-      - mcp__maqami__get_bookings_bookingid
-      - mcp__maqami__get_data_chains
-      - mcp__maqami__get_data_cities
-      - mcp__maqami__get_data_countries
-      - mcp__maqami__get_data_currencies
-      - mcp__maqami__get_data_facilities
-      - mcp__maqami__get_data_flights_airlines
-      - mcp__maqami__get_data_flights_airlines_iatas
-      - mcp__maqami__get_data_flights_airlines_iatas_iatacode
-      - mcp__maqami__get_data_flights_airports
-      - mcp__maqami__get_data_flights_airports_iatas
-      - mcp__maqami__get_data_flights_airports_iatas_iatacode
-      - mcp__maqami__get_data_hotel
-      - mcp__maqami__get_data_hotel_ask
-      - mcp__maqami__get_data_hotel_search
-      - mcp__maqami__get_data_hotels
-      - mcp__maqami__get_data_hotels_room_search
-      - mcp__maqami__get_data_hotels_semantic_search
-      - mcp__maqami__get_data_hoteltypes
-      - mcp__maqami__get_data_iatacodes
-      - mcp__maqami__get_data_languages
-      - mcp__maqami__get_data_reviews
-      - mcp__maqami__get_flights_bookings_bookingid
-      - mcp__maqami__get_flights_bookings_bookingid_cancellations
-      - mcp__maqami__get_flights_bookings_bookingid_services
-      - mcp__maqami__get_prebooks_prebookid
-      - mcp__maqami__listBookings
-      - mcp__maqami__post_bookings_bookingid_alternative_prebooks
-      - mcp__maqami__post_data_hotel_highlights
-      - mcp__maqami__post_flights_bookings_bookingid_cancellations
-      - mcp__maqami__post_flights_rates
-      - mcp__maqami__post_flights_verify
-      - mcp__maqami__post_hotels_min_rates
-      - mcp__maqami__post_hotels_rates
-      - mcp__maqami__post_rates_prebook
-      - mcp__maqami__put_bookings_bookingid_amend
       - mcp__mapbox__area_tool
       - mcp__mapbox__bbox_tool
       - mcp__mapbox__bearing_tool
@@ -208,6 +162,42 @@ workflow:
       - mcp__mapbox__simplify_tool
       - mcp__mapbox__static_map_image_tool
       - mcp__mapbox__union_tool
+      - mcp__maqami__cancel_hotel_booking
+      - mcp__maqami__getHotelTaxSchema
+      - mcp__maqami__get_bookings_bookingid
+      - mcp__maqami__get_data_chains
+      - mcp__maqami__get_data_cities
+      - mcp__maqami__get_data_countries
+      - mcp__maqami__get_data_currencies
+      - mcp__maqami__get_data_facilities
+      - mcp__maqami__get_data_flights_airlines
+      - mcp__maqami__get_data_flights_airlines_iatas
+      - mcp__maqami__get_data_flights_airlines_iatas_iatacode
+      - mcp__maqami__get_data_flights_airports
+      - mcp__maqami__get_data_flights_airports_iatas
+      - mcp__maqami__get_data_flights_airports_iatas_iatacode
+      - mcp__maqami__get_data_hotel
+      - mcp__maqami__get_data_hotel_ask
+      - mcp__maqami__get_data_hotel_search
+      - mcp__maqami__get_data_hotels
+      - mcp__maqami__get_data_hotels_room_search
+      - mcp__maqami__get_data_hotels_semantic_search
+      - mcp__maqami__get_data_hoteltypes
+      - mcp__maqami__get_data_iatacodes
+      - mcp__maqami__get_data_languages
+      - mcp__maqami__get_data_reviews
+      - mcp__maqami__get_flights_bookings_bookingid
+      - mcp__maqami__get_flights_bookings_bookingid_cancellations
+      - mcp__maqami__get_flights_bookings_bookingid_services
+      - mcp__maqami__get_prebooks_prebookid
+      - mcp__maqami__listBookings
+      - mcp__maqami__post_bookings_bookingid_alternative_prebooks
+      - mcp__maqami__post_flights_bookings_bookingid_cancellations
+      - mcp__maqami__post_flights_rates
+      - mcp__maqami__post_flights_verify
+      - mcp__maqami__post_hotels_min_rates
+      - mcp__maqami__post_rates_prebook
+      - mcp__maqami__put_bookings_bookingid_amend
     can_interact: false
     schedules: []
     uses_files_from: []
@@ -271,47 +261,6 @@ workflow:
       stream_chunk_timeout_secs: 600
       allowed_tools:
       - Emit
-      - mcp__maqami__cancelExperienceBooking
-      - mcp__maqami__cancel_hotel_booking
-      - mcp__maqami__getExperienceBooking
-      - mcp__maqami__getExperienceBookingCancelPreview
-      - mcp__maqami__getHotelTaxSchema
-      - mcp__maqami__get_bookings_bookingid
-      - mcp__maqami__get_data_chains
-      - mcp__maqami__get_data_cities
-      - mcp__maqami__get_data_countries
-      - mcp__maqami__get_data_currencies
-      - mcp__maqami__get_data_facilities
-      - mcp__maqami__get_data_flights_airlines
-      - mcp__maqami__get_data_flights_airlines_iatas
-      - mcp__maqami__get_data_flights_airlines_iatas_iatacode
-      - mcp__maqami__get_data_flights_airports
-      - mcp__maqami__get_data_flights_airports_iatas
-      - mcp__maqami__get_data_flights_airports_iatas_iatacode
-      - mcp__maqami__get_data_hotel
-      - mcp__maqami__get_data_hotel_ask
-      - mcp__maqami__get_data_hotel_search
-      - mcp__maqami__get_data_hotels
-      - mcp__maqami__get_data_hotels_room_search
-      - mcp__maqami__get_data_hotels_semantic_search
-      - mcp__maqami__get_data_hoteltypes
-      - mcp__maqami__get_data_iatacodes
-      - mcp__maqami__get_data_languages
-      - mcp__maqami__get_data_reviews
-      - mcp__maqami__get_flights_bookings_bookingid
-      - mcp__maqami__get_flights_bookings_bookingid_cancellations
-      - mcp__maqami__get_flights_bookings_bookingid_services
-      - mcp__maqami__get_prebooks_prebookid
-      - mcp__maqami__listBookings
-      - mcp__maqami__post_bookings_bookingid_alternative_prebooks
-      - mcp__maqami__post_data_hotel_highlights
-      - mcp__maqami__post_flights_bookings_bookingid_cancellations
-      - mcp__maqami__post_flights_rates
-      - mcp__maqami__post_flights_verify
-      - mcp__maqami__post_hotels_min_rates
-      - mcp__maqami__post_hotels_rates
-      - mcp__maqami__post_rates_prebook
-      - mcp__maqami__put_bookings_bookingid_amend
       - mcp__mapbox__area_tool
       - mcp__mapbox__bbox_tool
       - mcp__mapbox__bearing_tool
@@ -343,6 +292,42 @@ workflow:
       - mcp__mapbox__simplify_tool
       - mcp__mapbox__static_map_image_tool
       - mcp__mapbox__union_tool
+      - mcp__maqami__cancel_hotel_booking
+      - mcp__maqami__getHotelTaxSchema
+      - mcp__maqami__get_bookings_bookingid
+      - mcp__maqami__get_data_chains
+      - mcp__maqami__get_data_cities
+      - mcp__maqami__get_data_countries
+      - mcp__maqami__get_data_currencies
+      - mcp__maqami__get_data_facilities
+      - mcp__maqami__get_data_flights_airlines
+      - mcp__maqami__get_data_flights_airlines_iatas
+      - mcp__maqami__get_data_flights_airlines_iatas_iatacode
+      - mcp__maqami__get_data_flights_airports
+      - mcp__maqami__get_data_flights_airports_iatas
+      - mcp__maqami__get_data_flights_airports_iatas_iatacode
+      - mcp__maqami__get_data_hotel
+      - mcp__maqami__get_data_hotel_ask
+      - mcp__maqami__get_data_hotel_search
+      - mcp__maqami__get_data_hotels
+      - mcp__maqami__get_data_hotels_room_search
+      - mcp__maqami__get_data_hotels_semantic_search
+      - mcp__maqami__get_data_hoteltypes
+      - mcp__maqami__get_data_iatacodes
+      - mcp__maqami__get_data_languages
+      - mcp__maqami__get_data_reviews
+      - mcp__maqami__get_flights_bookings_bookingid
+      - mcp__maqami__get_flights_bookings_bookingid_cancellations
+      - mcp__maqami__get_flights_bookings_bookingid_services
+      - mcp__maqami__get_prebooks_prebookid
+      - mcp__maqami__listBookings
+      - mcp__maqami__post_bookings_bookingid_alternative_prebooks
+      - mcp__maqami__post_flights_bookings_bookingid_cancellations
+      - mcp__maqami__post_flights_rates
+      - mcp__maqami__post_flights_verify
+      - mcp__maqami__post_hotels_min_rates
+      - mcp__maqami__post_rates_prebook
+      - mcp__maqami__put_bookings_bookingid_amend
     can_interact: false
     schedules: []
     uses_files_from: []

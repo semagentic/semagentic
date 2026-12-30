@@ -524,7 +524,7 @@ class ConversationSupervisors:
     @staticmethod
     def _memory_user(message: InboundMessage, wake: bool) -> Optional[str]:
         """The visitor ID for this chat when Chat server memory is on."""
-        if message.channel != CHAT_SERVER or memory_settings() is None:
+        if message.channel != CHAT_SERVER:
             return None
         return user_for_message(message, wake=wake)
 
@@ -571,6 +571,7 @@ class ConversationSupervisors:
             return False
         if (
             not pending.call_started or not pending.message.starts_call or message.user_account != pending.message.user_account
+            or message.memory_consent != pending.message.memory_consent
         ):
             return False
         self._job_event(message, {"type": "workflow_prompt", "text": message.text,

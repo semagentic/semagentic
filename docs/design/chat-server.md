@@ -647,6 +647,21 @@ channel before the relay delivers any messages or advances its cursor.
 | `GET /relay/messages` — Get new messages | the relay | the chat server token |
 | `POST /relay/replies` — Post a reply | the relay | the chat server token |
 
+#### Memory choices
+
+Both clients read `memory` on `GET /visitor/chat` and submit a choice to
+`POST /visitor/memory` with the same verified identity. The built-in
+server receives the notice on startup. The external server receives it
+through authenticated `POST /relay/memory`. See the [visitor API](../dev/api.md#memory-consent)
+and [relay API](../dev/api.md#relay-api) for the fields.
+
+The server serializes choices with text and call markers in SQLite. A
+pending choice blocks both. A change inserts end markers across the
+account's open chats. Withdrawal also inserts a separate `memory_off` or
+`memory_forget` control row, ordered with messages on the same cursor.
+Only consenting turns carry the project's revision. A visitor cannot
+supply a revision in a chat message to grant memory.
+
 #### Send a message: `POST /visitor/messages`
 
 The chat page calls it when the visitor presses Send.
@@ -803,6 +818,7 @@ The chat server:
 | `text` | what the visitor typed |
 | `account` | the store account the chat started with, or empty for a visitor who was not signed in |
 | `email` | that account's email, or empty |
+| `memory_consent` | the current notice revision for an opted-in account, otherwise absent |
 
 `account` and `email` are optional. A chat server that sends neither has
 no signed-in visitors. The relay drops a message whose `account`
@@ -1024,7 +1040,7 @@ chat server to trust by entering its address and token. Usually it is the busine
 own site.
 
 **The install trusts the chat server about who is signed in**, in the same
-way. A message's `account` and `email` reach root and no further: root maps
+way. A message's `account` and `email` reach root. After opt-in, root maps
 the account to an opaque user id and binds that visitor's memory to the
 conversation ([memory.md](memory.md)). No task sees the account or the email.
 

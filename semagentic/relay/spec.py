@@ -71,6 +71,12 @@ MAX_SERVICE_URL_CHARS = 2048
 # Per-visitor memory on the chat server channel (docs/design/memory.md): how long
 # a profile may be, and how many facts one visitor may have, until the admin
 # chooses.
+DEFAULT_CONSENT_MESSAGE = (
+    "With your permission, this assistant can remember details you share, such as your preferences, needs and "
+    "plans, across future conversations here. This helps you pick up where you left off without having to "
+    "repeat yourself. You can change your mind at any time in Chat settings."
+)
+MAX_CONSENT_CHARS = 2000
 DEFAULT_MAX_PROFILE_CHARS = 4000
 MAX_PROFILE_CHARS_RANGE = (500, 20000)
 DEFAULT_MAX_FACTS = 200
@@ -163,6 +169,7 @@ class MemoryConfig:
     max_profile_chars: int = DEFAULT_MAX_PROFILE_CHARS
     max_facts: int = DEFAULT_MAX_FACTS
     compaction: CompactionConfig = field(default_factory=CompactionConfig)
+    consent_message: str = DEFAULT_CONSENT_MESSAGE
 
     @staticmethod
     def from_data(data, where: str = "memory") -> "MemoryConfig":
@@ -174,7 +181,7 @@ class MemoryConfig:
         if "dream" in data and "compaction" not in data:
             data = dict(data)
             data["compaction"] = data.pop("dream")
-        unknown = sorted(set(data) - {"enabled", "embedding", "max_profile_chars", "max_facts", "compaction"})
+        unknown = sorted(set(data) - {"enabled", "embedding", "max_profile_chars", "max_facts", "compaction", "consent_message"})
         if unknown:
             raise EigenError(f"{where} has unknown keys: {', '.join(unknown)}", code="relay.spec.memory_unknown_keys")
         enabled = data.get("enabled", False)
@@ -195,8 +202,13 @@ class MemoryConfig:
         if not _whole_within(max_facts, MAX_FACTS_RANGE):
             raise EigenError(f"{where}: the number of facts must be a whole number from "
                              f"{MAX_FACTS_RANGE[0]} to {MAX_FACTS_RANGE[1]}", code="relay.spec.memory_max_facts")
+        consent = data.get("consent_message", "")
+        if not isinstance(consent, str) or len(consent) > MAX_CONSENT_CHARS:
+            raise EigenError(f"{where}: the memory consent message must be text of at most {MAX_CONSENT_CHARS} characters",
+                             code="relay.spec.consent_message")
         return MemoryConfig(
             enabled=enabled,
+            consent_message=consent.strip() or DEFAULT_CONSENT_MESSAGE,
             embedding=embedding.strip(),
             max_profile_chars=max_profile_chars,
             max_facts=max_facts,
@@ -206,6 +218,7 @@ class MemoryConfig:
     def to_dict(self) -> dict:
         return {
             "enabled": self.enabled,
+            **({"consent_message": self.consent_message} if self.consent_message != DEFAULT_CONSENT_MESSAGE else {}),
             **({"embedding": self.embedding} if self.embedding else {}),
             "max_profile_chars": self.max_profile_chars,
             "max_facts": self.max_facts,

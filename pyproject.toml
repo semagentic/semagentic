@@ -74,7 +74,7 @@ packages = [
 [tool.setuptools.package-data]
 "chat_serv" = ["shared/*.js"]
 "chat_serv.external" = ["*.html"]
-"chat_serv.viewer" = ["*.html", "*.js", "maps/*.html", "maps/*.js", "voice/*.js", "vendor/*"]
+"chat_serv.viewer" = ["*.html", "*.js", "*.svg", "maps/*.html", "maps/*.js", "voice/*.js", "vendor/*"]
 # The client's own files, which are the whole of what it serves. Not optional:
 # without them the supervisor's client port answers a browser with a 404
 # instead of a page. The fonts are in that list because the page is served

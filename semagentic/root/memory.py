@@ -1,7 +1,7 @@
 """Root's side of per-visitor memory (docs/design/memory.md).
 
 Root decides whose memory a supervisor's task may use. A Chat server message
-names the store account its chat started with. When memory is on, root maps
+names the store account its chat started with. After consent, root maps
 that account to an opaque ``user_id`` and binds it to the conversation's
 supervisor, on root's side of the pipe. The binding gives a memory grant to one
 task's gateway session, either the conversation's interactive task or the
@@ -36,12 +36,13 @@ from ..memory.users import (
     get_user,
     list_users,
     resolve_user,
+    revoke_consent,
     user_for_chat,
 )
 from ..relay.message import InboundMessage
 from ..relay.spec import CHAT_SERVER, MemoryConfig
 from ..runtime.errors import MemoryIdentityError, MemoryStoreError
-from ..supervisor.channel_store import read_channel_config
+from ..supervisor.channel_store import consent_revision, read_channel_config
 
 
 @dataclass(frozen=True)
@@ -60,23 +61,51 @@ def memory_settings() -> Optional[MemoryConfig]:
 
 
 def user_for_message(message: InboundMessage, *, wake: bool = False) -> Optional[str]:
-    """The ``user_id`` a Chat server message is from, or ``None`` for a visitor who is not logged in.
+    """The visitor ID for memory, or ``None`` without a current opt-in.
 
     Resolve the visitor's account to an ID, creating one on first use.
     An event carries no account, so use the ID recorded for its chat.
     Raise :class:`MemoryIdentityError` if the visitor's identity changes
     during the chat.
     """
+    config = memory_settings()
+    if config is None:
+        return None
+    revision = consent_revision(config)
     recorded = user_for_chat(message.conversation)
     if message.user_account:
         if recorded is not None and recorded.account != message.user_account:
             raise MemoryIdentityError("this chat started with another sign-in",
                                       code="root.memory.identity_changed")
-        return resolve_user(message.user_account, message.user_email, message.conversation)
+        if message.memory_consent != revision:
+            return None
+        return resolve_user(message.user_account, message.user_email, message.conversation, consent=revision)
     if recorded is not None and not wake:
         raise MemoryIdentityError("this chat started with a sign-in, and this message has none",
                                   code="root.memory.identity_changed")
-    return recorded.user_id if recorded is not None else None
+    return recorded.user_id if recorded is not None and recorded.consent == revision else None
+
+
+def withdraw_memory(event: dict, *, end_conversations: Callable[[MemoryUser], None],
+                    stop_compaction: Callable[[str], None]) -> None:
+    """Apply a withdrawal from this project's chat server to the verified account alone."""
+    spec = read_channel_config(CHAT_SERVER)
+    account = event.get("user_account")
+    if (event.get("type") not in ("memory_off", "memory_forget") or event.get("channel") != CHAT_SERVER
+            or not spec or not spec.memory.enabled or not isinstance(account, str) or not account
+            or spec.builtin != account.startswith("\0builtin:")
+            or event.get("memory_consent") != consent_revision(spec.memory)):
+        return
+    user = revoke_consent(account)
+    if not user:
+        return
+    if event["type"] == "memory_forget":
+        # revoke_consent detached the chats. End those captured before the change.
+        forget_user_memory(user.user_id, end_conversations=lambda _: end_conversations(user),
+                           stop_compaction=stop_compaction)
+    else:
+        stop_compaction(user.user_id)
+        end_conversations(user)
 
 
 def memory_binding(user_id: str, graph: GraphSpec, config: MemoryConfig, source_conv: str) -> Optional[MemoryBinding]:

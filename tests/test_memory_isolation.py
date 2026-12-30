@@ -28,7 +28,7 @@ from semagentic.root.memory import MemoryBinding, memory_settings
 from semagentic.root.services import RootServices
 from semagentic.runtime.errors import ToolError
 from semagentic.runtime.tools import ToolRegistry
-from semagentic.supervisor.channel_store import set_channel_memory
+from semagentic.supervisor.channel_store import consent_revision, set_channel_memory
 from semagentic.supervisor.workspace import read_graph
 from support import declare_graph
 from test_memory_flow import Root
@@ -264,7 +264,8 @@ def test_the_account_and_email_never_reach_a_child_a_grant_or_a_prompt():
     set_channel_memory("chat_server", {"enabled": True})
     root = Root()
     child = root.submit(InboundMessage("chat_server", "c_one", "c_one", "1", "hello",
-                                       user_account="acct-secret-1", user_email="ana@example.com"))
+                                       user_account="acct-secret-1", user_email="ana@example.com",
+                                       memory_consent=consent_revision(memory_settings())))
     memory = root.grant(child)
     write_profile(memory.path, "## Timezone\nEurope/Berlin", 1000, expected_revision=profile_revision(""))
     try:

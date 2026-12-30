@@ -14,7 +14,7 @@ from semagentic.index.store import build_index
 from semagentic.memory.files import (
     FactFields, delete_fact, facts_folder, index_file, read_facts, save_fact, user_folder,
 )
-from semagentic.memory.users import resolve_user
+from semagentic.memory.users import resolve_user, revoke_consent
 from semagentic.relay.spec import MemoryConfig
 from semagentic.root.conversations import SCHEDULE_CHANNEL
 from semagentic.root.compaction import (
@@ -24,7 +24,7 @@ from semagentic.root.memory import forget_user_memory, memory_settings
 from semagentic.root.scheduler import (
     COMPACTION_SCHEDULE, OUTCOME_DONE, OUTCOME_FAILED, OUTCOME_PUBLISHED, OUTCOME_STOPPED, Scheduler,
 )
-from semagentic.supervisor.channel_store import set_channel_memory
+from semagentic.supervisor.channel_store import consent_revision, set_channel_memory
 from semagentic.supervisor.workspace import read_graph
 from support import declare_graph
 
@@ -98,7 +98,7 @@ def memory_on():
 
 
 def user(account, *facts, built=False):
-    user_id = resolve_user(account, "", "c_" + account)
+    user_id = resolve_user(account, "", "c_" + account, consent=consent_revision(memory_settings()))
     for text in facts:
         save_fact(user_folder(user_id), FactFields(text=text, category="Meeting"), max_facts=50, source_conv="c")
     if built:
@@ -320,6 +320,15 @@ def test_compaction_uses_the_setting_at_rebuild_time_if_embeddings_were_turned_o
     assert run.done.wait(10)
     assert run.rebuilt == [active]
     assert not needs_compaction(active)
+
+
+def test_compaction_skips_users_without_current_consent():
+    conversations = FakeConversations()
+    user("ana", "Meet on Monday")
+    revoke_consent("ana")
+    allowed = user("ben", "Meet on Tuesday")
+    Pass(conversations).run()
+    assert conversations.compacted() == [allowed]
 
 
 def test_a_user_with_an_open_conversation_is_skipped():

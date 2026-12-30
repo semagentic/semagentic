@@ -63,7 +63,10 @@ class Calls:
             if chat in self.active:
                 return
             self.app._allow_message(chat)
-            call = _Call(self.app.store.add_message(chat, "Voice call", kind="call"))
+            marker = self.app.store.add_message(chat, "Voice call", kind="call")
+            if marker is None:
+                return
+            call = _Call(marker)
             self.active[chat] = call
 
         def active():

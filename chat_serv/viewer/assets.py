@@ -8,6 +8,7 @@ VIEWER_DIR = Path(__file__).resolve().parent
 
 FILES = {
     "/": VIEWER_DIR / "chat.html",
+    "/chat.svg": VIEWER_DIR / "chat.svg",
     "/semagentic-chat.js": VIEWER_DIR.parent / "shared" / "semagentic-chat.js",
     "/visitor.js": VIEWER_DIR / "visitor.js",
     "/viewer.js": VIEWER_DIR / "viewer.js",
@@ -37,6 +38,6 @@ def asset(route: str):
             folder = file.parent if filename == "map-viewer.js" else VIEWER_DIR
             body = body.replace(f"/* {filename} */".encode(), (folder / filename).read_bytes())
         policy = HOST_POLICY
-    mime = "text/html" if file.suffix == ".html" else "text/javascript"
+    mime = {".html": "text/html", ".js": "text/javascript", ".svg": "image/svg+xml"}[file.suffix]
     return body, mime + "; charset=utf-8", (("Content-Security-Policy", policy),
                                           ("X-Content-Type-Options", "nosniff"))

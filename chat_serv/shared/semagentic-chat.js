@@ -275,6 +275,56 @@
     .right .resize::before { left: 6px; border-left: 2px solid currentColor; }
     .left .resize { right: 0; cursor: nesw-resize; }
     .left .resize::before { right: 6px; border-right: 2px solid currentColor; }
+    .panel.choosing { background: var(--surface-0); }
+    .panel.choosing > :is(.log, form, footer, .activity), .panel.choosing header :is(.end-chat, .copy-conversation) {
+      display: none;
+    }
+    .consent { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; display: flex;
+      padding: 24px; container-type: inline-size; }
+    .consent-card { margin: auto; width: min(100%, 522px); padding: 30px; border-radius: 18px;
+      border: 1px solid var(--border); background: var(--surface-2); box-shadow: 0 6px 24px rgba(0,0,0,.06); }
+    .consent:focus { outline: none; }
+    .consent-caption { display: flex; align-items: center; gap: 7px; margin-bottom: 14px;
+      font-size: 13px; font-weight: 600; color: var(--text-accent); }
+    .consent-caption svg { font-size: 20px; stroke-width: 1.7; }
+    .consent h3 { font-size: 22px; line-height: 1.3; font-weight: 600; letter-spacing: -.02em;
+      text-wrap: balance; margin: 0; }
+    .consent p { margin: 14px 0 0; color: var(--text-secondary); font-size: 15px; line-height: 1.6;
+      white-space: pre-wrap; overflow-wrap: anywhere; }
+    .consent a { color: var(--text-accent); text-underline-offset: 3px; font-weight: 500; }
+    .consent a:hover { text-decoration-thickness: 2px; }
+    .consent .note { font-size: 13px; }
+    .consent label { display: flex; gap: 10px; margin-top: 14px; align-items: start; }
+    .consent input { margin: 3px 0 0; accent-color: var(--accent); }
+    .consent-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 24px; }
+    .memory-button { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px;
+      cursor: pointer; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
+      border-radius: 10px; min-height: 46px; font: 500 15px/1.4 var(--font-sans); overflow-wrap: anywhere; }
+    .memory-button svg { color: var(--text-accent); font-size: 18px; }
+    .memory-button:enabled:hover { border-color: var(--text-accent); background: var(--bg-accent); }
+    .memory-button:disabled { opacity: .6; cursor: default; }
+    @container (max-width: 440px) {
+      .consent-card { padding: 20px; }
+      .consent h3 { font-size: 19px; }
+      .consent p, .consent .memory-button { font-size: 14px; }
+      .consent .memory-button { padding: 11px; gap: 8px; }
+      .consent-buttons { margin-top: 18px; }
+    }
+    @container (max-width: 354px) {
+      .consent-buttons { grid-template-columns: 1fr; }
+    }
+    :host(:not([data-standalone])) .consent { padding: 16px; }
+    @media (max-width: 480px) {
+      .consent, :host(:not([data-standalone])) .consent { padding: 10px; }
+    }
+    dialog { width: min(416px, 94vw); padding: 20px; color: var(--text-primary); background: var(--surface-2);
+      border: 1px solid var(--border); border-radius: 12px; font: 14px/1.5 var(--font-sans); }
+    dialog::backdrop { background: #0006; }
+    .memory-preference { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+      margin-block: 16px; border-top: 1px solid var(--border); padding-top: 14px; }
+    .memory-preference h3 { flex: 1; margin: 0; font: inherit; }
+    .memory-preference p { flex-basis: 100%; margin: 0; color: var(--text-secondary); }
+    :host(:not([data-standalone])) dialog .actions { justify-content: end; }
     .log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px;
       display: flex; flex-direction: column; gap: 8px; }
     .greeting { color: var(--text-secondary); font-size: 14px; margin: 0; }
@@ -336,8 +386,11 @@
     return node;
   }
 
-  // Tabler outline paths from semagentic/web/icons.js (MIT, see NOTICE.md).
+  // The shield is local to the chat. Other paths are Tabler outlines from
+  // semagentic/web/icons.js (MIT, see NOTICE.md).
   const icons = {
+    shield: "M12 2.5Q16 5 20 6v5q0 7-8 10.5Q4 18 4 11V6q4-1 8-3.5z " +
+      "M12 8.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3M12 11.5v3",
     microphone: "M9 5a3 3 0 0 1 6 0v5a3 3 0 0 1 -6 0z M5 10a7 7 0 0 0 14 0 M8 21h8 M12 17v4",
     phone: "M5 4h4l2 5l-2.5 1.5a11 11 0 0 0 5 5l1.5 -2.5l5 2v4a2 2 0 0 1 -2 2a16 16 0 0 1 -15 -15a2 2 0 0 1 2 -2",
     settings: "M4 6h16 M4 12h16 M4 18h16 M8 4v4 M16 10v4 M10 16v4",
@@ -426,7 +479,17 @@
     form.append(input, send);
     panel.append(header, log, status, form);
     const chatState = element("span", { class: "chat-state busy", role: "status" }, "connecting");
-    const copy = element("button", { class: "copy", type: "button", hidden: "" });
+    const copy = element("button", { class: "copy copy-conversation", type: "button", hidden: "" });
+    const settingsDialog = element("dialog", { id: "chat-settings", "aria-labelledby": "settings-title" });
+    settingsDialog.append(element("h2", { id: "settings-title" }, "Chat settings"));
+    const preference = element("section", { class: "memory-preference", hidden: "" });
+    const memorySettings = element("button", { class: "end", type: "button" });
+    const bubbleSettings = element("button", { class: "end", type: "button", hidden: "",
+      "aria-label": "Chat settings", title: "Chat settings" });
+    const consent = element("section", { class: "consent", "aria-labelledby": "consent-title", tabindex: "-1", hidden: "" });
+    header.after(consent);
+    let memory = null;
+    let invitation = "";
     let agentLabel = "Assistant";
     let copyTimer;
     if (page) {
@@ -445,11 +508,20 @@
       copy.addEventListener("click", copyConversation);
     } else {
       end.textContent = "End chat";
+      end.classList.add("end-chat");
+      bubbleSettings.append(icon("settings"));
+      bubbleSettings.onclick = () => showConsent(true);
+      actions.append(bubbleSettings);
       send.textContent = "Send";
       actions.append(end, close);
       root.append(bubble);
+      const done = element("button", { class: "end", type: "button" }, "Done");
+      done.onclick = () => settingsDialog.close();
+      const buttons = element("div", { class: "actions" });
+      buttons.append(done);
+      settingsDialog.append(preference, buttons);
     }
-    root.append(panel);
+    root.append(panel, settingsDialog);
 
     const state = { open: false, loaded: false, lastId: null, activityId: "", active: false, busy: false, refused: false,
       timer: 0, controller: null };
@@ -518,6 +590,7 @@
     // Polling stops: every request would be refused until the page is reloaded.
     function askToReload() {
       state.refused = true;
+      displayMemory(null);
       if (page) {
         stopPoll();
         clearChat();
@@ -528,13 +601,17 @@
     }
 
     function updateButtons() {
-      send.disabled = state.busy || state.refused;
+      input.disabled = state.refused || !consent.hidden || !state.loaded;
+      send.disabled = state.busy || input.disabled;
+      memorySettings.disabled = state.busy || state.refused;
+      bubbleSettings.disabled = state.busy || state.refused || !consent.hidden;
       if (!page?.call) end.disabled = state.busy || !state.active;
       if (page) {
         const label = page.call?.update(state) ||
           (state.busy ? "working" : !state.loaded ? "connecting" : state.active ? "waiting" : "new");
         if (chatState.textContent !== label) chatState.textContent = label;
         chatState.classList.toggle("busy", state.busy || !state.loaded);
+        if (!consent.hidden) end.disabled = true;
       }
     }
 
@@ -592,6 +669,122 @@
       if (fromAgent && state.loaded && !state.open) dot.hidden = false;
     }
 
+    const consentQuestion = "May the assistant remember your preferences across chats?";
+
+    function consentText(message) {
+      const paragraph = element("p");
+      // Keep author text literal. Only the settings label opens a local dialog.
+      for (const part of message.split(/\b(Chat settings)\b/g)) {
+        if (part !== "Chat settings") {
+          paragraph.append(part);
+          continue;
+        }
+        const link = element("a", { href: "#chat-settings", "aria-haspopup": "dialog" }, part);
+        link.onclick = (event) => {
+          event.preventDefault();
+          if (!state.busy && !state.refused) settingsDialog.showModal();
+        };
+        paragraph.append(link);
+      }
+      return paragraph;
+    }
+
+    function consentButtons(first, forget) {
+      const buttons = element("div", { class: "consent-buttons" });
+      const button = (label, symbol, onclick) => {
+        const choice = element("button", { type: "button", class: "memory-button" });
+        choice.append(icon(symbol), label);
+        choice.onclick = onclick;
+        buttons.append(choice);
+      };
+      button(memory.allowed ? "Turn off memory" : "Yes, continue", "check",
+        () => chooseMemory(!memory.allowed, forget.checked));
+      if (first) button("No", "x", () => chooseMemory(false));
+      else button("Cancel", "x", () => showConsent(false));
+      return buttons;
+    }
+
+    function showConsent(open) {
+      panel.classList.toggle("choosing", open);
+      consent.hidden = !open;
+      updateButtons();
+      if (!open) {
+        resizeInput();
+        if (state.open) input.focus();
+        return;
+      }
+      const first = memory.allowed === null;
+      const card = element("div", { class: "consent-card" });
+      const heading = element("div", { class: "consent-caption" });
+      heading.append(icon("shield"), memory.allowed ? "Chat settings" : "Consent request");
+      const title = element("h3", { id: "consent-title" },
+        memory.allowed ? "Stop remembering your preferences across chats?" : consentQuestion);
+      const forget = element("input", { type: "checkbox" });
+      const detail = memory.allowed
+        ? "This assistant will stop using your saved details and won’t remember new ones across chats. " +
+          "You can turn memory back on at any time."
+        : memory.message;
+      card.append(heading, title, consentText(detail));
+      if (!first) {
+        card.append(element("p", { class: "note" },
+          "Changing this setting ends your open chats with this assistant."));
+        if (memory.allowed) {
+          const label = element("label");
+          label.append(forget, "Also delete my saved memories. This cannot be undone.");
+          card.append(label);
+        }
+      }
+      card.append(consentButtons(first, forget));
+      consent.replaceChildren(card);
+      consent.scrollTop = 0;
+      if (state.open) consent.focus();
+    }
+
+    function displayMemory(next) {
+      if (next?.token === memory?.token) return;
+      memory = next;
+      bubbleSettings.hidden = !memory || memory.allowed === null;
+      preference.hidden = !memory;
+      if (!memory) settingsDialog.close();
+      else if (memory.allowed === null) {
+        preference.replaceChildren(element("h3", {}, "Preferences across chats"),
+          element("p", {}, "No choice yet. Answer the consent request first. You can change your choice here later."));
+      } else {
+        memorySettings.textContent = memory.allowed ? "Memory is on" : "Memory is off";
+        preference.replaceChildren(element("h3", {}, "Preferences across chats"), memorySettings);
+      }
+      showConsent(memory?.allowed === null);
+    }
+
+    memorySettings.onclick = () => {
+      settingsDialog.close();
+      showConsent(true);
+    };
+
+    async function chooseMemory(allowed, forget = false) {
+      if (state.busy || state.refused) return;
+      stopPoll();
+      state.busy = true;
+      for (const el of consent.querySelectorAll("button, input")) el.disabled = true;
+      try {
+        const answer = await request("POST", "/visitor/memory", { token: memory.token, allowed, forget });
+        if (memory.allowed !== null) {
+          clearChat();
+          input.value = "";
+        }
+        displayMemory(answer.memory);
+        say("");
+      } catch (error) {
+        if (error.code === "memory_changed" || REFUSED_NOTE.has(error.code)) askToReload();
+        else say(errorText(error, "Could not save your choice. Please try again."));
+      } finally {
+        state.busy = false;
+        for (const el of consent.querySelectorAll("button, input")) el.disabled = state.refused;
+        updateButtons();
+        poll();
+      }
+    }
+
     function watching() {
       return state.open && !document.hidden;
     }
@@ -615,14 +808,23 @@
         if (page && !page.call) query += (query ? "&" : "?") + "activity=" + state.activityId;
         const answer = await request("GET", "/visitor/chat" + query, null, controller.signal);
         if (state.controller !== controller) return;
+        displayMemory(answer.memory);
         (answer.items || []).forEach(show);
         if (page && !page.call) {
           if (watching() && (answer.items?.length || (answer.activity_id || "") !== state.activityId)) interval = 150;
           state.activityId = answer.activity_id || "";
           showActivity(answer.activity || "");
         }
+        const first = !state.loaded;
         state.loaded = true;
         updateButtons();
+        if (first && state.open && !input.disabled) input.focus();
+        if (invitation && consent.hidden) {
+          const text = invitation;
+          invitation = "";
+          submit(text);
+          return;
+        }
         if (status.dataset.reach) say("");
       } catch (error) {
         if (error.name === "AbortError" || state.controller !== controller) return;
@@ -694,7 +896,7 @@
       if (open) {
         dot.hidden = true;
         resizeInput();
-        input.focus();
+        (consent.hidden ? input : consent).focus();
       }
       poll();
     }
@@ -724,7 +926,7 @@
     document.addEventListener("visibilitychange", () => { if (state.loaded || state.open) poll(); });
 
     if (page) {
-      page.start({ host, root, actions, header, request, say, showActivity, resizeInput,
+      page.start({ host, root, actions, header, request, say, showActivity, resizeInput, settingsDialog, preference,
                    end, endChat, input, poll, updateButtons }).then(begin).catch((error) => {
         state.refused = true;
         panel.hidden = false;
@@ -735,14 +937,15 @@
 
     function begin(taskName) {
       if (taskName) agentLabel = taskName;
+      updateButtons();
       const url = new URL(location.href);
       const code = url.searchParams.get(INVITE_PARAM);
       if (code !== null) {
         url.searchParams.delete(INVITE_PARAM);
         history.replaceState(history.state, "", url.href);
         if (INVITE_CODE.test(code)) {
+          invitation = "/invite " + code;
           setOpen(true);
-          submit("/invite " + code);
           return;
         }
       }

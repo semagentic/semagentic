@@ -46,6 +46,7 @@ class ChannelContext:
     log: Callable[[str], None]
     # The keychain entries the channel spends beside ``credential``, by name.
     secrets: Mapping[str, str] = field(default_factory=dict)
+    memory_revision: Optional[str] = None
 
 
 class ChannelPlugin(ABC):
@@ -103,6 +104,7 @@ class Relay:
         cursors: Optional[Mapping[str, str]] = None,
         proxies: Optional[Mapping[str, str]] = None,
         chat_socket: str = "",
+        memory_policy: Optional[Mapping[str, str]] = None,
     ) -> None:
         # Reattaching the editor reconfigures the relay. Calls belong to
         # the running chat server, whose private socket is stable.
@@ -140,6 +142,7 @@ class Relay:
                     stopping=stopping,
                     log=self.log,
                     secrets=secrets,
+                    memory_revision=(memory_policy or {}).get(key),
                 )
                 # Before ``start``, so it cannot overwrite a state the plugin's
                 # own thread reports.

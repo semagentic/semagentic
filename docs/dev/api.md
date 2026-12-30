@@ -492,6 +492,7 @@ Rebuild indexes and review tools on the destination.
 | Memory field | Default | Constraint |
 | --- | --- | --- |
 | `enabled` | false | Boolean. Requires verified identity and interactive task memory instructions when enabled. |
+| `consent_message` | Built-in visitor prompt | Plain text up to 2000 characters. Surrounding whitespace is trimmed. Missing or blank uses the default. Only overrides are exported. |
 | `embedding` | empty | Supported embedding model ID or keyword-only search. |
 | `max_profile_chars` | 4000 | Integer 500–20000. |
 | `max_facts` | 200 | Integer 10–100000. |
@@ -503,6 +504,13 @@ The reader accepts `dream` in place of `compaction` and a legacy boolean
 `compaction.enabled`. Memory activation controls compaction. A visitor's
 ordinary memory grant is limited to the interactive task. Built-in and
 external accounts have separate identities. Ending a chat preserves memory.
+
+**Breaking change for memory-enabled deployments.** A verified sign-in
+alone no longer grants memory. Upgrade the chat server and client together
+with the relay. Existing visitors choose before their next chat. Saved
+profiles and facts stay on disk. Until the visitor opts in to the current
+message, the workflow cannot read or write them or run compaction for that
+visitor. Project exports exclude choices and consent revisions.
 
 ### Remote MCP servers
 
@@ -734,7 +742,7 @@ Channel changes apply to subsequent messages unless a stop is required.
 Channel status contains `configured, token_present, credentials, admission,
 rendering, service_url, max_open_chats, allow_from, running, state, detail`.
 `credentials` maps roles to secret names. Chat server adds `builtin,
-sharing, memory, embedding_models`. A built-in channel needs no token.
+sharing, memory, default_consent_message, embedding_models`. A built-in channel needs no token.
 
 Redeem `/invite CODE` or `/start CODE` to admit the sender. The invite
 label does not restrict who can redeem it. Duplicate messages are ignored.
@@ -784,7 +792,7 @@ channel. The opaque `user_id` comes from the memory listing.
 
 | Method | Parameters | Result and side effects |
 | --- | --- | --- |
-| `set_channel_memory` | `memory` | Replace [memory settings](#channel-and-memory-settings). Returns `{active}`. Changing `enabled` requires a stopped workflow and turns off sharing. |
+| `set_channel_memory` | `memory` | Replace [memory settings](#channel-and-memory-settings). Returns `{active}`. Changing `enabled` or `consent_message` requires a stopped workflow. Changing `enabled` turns off sharing. |
 | `has_visitor_memory` | — | `{has_memory}`. |
 | `list_memory_users` | — | `{active, users}`. Each user includes counts `facts` and `profile_chars`. |
 | `get_user_memory` | `user_id` | `{user, profile, profile_revision, facts, unreadable}`. |
@@ -934,7 +942,8 @@ return early with no rows. Process rows oldest first.
 | Method and path | Input | Success fields and behavior |
 | --- | --- | --- |
 | `POST /visitor/messages` | `{text}`, nonblank, at most 8000 characters | `{id}` acknowledges storage. Creates a chat cookie if needed. Workflow admission and reply happen later. |
-| `GET /visitor/chat` | Query `after?, wait?` | `{items}`. No cursor returns the last 50 rows. With a cursor, up to 100 new rows. No chat returns an empty list. |
+| `POST /visitor/memory` | Verified visitor, `{token, allowed, forget?}`. Strict booleans. `forget:true` requires `allowed:false`. | `{memory}` with the updated choice. |
+| `GET /visitor/chat` | Query `after?, wait?` | `{items, memory?}`. No cursor returns the last 50 rows. With a cursor, up to 100 new rows. No chat returns an empty list. |
 | `POST /visitor/end` | No body | `{id}` for the end marker or null if no chat to end. Repeating before a new message returns the existing end ID. |
 | `GET /visitor/images/<id>` | Message ID and chat cookie. No version header required. | Image bytes with the corresponding media type, or 404 if absent or outside this chat. |
 
@@ -947,10 +956,27 @@ image bytes. `{id, type:"end"}` separates conversations. Clear earlier
 items at the marker. The next message starts fresh with the same admission.
 Ending a chat leaves earlier stored rows subject to retention.
 
+### Memory consent
+
+When memory is enabled for a signed-in visitor, `memory` contains
+`{message, allowed, token}`. The supplied clients turn the literal words
+`Chat settings` into a link to the local settings dialog and display the
+rest as plain text. Opening the link leaves `allowed` unchanged. An
+`allowed` value of null requires an explicit choice before sending text
+or starting a call (409 `memory_choice_required`). Both true and false
+persist across sessions for that account and workflow. Use the returned
+opaque token when setting a choice. A stale token returns 409
+`memory_changed`, invalid input returns 400 `invalid_memory_choice` and
+anonymous requests return 403 `signin_required`. Fetch the choice again
+after changes. Changing the notice requires a fresh choice. Changing a
+decision ends that account's open chats. Withdrawal stops memory access.
+Optional deletion requests removal of the saved profile and facts when
+the relay processes the change. Chat retention is independent.
+
 ### External visitor identity
 
 A signed-in client sends `Semagentic-Identity` on visitor messages, chat
-polls and end requests. Without a note the visitor is anonymous. Changing
+polls, memory choices and end requests. Without a note the visitor is anonymous. Changing
 the signed account, including sign-out, ends the prior chat and clears
 its cookie. Visitor memory requires a verified account.
 
@@ -968,6 +994,7 @@ resulting note belongs in the page.
 
 Use the URL from [sharing and sign-in](#built-in-sharing-and-sign-in).
 `GET /chat/<project>/` serves the visitor page on the shared host.
+The viewer loads its browser tab icon from `chat.svg` under the same path.
 The project identifier in this path is an opaque, stable 20-digit
 hexadecimal string. A permanent host also redirects `GET /` there with
 303. Use the page's `api/` base. The [public listener](../../chat_serv/builtin/server.py)
@@ -1016,11 +1043,13 @@ GPT-Live delegates tool decisions to `gpt-6-luna` on the same OpenAI key.
 ## Relay API
 
 The external server requires `Authorization: Bearer <CHAT_SERVER_TOKEN>`
-in addition to the version header. A custom server must implement both
-routes. See the [protocol walkthrough](../design/chat-server.md#the-protocol).
+in addition to the version header. A custom server must implement messages and
+replies. Memory also requires the policy route. A 404 there is accepted
+only with memory disabled. See the [protocol walkthrough](../design/chat-server.md#the-protocol).
 
 | Method and path | Input | Success fields |
 | --- | --- | --- |
+| `POST /relay/memory` | `{revision, message}` on connection. Revision is 32 lowercase hex digits. Both fields are empty when memory is off. | Acknowledge with the protocol version. Reject invalid settings with 400 `invalid_memory_policy`. |
 | `GET /relay/messages` | Query `after?, wait?` | `{latest, messages}`. Without `after`, return the highest ID issued (initially `"0"`) and an empty list. With `after`, up to 100 visitor rows across chats in ascending ID order. |
 | `POST /relay/replies` | `{reply_id, chat, in_reply_to?, text? or image?}`, at most 16 MiB | `{id}`. Retries with the same `reply_id` return the saved ID. |
 
@@ -1032,7 +1061,9 @@ version stops polling. The relay accepts responses up to 1 MiB.
 
 | Field | Contract |
 | --- | --- |
-| Visitor row | `{id, chat, text, name?, account?, email?}` or `{id, chat, type:"end"}`. No agent replies in this feed. |
+| Visitor row | `{id, chat, text, name?, account?, email?, memory_consent?}` or `{id, chat, type:"end"}`. No agent replies in this feed. |
+| `memory_consent` | Current policy revision stamped by the server only for an opted-in account. Omit for guests and declined choices. |
+| Withdrawal row | `{id, chat, type, account, revision}` after the affected chat end markers. Type is `memory_off` or `memory_forget`. A separate chat ID keeps this control out of visitor transcripts. |
 | `chat` | Stable sender and conversation ID matching `[A-Za-z0-9_:-]{1,128}`. |
 | `name` | Display name, stripped of controls and capped at 120 characters by the relay. |
 | `account`, `email` | Verified website identity or empty strings. Same limits as the signed note. An email requires an account. |
