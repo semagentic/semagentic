@@ -150,6 +150,11 @@ and status rows.
   **End this chat**. Voice chats show **Call**, which changes to **Hang up**
   during a call. Hanging up ends the chat. Keep the call status visible and
   allow the footer to wrap.
+  In both chat clients, center the consent card and label it with the
+  shield and **Consent request**. Give **Yes, continue** and **No** equal
+  weight and stack them in a narrow panel. Keep focus on the card until
+  the visitor navigates to the **Chat settings** link or a choice.
+  Opening settings leaves the request unanswered.
   Reserve one line above the message box for a short activity label in
   secondary text. Wait 500 ms before showing it and allow 1.5 seconds
   between changes. Animate only the ellipsis and respect reduced motion.

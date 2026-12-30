@@ -261,10 +261,18 @@ number, so a minor upgrade alone requires no header change.
 | Request | Behaviour |
 |---|---|
 | `GET /visitor/chat` | Load up to 50 recent items in order. A new visitor gets an empty list. |
+| `POST /visitor/memory` | For a signed-in visitor, submit `{"token":"…","allowed":true}` or use `false` to continue without memory. |
 | `POST /visitor/messages` | Send `{"text":"Hello"}` (up to 8,000 characters). The first message sets the cookie. The response acknowledges the message with an ID. |
 | `GET /visitor/chat?after=ID&wait=25` | Read up to 100 items after the last displayed ID. Repeat after empty responses. |
 | `GET /visitor/images/ID` | Load a reply image with an `<img>` using the chat cookie. |
 | `POST /visitor/end` | End the conversation. Clear the display and resume after the returned ID if present. |
+
+The custom example is anonymous. A signed-in frontend must also handle
+the optional `memory` object in chat responses. When `allowed` is null,
+show `message` as plain text and get an explicit choice before sending a
+message. Send the account's identity note and the returned `token` when
+saving the choice. Let visitors change it in Chat settings. See
+[Memory consent](../docs/dev/api.md#memory-consent) for the complete contract.
 
 Treat IDs as strings. Advance the read position as you process items, including
 your own messages. Each item has `from` (`visitor` or `agent`) and `text`,
@@ -313,6 +321,18 @@ for each signed-in visitor. The workflow admin can then
 [enable visitor memory](../docs/user/users.md#turning-memory-on).
 Guests can still chat without memory. To restrict access to members, enforce
 your site's login on visitor routes as well as the page, or use invitations.
+
+When memory is enabled, the bubble asks signed-in shoppers whether the
+assistant may remember their preferences across chats. They choose
+**Yes, continue** or **No** before their first message. The **Chat settings**
+link opens settings without answering the question. Both choices are stored
+in the chat database for the verified account. Updating the consent
+message in the workflow editor asks returning shoppers again.
+
+Deploy the service and its matching browser script together. Forward
+`POST /chat/api/visitor/memory` and authenticated
+`POST /chat/api/relay/memory` alongside the other chat routes. Keep the
+SQLite database across upgrades so returning shoppers keep their choices.
 
 **Generate a separate signing secret** on the chat server, using the same
 database as `serve`.

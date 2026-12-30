@@ -1,8 +1,8 @@
 format: semagentic.project
-version: "0.1.0"
+version: 0.1.0
 workflow:
   format: semagentic.workflow
-  version: "0.1.0"
+  version: 0.1.0
   defaults: {}
   settings:
     name: NFL Game Day Discord Bot

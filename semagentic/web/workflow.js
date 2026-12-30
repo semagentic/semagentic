@@ -2654,7 +2654,22 @@ function memoryToolTags() {
   }).join("");
 }
 
-/** Saved instructions can be edited without opening live settings or visitor data. */
+/** Show the workflow notice separately from the instructions sent to a model. */
+function consentFieldHtml() {
+  const settings = channelInfo(MEMORY_CHANNEL).settings;
+  const text = settings.memory.consent_message || settings.default_consent_message;
+  const locked = session.serverActive || session.serverTransition;
+  return '<div class="field"><div class="field-label">' + icon("user-check") +
+    '<label for="memoryConsent">Memory consent message</label>' +
+    '<button type="button" class="link-btn" id="consentDefault"' +
+    (locked || text === settings.default_consent_message ? " hidden" : "") + '>Use default</button></div>' +
+    '<textarea class="field-textarea auto-textarea" id="memoryConsent" maxlength="2000" ' +
+    'aria-describedby="consentHint"' + (locked ? " disabled" : "") + '>' + esc(text || "") + '</textarea>' +
+    '<div class="panel-note" id="consentHint">' +
+    (locked ? "Stop the server to edit this message." :
+      "Signed-in visitors see this before their first chat. Changing it asks everyone again.") + '</div></div>';
+}
+
 function renderMemoryTab(task) {
   const active = memoryOn(task);
   const off = !task.agent.canInteract ? "Only an interactive task can use memory. Set Interaction to Yes or clear the instructions."
@@ -2663,7 +2678,8 @@ function renderMemoryTab(task) {
   const instructions = task.agent.memoryInstructions;
   document.getElementById("tabContent").innerHTML =
     (active ? "" : '<div class="panel-note">' + icon("alert-triangle") + " " + off + "</div>") +
-    '<div class="memory-tab"><div class="field"><div class="field-label">' + icon("brain") +
+    '<div class="memory-tab">' + (active ? consentFieldHtml() : "") +
+    '<div class="field"><div class="field-label">' + icon("brain") +
     '<label for="memoryInstructions">Memory instructions</label>' +
     '<button type="button" id="memoryDefault" class="link-btn"' +
     (instructions.trim() ? " hidden" : "") + '>Use default</button></div>' +
@@ -5159,7 +5175,7 @@ function memoryUsersHtml() {
 function memoryUserHtml() {
   const detail = memoryPage.detail;
   if (!detail) return memoryPage.error ? "" : '<div class="memory-user-detail empty">Loading…</div>';
-  const profileHint = "The agent reads this summary at the start of each signed-in chat and can update it during the chat. " +
+  const profileHint = "When the visitor allows memory, the agent reads this summary at the start of each chat and can update it. " +
     "Memory compaction can rebuild it from saved facts.";
   return '<div class="memory-user-detail">' +
     '<div class="code-wrap memory-browser" id="memoryBrowser">' +
@@ -5325,6 +5341,23 @@ async function saveMemoryProfile(userId, profile) {
 
 function wireMemorySettings(task) {
   const byId = (id) => document.getElementById(id);
+  const consent = byId("memoryConsent");
+  const restore = byId("consentDefault");
+  const defaultMessage = channelInfo(MEMORY_CHANNEL).settings.default_consent_message;
+  resizeFieldTextarea(consent);
+  consent.oninput = () => {
+    restore.hidden = consent.value.trim() === defaultMessage;
+    resizeFieldTextarea(consent);
+  };
+  consent.onblur = (event) => {
+    if (event.relatedTarget === restore) return;
+    const text = consent.value.trim() || defaultMessage;
+    const current = channelInfo(MEMORY_CHANNEL).settings.memory.consent_message || defaultMessage;
+    if (text !== current) return saveMemorySettings({ consent_message: text });
+    consent.value = text;
+    consent.oninput();
+  };
+  restore.onclick = () => saveMemorySettings({ consent_message: "" });
   byId("memoryEmbedding").onchange = (event) => saveMemorySettings({ embedding: event.target.value });
   byId("memoryMaxProfile").onchange = (event) => saveMemorySettings({ max_profile_chars: parseCount(event.target.value) });
   byId("memoryMaxFacts").onchange = (event) => saveMemorySettings({ max_facts: parseCount(event.target.value) });

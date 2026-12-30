@@ -32,6 +32,7 @@ from ..memory.grant import MemoryGrant
 from ..memory.users import MemoryUser, get_user, list_users
 from ..relay.spec import MemoryConfig
 from ..runtime.errors import EigenError, MemoryStoreError, SourceIndexError
+from ..supervisor.channel_store import consent_revision
 from .conversations import SCHEDULE_CHANNEL, scheduled_message
 from .memory import MemoryBinding, memory_settings
 from .scheduler import (
@@ -232,7 +233,9 @@ class Compactor:
             self._current, self._conversation, self._cut = user.user_id, None, False
             self._finished.clear()
         try:
-            if get_user(user.user_id, prepare=True) is None or user.user_id in self.conversations.open_users():
+            current_user = get_user(user.user_id)
+            if (current_user is None or current_user.consent != consent_revision(config)
+                    or user.user_id in self.conversations.open_users()):
                 return "skipped"
             folder = user_folder(user.user_id)
             revision = facts_revision(folder)

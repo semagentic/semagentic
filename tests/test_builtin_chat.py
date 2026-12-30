@@ -267,6 +267,20 @@ def test_memory_requires_signin_before_accepting_visitor_messages(tmp_path):
     assert raised.value.code == "signin_required"
 
 
+def test_voice_marker_obeys_the_current_choice_even_after_call_preparation(tmp_path):
+    store = BuiltinStore(str(tmp_path / "chats.db"))
+    store.configure_memory("a" * 32, "Remember your plans?")
+    _, chat = store.new_visitor("ana")
+    assert store.add_message(chat, "Voice call", kind="call") is None
+    store.choose_memory("ana", store.memory_for("ana")["token"], False, False)
+    store.add_message(chat, "Voice call", kind="call")
+    store.choose_memory("ana", store.memory_for("ana")["token"], True, False)
+    store.add_message(chat, "Voice call", kind="call")
+    rows = store.visitor_messages_after(0, 10)
+    assert [row.memory_consent for row in rows if row.kind == "call"] == ["", "a" * 32]
+    assert rows[1].ended
+
+
 def test_message_volume_in_other_chats_does_not_block_a_new_visitor(tmp_path):
     store = BuiltinStore(str(tmp_path / "chats.db"))
     for i in range(1000):
@@ -988,6 +1002,9 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 page.goto("http://editor.test/")
                 page.evaluate("url => location.replace(url)", origin + frame["result"]["url"])
                 page.get_by_text("Sign out").wait_for()
+                page.get_by_role("link", name="Chat settings").click()
+                page.get_by_role("dialog", name="Chat settings").get_by_role("button", name="Done").click()
+                page.get_by_role("button", name="Yes, continue").click()
                 message = page.get_by_role("textbox", name="Message")
                 end = page.get_by_role("button", name="End this chat")
                 assert end.is_disabled()
@@ -1010,6 +1027,17 @@ def test_workflow_receives_a_signed_in_browser_message_and_replies(docker_chat, 
                 copied = page.evaluate("window.copied")
                 assert "hello" in copied and "answer" in copied and "ana" not in copied
                 assert "assistant" in copied
+
+                # A new turn after withdrawal must start without the old supervisor's grant.
+                page.get_by_role("button", name="Chat settings").click()
+                page.get_by_role("button", name="Memory is on").click()
+                page.get_by_role("button", name="Turn off memory").click()
+                message.fill("another question")
+                page.get_by_role("button", name="Send message").click()
+                next_child = _wait_for_turn(visitor=1)
+                assert next_child.requests[0]["params"]["inputs"] == {"assistant:input": ["another question"]}
+                assert not getattr(next_child.service, "keywords", {}).get("memory")
+                assert [u.consent for u in list_users() if u.user_id != other] == [""]
                 page.get_by_text("Sign out").click()
                 page.get_by_text("Sign out").wait_for(state="detached")
                 page.get_by_text("answer", exact=True).wait_for(state="detached")

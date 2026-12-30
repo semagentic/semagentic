@@ -39,6 +39,7 @@ class MemoryUser:
     email: str
     chats: Tuple[str, ...]
     created_at: str
+    consent: str = ""
 
     def to_dict(self) -> dict:
         return {"user_id": self.user_id, "email": self.email, "created_at": self.created_at,
@@ -60,7 +61,7 @@ def _prepare_folder(user_id: str) -> None:
         raise MemoryStoreError(f"could not open the visitor's memory: {e}", code="memory.users.folder") from e
 
 
-def resolve_user(account: str, email: str, chat: str) -> str:
+def resolve_user(account: str, email: str, chat: str, *, consent: str = "") -> str:
     """The ``user_id`` of ``account``, made the first time, with ``email`` and ``chat`` recorded."""
     if not account:
         raise MemoryStoreError("a visitor needs an account id", code="memory.users.account")
@@ -72,10 +73,26 @@ def resolve_user(account: str, email: str, chat: str) -> str:
             accounts[account] = entry
         _prepare_folder(entry["user_id"])
         entry["email"] = email
+        if entry.get("consent") != consent:
+            entry["chats"] = []
+            entry["consent"] = consent
         chats = [known for known in entry["chats"] if known != chat] + [chat]
         entry["chats"] = chats[-MAX_CHATS_PER_USER:]
         _write(accounts)
         return entry["user_id"]
+
+
+def revoke_consent(account: str) -> Optional[MemoryUser]:
+    """Detach every chat before stopping the visitor's running sessions and compaction."""
+    with _lock:
+        accounts = _read()
+        entry = accounts.get(account)
+        if entry is None or entry["user_id"] in _deleting:
+            return None
+        user = _user(account, entry)
+        entry.update(consent="", chats=[])
+        _write(accounts)
+        return user
 
 
 def user_for_chat(chat: str) -> Optional[MemoryUser]:
@@ -139,7 +156,7 @@ def remove_user(user_id: str) -> None:
 
 def _user(account: str, entry: dict) -> MemoryUser:
     return MemoryUser(user_id=entry["user_id"], account=account, email=entry["email"],
-                      chats=tuple(entry["chats"]), created_at=entry["created_at"])
+                      chats=tuple(entry["chats"]), created_at=entry["created_at"], consent=entry.get("consent", ""))
 
 
 def _read() -> Dict[str, dict]:
@@ -159,6 +176,7 @@ def _read() -> Dict[str, dict]:
 def _valid_entry(entry) -> bool:
     return (isinstance(entry, dict) and valid_user_id(entry.get("user_id"))
             and isinstance(entry.get("email"), str) and isinstance(entry.get("created_at"), str)
+            and isinstance(entry.get("consent", ""), str)
             and isinstance(entry.get("chats"), list) and all(isinstance(chat, str) for chat in entry["chats"]))
 
 

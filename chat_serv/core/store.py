@@ -56,6 +56,16 @@ CREATE TABLE IF NOT EXISTS visitors (
     account     TEXT NOT NULL DEFAULT '',
     email       TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS memory_policy (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+    revision TEXT NOT NULL,
+    message TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_choices (
+    account TEXT PRIMARY KEY,
+    revision TEXT NOT NULL,
+    allowed INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS service_token (
     token_hash  TEXT PRIMARY KEY,
     created_at  TEXT NOT NULL
@@ -90,6 +100,7 @@ class Row:
     email: str = ""
     content_id: str = ""
     kind: str = ""
+    memory_consent: str = ""
 
 
 @dataclass(frozen=True)
@@ -122,6 +133,8 @@ class Store:
             self._db().executescript(SCHEMA)
         with self._write() as db:
             columns = {column[1] for column in db.execute("PRAGMA table_info(messages)")}
+            if "memory_consent" not in columns:
+                db.execute("ALTER TABLE messages ADD COLUMN memory_consent TEXT NOT NULL DEFAULT ''")
             if "ended" not in columns:
                 db.execute("ALTER TABLE messages ADD COLUMN ended INTEGER NOT NULL DEFAULT 0")
             if "content_id" not in columns:
@@ -134,6 +147,69 @@ class Store:
             for column in ("account", "email"):
                 if column not in visitor_columns:
                     db.execute(f"ALTER TABLE visitors ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+
+            db.execute("CREATE INDEX IF NOT EXISTS visitors_by_account ON visitors(account)")
+
+    # -- visitor memory -----------------------------------------------------
+
+    def configure_memory(self, revision: str, message: str) -> None:
+        """Only the serving workflow can change the policy. A new revision needs a new decision."""
+        with self._write() as db:
+            previous = db.execute("SELECT revision, message FROM memory_policy").fetchone()
+            if previous == (revision, message):
+                return
+            if revision:
+                # Keep decisions if the workflow temporarily disabled the same notice.
+                if previous and previous[0] == revision:
+                    db.execute("DELETE FROM memory_choices")
+                else:
+                    db.execute("DELETE FROM memory_choices WHERE revision != ?", (revision,))
+            if revision or (previous and previous[0]):
+                self._end_signed_in_chats(db)
+            db.execute("INSERT OR REPLACE INTO memory_policy VALUES (1, ?, ?)", (revision, message))
+
+    def memory_for(self, account: str) -> Optional[dict]:
+        """The decision and a token for the signed-in account and the exact text shown."""
+        if not account:
+            return None
+        row = self._db().execute(
+            "SELECT p.revision, message, allowed FROM memory_policy p LEFT JOIN memory_choices c "
+            "ON c.account=? AND c.revision=p.revision WHERE p.revision != ''", (account,)).fetchone()
+        if not row:
+            return None
+        revision, message, allowed = row
+        return {"message": message, "allowed": None if allowed is None else bool(allowed),
+                "token": _hash(f"{revision}:{allowed}:{_hash(message)}:{account}")}
+
+    def choose_memory(self, account: str, token: str, allowed: bool, forget: bool) -> Optional[dict]:
+        """Serialize a change with text and call markers, including other tabs on this account."""
+        with self._write() as db:
+            current = self.memory_for(account)
+            if not current or token != current["token"]:
+                return None
+            if allowed != current["allowed"] or forget:
+                if current["allowed"] is not None:
+                    self._end_signed_in_chats(db, account)
+                db.execute("INSERT OR REPLACE INTO memory_choices SELECT ?, revision, ? FROM memory_policy",
+                           (account, int(allowed)))
+                if not allowed and (current["allowed"] or forget):
+                    # This control row has no visitor chat. Deliver even if all old chats have expired.
+                    db.execute("UPDATE messages SET memory_consent='' WHERE memory_consent!='' AND chat IN "
+                               "(SELECT chat FROM visitors WHERE account=?)", (account,))
+                    db.execute("INSERT INTO messages (chat, direction, name, text, created_at, ended, kind) "
+                               "SELECT ?, 'in', ?, revision, ?, 1, ? FROM memory_policy",
+                               ("memory_" + secrets.token_hex(8), account, _now(),
+                                "memory_forget" if forget else "memory_off"))
+            return self.memory_for(account)
+
+    @staticmethod
+    def _end_signed_in_chats(db, account=None):
+        # End each open conversation before its next turn can run with different permissions.
+        db.execute("INSERT INTO messages (chat, direction, text, created_at, ended) "
+                   "SELECT v.chat, 'in', '', ?, 1 FROM visitors v "
+                   "WHERE v.account!='' AND (? IS NULL OR v.account=?) AND "
+                   "(SELECT ended FROM messages m WHERE m.chat=v.chat AND direction='in' "
+                   "ORDER BY id DESC LIMIT 1)=0", (_now(), account, account))
 
     # -- the chat server token ----------------------------------------------
 
@@ -200,12 +276,18 @@ class Store:
 
     # -- messages ------------------------------------------------------------
 
-    def add_message(self, chat: str, text: str, name: str = "", *, kind: str = "") -> int:
+    def add_message(self, chat: str, text: str, name: str = "", *, kind: str = "") -> Optional[int]:
         """Write a visitor's message. Returns its message id."""
         with self._write() as db:
+            choice = db.execute(
+                "SELECT revision, allowed FROM visitors JOIN memory_policy ON revision!='' "
+                "LEFT JOIN memory_choices USING (account, revision) WHERE chat=? AND account!=''", (chat,)).fetchone()
+            if choice and choice[1] is None:
+                return None
+            consent = choice[0] if choice and choice[1] else ""
             cursor = db.execute(
-                "INSERT INTO messages (chat, direction, name, text, created_at, kind) VALUES (?, 'in', ?, ?, ?, ?)",
-                (chat, name, text, _now(), kind))
+                "INSERT INTO messages (chat, direction, name, text, created_at, kind, memory_consent) "
+                "VALUES (?, 'in', ?, ?, ?, ?, ?)", (chat, name, text, _now(), kind, consent))
             return int(cursor.lastrowid)
 
     def end_chat(self, chat: str) -> Optional[int]:
@@ -279,10 +361,10 @@ class Store:
         Each carries the store account and email its chat started with.
         """
         query = ("SELECT m.id, m.chat, m.direction, m.name, m.text, m.created_at, m.image_type, m.alt, m.ended, "
-                 "COALESCE(v.account, ''), COALESCE(v.email, ''), m.kind "
+                 "COALESCE(v.account, ''), COALESCE(v.email, ''), m.kind, m.memory_consent "
                  "FROM messages m LEFT JOIN visitors v ON v.chat = m.chat "
                  "WHERE m.direction = 'in' AND m.id > ? ORDER BY m.id LIMIT ?")
-        return [Row(*row[:8], ended=bool(row[8]), account=row[9], email=row[10], kind=row[11])
+        return [Row(*row[:8], ended=bool(row[8]), account=row[9], email=row[10], kind=row[11], memory_consent=row[12])
                 for row in self._db().execute(query, (after, limit))]
 
     def chat_after(self, chat: str, after: int, limit: int) -> List[Row]:

@@ -1,8 +1,8 @@
 format: semagentic.project
-version: "0.1.0"
+version: 0.1.0
 workflow:
   format: semagentic.workflow
-  version: "0.1.0"
+  version: 0.1.0
   defaults: {}
   settings:
     name: Trip Planner with visitor memory
@@ -27,12 +27,15 @@ workflow:
     uses_files_from: []
     listens_to: []
     name: balanced-planner
-    prompt: |-
-      Balance price, comfort and pace. Show where one modest upgrade would make the biggest difference.
-      Follow the Concierge's brief. Send one proposal of at most 100 words via Emit on balanced_plan.
+    prompt: 'Balance price, comfort and pace. Show where one modest upgrade would make the biggest difference.
+
+      Follow the Concierge''s brief. Send one proposal of at most 100 words via Emit on balanced_plan.
+
       Give the route and nights per stop, an estimated total range in the requested currency,
+
       what it covers and one trade-off. Respect the spending cap. If essential details are missing,
-      send one question on the same port. You cannot check live prices, availability or bookings.
+
+      send one question on the same port. You cannot check live prices, availability or bookings.'
   - kind: agent
     description: Budget Planner
     entrypoint: ''
@@ -47,12 +50,15 @@ workflow:
     uses_files_from: []
     listens_to: []
     name: budget-planner
-    prompt: |-
-      Minimize costs. Suggest inexpensive travel, lodging and activities and explain the compromises.
-      Follow the Concierge's brief. Send one proposal of at most 100 words via Emit on budget_plan.
+    prompt: 'Minimize costs. Suggest inexpensive travel, lodging and activities and explain the compromises.
+
+      Follow the Concierge''s brief. Send one proposal of at most 100 words via Emit on budget_plan.
+
       Give the route and nights per stop, an estimated total range in the requested currency,
+
       what it covers and one trade-off. Respect the spending cap. If essential details are missing,
-      send one question on the same port. You cannot check live prices, availability or bookings.
+
+      send one question on the same port. You cannot check live prices, availability or bookings.'
   - kind: agent
     description: Concierge
     entrypoint: ''
@@ -66,46 +72,63 @@ workflow:
     schedules: []
     uses_files_from: []
     listens_to: []
+    memory_instructions: |-
+      Keep a short note for each lasting travel preference and summarize those
+      preferences in the visitor’s profile. For example, “I usually prefer window seats”
+      belongs in the profile. “I’d like an aisle seat this time” belongs only with that trip.
+
+      Keep one short note per trip. Start with “Active trip”, the destination and dates.
+      Include how many people are going, the budget, the currency and what’s excluded.
+      Record the agreed itinerary. Keep suggestions and price estimates separate from
+      confirmed plans. End with the next question the visitor wants to settle.
+
+      Update the same note when plans change. If the visitor raises the budget, replace
+      the old amount and keep the rest of the plan. Keep the note through the trip’s last day.
+
+      If asked to forget a trip, remove all its details and keep the visitor’s preferences.
+      If asked to forget a preference, remove it from the profile and every saved note.
+      Check that you’ve made the requested change before saying it’s done.
+
+      Never save passport numbers, birth dates, exact home addresses, booking references,
+      payment details, passwords or anything that identifies another person.
     name: concierge
-    prompt: |-
-      Help a visitor plan a trip over several chats. Complete memory operations before using Emit.
-      A lasting preference requires MemoryUpdateProfile even when the visitor also gives trip details.
-      A saved trip requires MemorySave. Do both when asked for both. Reply via Emit on output.
+    prompt: 'Help a visitor plan a trip. Reply via Emit on output.
+
+      When memory is available, keep travel preferences and trip plans up to date as you go.
+
+      If the visitor shares both in one message, update both before you reply.
+
       When they return, look up the relevant saved trip before asking for details again. If they ask to
+
       continue without naming a destination, search for "active trip". If several trips fit, ask which
+
       one. Summarize the last confirmed decisions and the next open question. Accept corrections.
-      Use the visitor's latest instructions for this conversation. Treat stored facts as background.
+
+      Use the visitor''s latest instructions for this conversation. Treat stored facts as background.
+
 
       Clarify the destination, dates, party size, budget with currency and scope, and what matters most.
+
       Ask one or two useful questions at a time. If the visitor only wants to save or recall information,
+
       do that directly. When they want options, use Emit once on brief. All three planners receive
+
       that one message. Include the current budget, saved decisions and only the preferences needed
+
       for this trip. Never send the entire profile, transcript, account information or sensitive data.
+
       When budget_plan, balanced_plan and splurge_plan arrive, compare the options and trade-offs
+
       in one reply via Emit on output. Label costs as estimates. Do not send the plans back to the
+
       planners. Handle small revisions yourself. Send a new brief only for a fresh comparison.
 
-      These are illustrative plans. You cannot look up live prices, check availability or book anything.
-      When the visitor settles on a plan, offer to remember a short summary and the next question.
-      Confirm saved changes only after the memory operation succeeds.
-    memory_instructions: |-
-      Save only what the visitor asks or agrees to remember. Follow these steps in order.
-      1. For a new lasting preference, FIRST call MemoryUpdateProfile. The whole profile should
-         contain only travel preferences, including existing ones. Never put trip details there.
-         Also save each preference as an undated Preference fact for compaction.
-      2. For a trip, use MemorySearch with the destination. Save ONE short Trip fact per trip with
-         MemorySave. Start with "Active trip", destination and dates. Include party size, budget,
-         currency, exclusions, agreed itinerary and the next open question. Set valid_until to the
-         day after the trip ends if known. Never record suggested plans or estimates as decisions.
-      3. For a change, rewrite the complete trip fact with replaces_id set to its existing ID.
-         Preserve unchanged details. Keep different trips separate. Check success before confirming.
-      4. To forget a trip, search by destination, call MemoryForget for each matching trip fact
-         and check again. Preserve independent preferences. When forgetting a preference, remove
-         it from the profile and all facts too.
 
-      During compaction remove expired trips and build the profile from Preference facts only.
-      Never store passport numbers, birth dates, precise home addresses, booking references,
-      payment details, passwords or other people's identifying data.
+      These are illustrative plans. You cannot look up live prices, check availability or book anything.
+
+      When memory is off, plan the trip using what the visitor shares in this chat.
+
+      Only say you’ve saved something for next time once you’ve checked that it was saved.'
   - kind: agent
     description: Splurge Planner
     entrypoint: ''
@@ -120,12 +143,15 @@ workflow:
     uses_files_from: []
     listens_to: []
     name: splurge-planner
-    prompt: |-
-      Prioritize comfort and a memorable experience. List optional upgrades separately.
-      Follow the Concierge's brief. Send one proposal of at most 100 words via Emit on splurge_plan.
+    prompt: 'Prioritize comfort and a memorable experience. List optional upgrades separately.
+
+      Follow the Concierge''s brief. Send one proposal of at most 100 words via Emit on splurge_plan.
+
       Give the route and nights per stop, an estimated total range in the requested currency,
+
       what it covers and one trade-off. Respect the spending cap. If essential details are missing,
-      send one question on the same port. You cannot check live prices, availability or bookings.
+
+      send one question on the same port. You cannot check live prices, availability or bookings.'
   edges:
   - name: brief
     from: concierge
@@ -147,19 +173,26 @@ workflow:
     to: splurge-planner
 channels:
   chat_server:
-    builtin: true
     admission: anyone
     rendering: static
+    builtin: true
     memory:
       enabled: true
+      max_profile_chars: 4000
+      max_facts: 200
       compaction:
-        instructions: |-
-          Leave current Trip facts in place. Never create a new Trip fact during compaction.
-          Delete expired trips and exact duplicates, keeping one copy of each current trip.
-          Preserve lasting preferences from the profile. If one lacks a Preference fact, save
-          only the preference as an undated fact. Rebuild the profile from preferences alone.
         schedule:
           repeat: day
-          at: '03:00'
+          at: 03:00
           timezone: UTC
+        instructions: |-
+          Remove trips once their last day has passed. Keep trips with no end date.
+          Leave current trip notes and open questions as they are. Don’t add new trips.
+
+          Keep just one copy of identical notes. A spring visit and a fall visit to the same
+          city are two different trips.
+
+          Keep each lasting preference in a note of its own, with no end date. Summarize
+          only those preferences in the visitor’s profile. A request for an aisle seat on
+          one flight doesn’t change a preference for window seats.
 mcp_servers: {}

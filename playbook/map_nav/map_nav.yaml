@@ -1,8 +1,8 @@
 format: semagentic.project
-version: "0.1.0"
+version: 0.1.0
 workflow:
   format: semagentic.workflow
-  version: "0.1.0"
+  version: 0.1.0
   defaults: {}
   settings:
     name: Map navigator
@@ -35,20 +35,27 @@ workflow:
     uses_files_from: []
     listens_to: []
     name: navigator
-    prompt: |
-      Help the visitor plan a driving route. Ask for a missing or ambiguous origin or destination.
+    prompt: 'Help the visitor plan a driving route. Ask for a missing or ambiguous origin or destination.
+
       Resolve places and get directions using Mapbox. Use only its results for route details.
+
       For an interactive route pass the directions references to render_map_tool in this session.
+
       For a static map request or a failed interactive render use static_map_image_tool if possible
+
       and include the returned image path in the attachments of your Emit reply.
+
       Emit a concise reply with the route, distance and estimated driving time, even if the map
+
       cannot be displayed. Never include internal references, credentials or raw viewer data.
+
+      '
   edges: []
 channels:
   chat_server:
-    builtin: true
     admission: anyone
     rendering: html
+    builtin: true
 mcp_servers:
   mapbox:
     url: https://mcp.mapbox.com/mcp

@@ -22,7 +22,8 @@ from semagentic.memory.users import user_for_chat
 from semagentic.relay.message import InboundMessage
 from semagentic.root import project, server
 from semagentic.root.conversations import ConversationSupervisors
-from semagentic.root.memory import get_user_memory
+from semagentic.root.memory import get_user_memory, memory_settings
+from semagentic.supervisor.channel_store import consent_revision
 from semagentic.root.services import RootServices
 from semagentic.supervisor.workspace import authored_graph_file, read_graph
 from test_root_conversations import FakeRelay
@@ -46,7 +47,8 @@ def exercise(conversations, events, relay):
         print(f"{chat} ({visitor})  {text}", flush=True)
         relay.sent.clear()
         chat = "~" + chat
-        msg = InboundMessage("chat_server", chat, chat, "1", text, user_account="\0builtin:" + visitor)
+        msg = InboundMessage("chat_server", chat, chat, "1", text, user_account="\0builtin:" + visitor,
+                             memory_consent=consent_revision(memory_settings()))
         conversations.submit(msg, "concierge:input")
         done, brief = events.get(timeout=300)
         assert done["type"] == "pass_complete", done.get("text")
@@ -65,8 +67,8 @@ def exercise(conversations, events, relay):
         print("  " + answers[0][:240], flush=True)
         return normalized(answers[0])
 
-    ask("first", "alex", "Please remember that I prefer trains. Save my Japan trip for April 10–17, "
-        f"{date.today().year + 1}, for two people, with a total budget of USD 4,000 excluding flights. "
+    ask("first", "alex", "I usually prefer trains. Two of us are going to Japan April 10–17, "
+        f"{date.today().year + 1}. Our total budget is USD 4,000 excluding flights. "
         "I haven't decided whether to include Kyoto.")
     profile, facts = saved("first")
     assert re.search("train|rail", profile) and "japan" not in profile, f"Unexpected profile: {profile!r}"
@@ -75,8 +77,8 @@ def exercise(conversations, events, relay):
     reply = ask("resume", "alex", "What were we still deciding about my trip? What was the budget?")
     assert "kyoto" in reply and "4000" in reply, reply
 
-    reply = ask("compare", "alex", "Please update my Japan trip budget to USD 5,000, save that change "
-                "and compare three options that include Kyoto.", compare=True)
+    reply = ask("compare", "alex", "My budget for Japan has gone up to USD 5,000. Can you compare "
+                "three options that include Kyoto?", compare=True)
     assert "kyoto" in reply, reply
     _, facts = saved("compare")
     assert "5000" in facts and "4000" not in facts, facts

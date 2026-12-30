@@ -1841,6 +1841,20 @@ the facts.
 On an [externally hosted website](#telling-the-chat-who-is-signed-in),
 guests can still chat without memory.
 
+Before the first chat, the assistant asks signed-in visitors **May the
+assistant remember your preferences across chats?** Visitors choose
+**Yes, continue** or **No**. Either choice applies to future chats and
+voice calls with this workflow, even on another device. Visitors who
+decline can still chat. The agent can follow the current conversation
+without reading or saving details across chats.
+
+The **Chat settings** link opens settings without answering the request.
+Visitors can change their choice there later. Changing it ends
+their open chats with this assistant. Turning memory off also pauses
+[compaction](#compaction) for that visitor. They can optionally delete
+their saved profile and facts. Otherwise these stay available if they
+turn memory back on.
+
 Memory is kept in the project folder. Each fact is a Markdown file, so you can
 read and audit it with ordinary tools. See
 [Where memory is kept](#where-memory-is-kept).
@@ -1859,7 +1873,8 @@ visitor can see.
    without memory, select **Yes — agent chats with visitors**. To move
    interaction to a different task, set **Interaction** to **No** on the
    current task first.
-4. Review the default **Memory instructions** on that task's **Memory** tab.
+4. Review the **Memory consent message** and **Memory instructions**
+   on that task's **Memory** tab.
    Check the [Compaction schedule](#compaction) and model before starting the server.
 5. Press **Start server**. For built-in hosting, use
    [Visitor sign-in](#visitor-sign-in). For external hosting, follow
@@ -1870,8 +1885,15 @@ visitor can see.
 ### The Memory tab
 
 When you choose **Yes — agent chats and remembers visitors**, open **Memory**
-after **Code**. The editor fills in **Memory instructions** with a starting
-prompt you can use as written or edit.
+after **Code**. The **Memory consent message** is prefilled. Visitors see
+it after signing in. To customize it, stop the server and enter up to
+2,000 characters. Include the words **Chat settings** to link to the
+visitor's settings. Clear the field or select **Use default** to restore
+the original wording. Changing the message asks returning visitors to
+choose again.
+
+**Memory instructions** tell the agent which details to keep once the
+visitor allows memory. You can use this starting prompt as written or edit it.
 
 > Remember the visitor's preferences, goals, and commitments that will help in
 > future chats. Keep their profile up to date. Save dates for time-sensitive
@@ -1918,7 +1940,7 @@ profile and delete matching facts. Deleting saved memory cannot retract
 text already in an open chat, message history, an [audit log](#audit-mode)
 or a request sent to a model.
 
-At the start of each signed-in chat or voice call, the task receives the memory
+With the visitor's consent, each chat or voice call starts with the memory
 instructions and the visitor's current profile. Reconnecting after a dropped
 call also reloads the profile. If the profile is empty, the task also receives
 up to five recent facts that have no expiration date and fit within the
@@ -1979,8 +2001,8 @@ in the sidebar's **Open chat …** dialog.
 
 The list shows their built-in account ID or external email and fact count.
 Click a visitor to open their memory files. **Profile** opens first.
-The profile summarizes details the agent should know at the start of each
-signed-in chat, such as a preferred name or time zone. The agent can update
+The profile summarizes details the agent should know when the visitor allows
+memory, such as a preferred name or time zone. The agent can update
 it during a chat, [memory compaction](#compaction) can rewrite it from saved
 facts, and you can edit it here.
 
@@ -2077,7 +2099,8 @@ Weekly sync with Dana, every Monday at 09:00.
   it for the one task it is granted to.
 - [Project reset](#project-reset) deletes every visitor's memory.
 - An [export](#the-project-file) carries the memory settings and the Memory
-  tab, but no visitor's memory.
+  tab, including a custom consent message. Visitor choices and saved details
+  stay out of the export.
 
 ## Channels
 
@@ -3271,6 +3294,7 @@ See [Gateway and egress](#gateway-and-egress).
 | `Memory is on, so ... needs memory instructions` | Write instructions or select **Use default** on the interactive task's [Memory tab](#the-memory-tab), or turn memory off. |
 | `... has memory instructions, but only the interactive task remembers visitors` | Set the task's **Interaction** to **Yes**, or clear its **Memory** tab. |
 | `stop the server before turning memory on or off` | Press **Stop server**, change **Interaction** on the **Agent** tab, and start the server again. |
+| `Update the website chat server to support memory consent.` | Upgrade the external [chat service](../../chat_serv/README.md) and serve its matching chat script. |
 | The chat bubble says `Please reload the page to keep chatting.` | The page's sign-in note was refused or has expired, or the chat server has no identity secret. See [Telling the chat who is signed in](#telling-the-chat-who-is-signed-in). |
 | Host is refused | Add it to [Workflow > Allowed hosts](#gateway-and-egress) and inspect the [proxy access log](#proxy-access-log). For an external proxy, check that proxy's policy instead. |
 | All gateway traffic fails with a proxy error | Gateway restarts normally re-point the managed proxy. If stale, stop this project's server, remove only `semagentic-proxy-<instance-id>` with `docker rm -f`, and restart the server. |

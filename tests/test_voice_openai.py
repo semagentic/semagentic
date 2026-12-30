@@ -18,6 +18,7 @@ from semagentic.graph.spec import MEMORY_TOOLS, GraphSpec, NodeSpec, VoiceSpec
 from semagentic.relay.message import InboundMessage
 from semagentic.relay.spec import MemoryConfig
 from semagentic.root.memory import has_visitor_memory, memory_binding, user_for_message
+from semagentic.supervisor.channel_store import consent_revision, set_channel_memory
 from semagentic.runtime.errors import GatewayClientError
 from semagentic.runtime.live_providers import Failed, ToolCall, WorkFailed, live_provider_class
 from semagentic.runtime.live_providers.openai import OpenAILive, seed_items, split_for_append
@@ -173,6 +174,7 @@ def test_a_result_is_sent_and_the_model_resumed(is_error):
 
 
 def test_signed_in_caller_gets_memory_on_redial_and_in_a_new_chat(tmp_path):
+    set_channel_memory("chat_server", {"enabled": True})
     node = NodeSpec.from_dict("desk", {"can_interact": True, "config": {"model": MODEL},
                                       "memory_instructions": "Remember preferred names."})
     graph = GraphSpec(nodes={"desk": node})
@@ -182,7 +184,8 @@ def test_signed_in_caller_gets_memory_on_redial_and_in_a_new_chat(tmp_path):
     def start_chat(rid, account="private-id"):
         folder = tmp_path / str(rid)
         chat = f"~c_{rid:016x}"
-        message = InboundMessage("chat_server", chat, chat, "1", starts_call=True, user_account="\0builtin:" + account)
+        message = InboundMessage("chat_server", chat, chat, "1", starts_call=True, user_account="\0builtin:" + account,
+                                 memory_consent=consent_revision(MemoryConfig(enabled=True)))
         binding = memory_binding(user_for_message(message), graph, MemoryConfig(enabled=True), chat)
         prepare_workspace(folder, node)
         gateway.process.register_session(gateway.session_id, gateway.token, rid, memory=binding.grant, allowed_tools=[])

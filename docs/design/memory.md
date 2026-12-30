@@ -36,7 +36,8 @@ is per visitor and per workflow. Seven rules bound the design:
    admin-issued sign-in links. An external store signs a note naming
    the logged-in account (§3). Chat text cannot establish an identity.
    Built-in hosting requires sign-in when memory is on. External hosting
-   also supports anonymous visitors, who chat without memory.
+   also supports anonymous visitors, who chat without memory. A verified
+   visitor must opt in before any cross-conversation memory is available.
 3. **One identity per chat.** A chat keeps the identity it started with. When
    the page's login changes, the chat server starts a new chat. So one
    person's memory never shows up in a chat that another person continues.
@@ -148,6 +149,24 @@ short note it signs.
   treated as no note.
 - A page for a visitor who is not logged in has no note.
 
+### Consent across conversations
+
+The channel has one editable `memory.consent_message`. Root supplies its
+default separately from the model's memory instructions. A project-local
+revision in `.semagentic/channels/chat_server/consent.json` identifies
+the current wording. Importing a copy of the project creates its own revision.
+The chat server stores decisions against the verified account and revision
+in SQLite. Both decisions survive new sessions and changes of email.
+The client gets a token bound to the account, revision and current choice
+so a stale page cannot decide for a different account or notice.
+
+A visitor can change the decision in Chat settings. The chat server ends
+the account's chats before the next turn with new permissions. On
+withdrawal it clears queued grants and sends a control row to root. Root
+detaches the account's chats and stops compaction. Deletion is a separate,
+optional choice. Neither decision changes the authored workflow or the
+retention of conversation records.
+
 ### One identity per chat
 
 The chat server records the identity a chat started with on the chat's
@@ -171,8 +190,9 @@ Root keeps `.semagentic/memory/users.json`. Each account id maps to an opaque
 site's account id because it stays fixed when an email address changes. The
 email is kept so that a later milestone can write to the visitor.
 
-Root records `(chat_server, chat) → user_id`, so a pass that an event starts in
-that chat finds the same visitor.
+After opt-in, root records the current revision and `(chat_server, chat) → user_id`.
+An event waking the chat and a scheduled compaction both require a matching
+revision, including for visitors with existing memory.
 
 ---
 
@@ -423,13 +443,14 @@ Store's server: signs a note naming the logged-in account
   ▼
 Chat server (chat_serv/core/app.py, chat_serv/core/store.py)
   │  checks the note; one identity per chat, on the visitors row
-  │  GET /api/relay/messages: each "in" item carries account and email
+  │  stamps the revision on opted-in messages and voice markers
+  │  GET /api/relay/messages carries account, email and any consent revision
   ▼
 Relay (relay/plugins/chat_server.py)
   │  decodes account and email onto InboundMessage; refuses malformed ones
   ▼
 Root (conversations.py, supervisor_process.py, services.py)
-  │  memory on and an account present: account -> user_id in users.json
+  │  memory on, verified account and current opt-in → user_id in users.json
   │  binds user_id to the conversation's SupervisorProcess
   │  refuses a later message in it with a different identity
   │  records (chat_server, chat) -> user_id for passes an event starts

@@ -57,7 +57,7 @@ def main() -> int:
             elif kind == "configure":
                 specs = [ChannelSpec.from_dict(item) for item in frame.get("channels") or []]
                 relay.configure(specs, cursors=frame.get("cursors") or {}, proxies=frame.get("proxy") or {},
-                                chat_socket=frame.get("chat_socket") or "")
+                                chat_socket=frame.get("chat_socket") or "", memory_policy=frame.get("memory_policy"))
             elif kind == "send":
                 relay.send(OutboundMessage.from_wire(frame))
             elif kind == "visitor_call":

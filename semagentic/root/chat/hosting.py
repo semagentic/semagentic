@@ -221,11 +221,12 @@ class BuiltinChat:
         raise EigenError("The built-in chat server did not respond. Check Docker and the server log.",
                          code="supervisor.builtin_chat.no_response")
 
-    def start(self, *, require_signin=False, interactive_maps=False, task_name="", voice=None):
+    def start(self, *, require_signin=False, interactive_maps=False, task_name="", voice=None,
+              memory_revision="", consent_message=""):
         with self._sharing_lock:
-            self._start(require_signin, interactive_maps, task_name, voice)
+            self._start(require_signin, interactive_maps, task_name, voice, memory_revision, consent_message)
 
-    def _start(self, require_signin, interactive_maps, task_name, voice):
+    def _start(self, require_signin, interactive_maps, task_name, voice, memory_revision, consent_message):
         if self.running:
             return
         self._stop_container()
@@ -240,7 +241,8 @@ class BuiltinChat:
             self.process = subprocess.Popen(_container_command("--name", container, *sockets),
                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
             self._command(prefix=self.prefix, require_signin=require_signin, interactive_maps=interactive_maps,
-                          task_name=task_name, voice=voice, semagentic_version=__version__)
+                          task_name=task_name, voice=voice, semagentic_version=__version__,
+                          memory_revision=memory_revision, consent_message=consent_message if memory_revision else "")
             if desktop:
                 for endpoint in ("visitor", "public", "relay"):
                     self.bridges.append(_DesktopSocket(links, container, endpoint, voice=bool(voice)))

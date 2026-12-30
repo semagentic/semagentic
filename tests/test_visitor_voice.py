@@ -17,8 +17,11 @@ from semagentic.relay.message import InboundMessage
 from semagentic.relay.spec import default_channel_spec
 from semagentic.relay.voice import VisitorCalls
 from semagentic.root.conversations import ConversationSupervisors
+from semagentic.root.memory import memory_settings
 from semagentic.supervisor.channel_driver import ChannelDriver
-from semagentic.supervisor.channel_store import create_invite, read_chats, set_channel_admission, set_channel_memory
+from semagentic.supervisor.channel_store import (
+    consent_revision, create_invite, read_chats, set_channel_admission, set_channel_memory,
+)
 from semagentic.websocket import WebSocketConnection, accept_key
 from support import declare_graph
 from test_root_conversations import FakeProcess
@@ -26,8 +29,10 @@ from test_root_conversations import FakeProcess
 
 def caller(number, marker="1", account=""):
     chat = f"~c_{number:016x}"
+    config = memory_settings()
     return InboundMessage("chat_server", chat, chat, marker, "Voice call", reply_to=marker,
-                          starts_call=True, user_account=account)
+                          starts_call=True, user_account=account,
+                          memory_consent=consent_revision(config) if account and config else "")
 
 
 def workflow():
@@ -132,6 +137,7 @@ def test_audio_and_typed_input_follow_only_the_live_caller_and_transcripts_do_no
     assert not any(event["type"] == "call_audio" for event in editor)
     assert "AAAAAA==" not in str(root.jobs())
 
+    assert not root.typed_into_call(replace(one, memory_consent="", text="hello"))
     assert not root.typed_into_call(replace(one, user_account=two.user_account, text="hello"))
     root.visitor_call_frame({**frame, "type": "visitor_hangup"})
     first.call_frame.assert_called_with({"method": "call_end"})

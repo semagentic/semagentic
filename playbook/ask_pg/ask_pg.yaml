@@ -1,10 +1,8 @@
-# Obtain the source documents separately before using this example.
-# Essay index: https://paulgraham.com/articles.html
 format: semagentic.project
-version: "0.1.0"
+version: 0.1.0
 workflow:
   format: semagentic.workflow
-  version: "0.1.0"
+  version: 0.1.0
   defaults: {}
   settings:
     name: Ask Paul Graham's essays
@@ -37,8 +35,8 @@ workflow:
     name: paul
     prompt: You answer questions about startups using Paul Graham's essays. The essays are in the indexed
       folder pg_essays. Search it with DocumentSearch before you answer. Base each answer on the passages
-      you find, and name the essays they come from. If the essays do not cover a question, say so. Do not
-      claim to be Paul Graham or write in his voice. Be conversational and encouraging.
+      you find, and name the essays they come from. If the essays do not cover a question, say so. Do
+      not claim to be Paul Graham or write in his voice. Be conversational and encouraging.
   edges: []
 channels:
   slack:

@@ -157,7 +157,16 @@ class ChatServerChannel(ChannelPlugin):
             # The first long poll could otherwise delay readiness by 25 seconds.
             checking = ctx.spec.builtin and not connected
             try:
-                answer = self._get_messages(cursor, wait=0 if checking else POLL_WAIT_SECONDS)
+                configure = not connected and getattr(ctx, "memory_revision", None) is not None
+                if configure and cursor is None:
+                    # Establish the first cursor before the notice can invite a new visitor to chat.
+                    cursor = self._get_messages(None).latest
+                    if ctx.stopping.is_set():
+                        return
+                    ctx.checkpoint(cursor)
+                if configure:
+                    self._configure_memory(ctx)
+                answer = self._get_messages(cursor, wait=0 if checking or configure else POLL_WAIT_SECONDS)
             except ProviderError as e:
                 # Stopping the built-in server can interrupt a pending long poll.
                 if ctx.stopping.is_set():
@@ -220,6 +229,24 @@ class ChatServerChannel(ChannelPlugin):
             cursor = message_id
             ctx.checkpoint(cursor)
         return cursor
+
+    def _configure_memory(self, ctx: ChannelContext) -> None:
+        """Publish the public notice to an external site before accepting its messages."""
+        revision = ctx.memory_revision
+        try:
+            self._request("POST", "/relay/memory", timeout=SEND_TIMEOUT_SECONDS, body={
+                "revision": revision, "message": ctx.spec.memory.consent_message if revision else "",
+            })
+        except ProviderStatusError as e:
+            if e.status == 404:
+                if not revision:
+                    return
+                raise ProviderRefused("Update the website chat server to support memory consent.",
+                                      code="plugins.chat_server.consent_unsupported") from e
+            if e.status in (401, 403):
+                raise ProviderRefused("the chat server refused the token",
+                                      code="plugins.chat_server.token_refused") from e
+            raise
 
     def _get_messages(self, cursor: Optional[str], *, wait: int = POLL_WAIT_SECONDS) -> MessagesAnswer:
         """One request for messages after ``cursor``, or, with none, for the latest id alone."""
@@ -341,7 +368,11 @@ def chat_server_message(raw: dict, channel: str = "chat_server") -> Optional[Inb
         return None
     if not isinstance(chat, str) or not _CHAT_ID.fullmatch(chat):
         return None
-    ends_chat = raw.get("type") == "end"
+    action = raw.get("type") if raw.get("type") in ("memory_off", "memory_forget") else ""
+    consent = raw.get("revision" if action else "memory_consent", "")
+    if not isinstance(consent, str) or (consent and not re.fullmatch("[a-f0-9]{32}", consent)):
+        return None
+    ends_chat = raw.get("type") == "end" or bool(action)
     if ends_chat:
         text = ""
     elif not isinstance(text, str):
@@ -349,7 +380,7 @@ def chat_server_message(raw: dict, channel: str = "chat_server") -> Optional[Inb
     account, email = raw.get("account", ""), raw.get("email", "")
     if not _identity_text(account, MAX_ACCOUNT_CHARS) or not _identity_text(email, MAX_EMAIL_CHARS):
         return None
-    if email and not account:
+    if ((email or consent) and not account) or (action and not consent):
         return None
     name = raw.get("name")
     label = _CONTROL.sub("", name).strip()[:MAX_NAME_CHARS].strip() if isinstance(name, str) else ""
@@ -366,6 +397,8 @@ def chat_server_message(raw: dict, channel: str = "chat_server") -> Optional[Inb
         ends_chat=ends_chat,
         user_account=account,
         user_email=email,
+        memory_consent=consent,
+        memory_action=action,
     )
 
 

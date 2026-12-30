@@ -87,13 +87,14 @@ def _context(chat_server, *, cursor=None, spec=None, stopping=None):
     return ctx, events
 
 
-def _poll(answers, *, cursor=None, spec=None, monkeypatch):
+def _poll(answers, *, cursor=None, spec=None, memory_revision=None, monkeypatch):
     """Run the poll loop over ``answers`` and return what it did."""
     monkeypatch.setattr(chat_server_mod, "MIN_POLL_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(chat_server_mod, "BACKOFF_START_SECONDS", 0.0)
     stopping = threading.Event()
     chat_server = FakeChatServer(answers, stopping)
     ctx, events = _context(chat_server, cursor=cursor, spec=spec, stopping=stopping)
+    ctx.memory_revision = memory_revision
     plugin = ChatServerChannel()
     plugin._ctx = ctx
     plugin._poll_loop()
@@ -143,6 +144,35 @@ def test_builtin_disconnect_while_running_is_logged_and_retried(monkeypatch):
 
     assert events.logs == ["chat_server: cannot reach built-in chat server"]
     assert [state for state, _ in events.states] == ["degraded", "connected"]
+
+
+def test_external_memory_notice_and_subsequent_withdrawal_use_the_relay(monkeypatch):
+    spec = _spec(memory={"enabled": True, "consent_message": "Remember your plans?"})
+    revision = "a" * 32
+    chat_server, events = _poll([
+        _answer(latest="40", messages=[]), _answer(),
+        _answer(latest="42", messages=[
+            {**_visitor("41"), "account": "ana", "memory_consent": revision},
+            {"id": "42", "chat": "memory_abc", "account": "ana", "type": "memory_off", "revision": revision},
+        ]),
+    ], spec=spec, memory_revision=revision, monkeypatch=monkeypatch)
+    request = chat_server.calls[1]
+    assert request["method"] == "POST" and request["url"] == ADDRESS + "/relay/memory"
+    assert request["body"] == {"revision": revision, "message": "Remember your plans?"}
+    message, revoked = events.delivered
+    assert message.to_wire()["memory_consent"] == revision
+    assert revoked.to_wire()["type"] == "memory_off"
+    assert events.checkpoints == ["40", "41", "42"]
+
+
+def test_a_legacy_website_is_usable_only_without_memory(monkeypatch):
+    _, failed = _poll([_status(404)], cursor="10", spec=_spec(memory={"enabled": True}),
+                      memory_revision="a" * 32, monkeypatch=monkeypatch)
+    assert failed.states[-1][0] == "failed"
+    assert "Update the website chat server" in failed.states[-1][1]
+    _, off = _poll([_status(404), _answer(latest="11", messages=[_visitor("11")])],
+                   cursor="10", memory_revision="", monkeypatch=monkeypatch)
+    assert [message.message_id for message in off.delivered] == ["11"]
 
 
 def test_the_first_request_starts_from_the_latest_id_and_hands_on_no_old_chats(monkeypatch):

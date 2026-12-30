@@ -9,7 +9,7 @@ license. The table lists them. The wheel includes the runtime assets under
 | Work | Files | License |
 | --- | --- | --- |
 | [CodeMirror 6](https://codemirror.net/) and [Lezer](https://lezer.codemirror.net/), by Marijn Haverbeke and others | `semagentic/web/code-editor.js` | MIT |
-| [Tabler Icons 3.6.0](https://github.com/tabler/tabler-icons/tree/v3.6.0), by Paweł Kuna | `semagentic/web/icons.js`, `chat_serv/shared/semagentic-chat.js` | MIT |
+| [Tabler Icons 3.6.0](https://github.com/tabler/tabler-icons/tree/v3.6.0), by Paweł Kuna | `semagentic/web/icons.js`, `chat_serv/shared/semagentic-chat.js`, `chat_serv/viewer/chat.svg` | MIT |
 | [Font Awesome Free 7.3.1](https://github.com/FortAwesome/Font-Awesome/tree/7.3.1/svgs/brands) brand icons, by Fonticons, Inc. | `semagentic/web/icons.js`, `images/*.svg` | CC BY 4.0 |
 | [Inter 4.001](https://github.com/rsms/inter/tree/66647c0bb), by The Inter Project Authors | `semagentic/web/inter.woff2` | SIL OFL 1.1 |
 | [JetBrains Mono 2.211](https://github.com/JetBrains/JetBrainsMono), by The JetBrains Mono Project Authors | `semagentic/web/jetbrains-mono.woff2` | SIL OFL 1.1 |
@@ -28,7 +28,8 @@ full license text at the top of the bundle. The build uses [esbuild](https://git
 ## Tabler Icons
 
 `semagentic/web/icons.js` and `chat_serv/shared/semagentic-chat.js` use outline
-symbols from https://tabler.io/icons.
+symbols from https://tabler.io/icons. The viewer tab icon in
+`chat_serv/viewer/chat.svg` adapts the chat bubble with a solid fill and three dots.
 
 ```text
 MIT License

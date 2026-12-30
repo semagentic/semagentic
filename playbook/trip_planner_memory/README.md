@@ -47,16 +47,21 @@ Select **Concierge > Agent**. Check that **Interaction** says **Yes —
 agent chats and remembers visitors**. This is the task that talks to
 Alex. It’s also the only task with direct access to [visitor memory](../../docs/user/users.md#memory).
 
-Open **Memory** and read the first line of **Memory instructions**.
-The Concierge waits for the visitor’s permission to save something.
-That’s why you’ll explicitly ask it to remember the trip.
+Open **Memory**. The **Memory consent message** is what Alex will see
+before the first chat. You can use the default or write your own.
+Under **Memory instructions**, you decide which travel details the
+Concierge should keep when a visitor allows memory.
 
-![The Concierge’s Memory tab shows the instructions for saving preferences and trip facts, followed by the visitor limits and daily compaction settings.](trip-memory.png)
+![The Concierge’s Memory tab shows the consent message and instructions for saving preferences and trip facts, followed by the visitor limits and daily compaction settings.](trip-memory.png)
 
-The Concierge keeps a lasting preference, such as a love of trains,
-in the visitor’s **Profile**.
-A particular trip has a budget and an end date, so it belongs in **Facts**.
-You’ll look for both after the first chat.
+The Concierge keeps separate notes for Alex’s preference for trains and
+the Japan trip under **Facts**. Only the preference belongs in the
+**Profile**. When the trip ends, the preference should remain.
+
+When you copy these instructions, try swapping in two examples from your
+own workflow. In **Memory instructions**, show how a visitor might express
+a lasting preference and a one-time request. In **Compaction instructions**,
+say what to keep once that request is complete.
 
 This playbook uses keyword search. You don’t need an embedding key.
 Both conversations and the daily memory cleanup use model tokens.
@@ -73,12 +78,14 @@ Alex a local sign-in link that identifies the same account across chats.
 3. Click **Open chat** beside the new link. Check that the chat header
    shows **alex**. Keep this link private. Anyone who can use it can
    chat as Alex.
+4. Choose **Yes, continue** so the Concierge can pick up the trip in a
+   later chat. Alex can change this choice in **Chat settings**.
 
 In the Chat viewer, send the message below. Choose future dates if the
 example dates have passed.
 
-> Please remember that I prefer trains. Save my Japan trip for April 10–17,
-> 2027, for two people, with a total budget of USD 4,000 excluding flights.
+> I usually prefer trains. Two of us are going to Japan April 10–17,
+> 2027. Our total budget is USD 4,000 excluding flights.
 > I haven’t decided whether to include Kyoto.
 
 Wait for the reply, then click **End this chat**. Closing a browser tab
@@ -120,8 +127,8 @@ Look for Kyoto and USD 4,000. Those details came from the saved trip.
 
 Now make a correction and ask the planners to use it.
 
-> Please update my Japan trip budget to USD 5,000, save that change
-> and compare three options that include Kyoto.
+> My budget for Japan has gone up to USD 5,000. Can you compare
+> three options that include Kyoto?
 
 In **System > History**, open the new chat and show the full transcript.
 The Concierge sends one message on `brief`. The Budget, Balanced and
@@ -134,8 +141,8 @@ in one reply. Click **End this chat** when it finishes.
 1. Open the **…** dialog again. Create a local sign-in link for `sam`.
    Use **Copy link** and paste it into a private browser window so you
    can keep Alex’s tab separate. Check for **sam** in the header.
-2. Ask *“What trip and travel preferences did I save last time?”* Sam
-   should see none of Alex’s details. End Sam’s chat.
+2. Choose **Yes, continue** as Sam. Ask *“What trip and travel preferences
+   did I save last time?”* Sam should see none of Alex’s details. End Sam’s chat.
 3. Back in the original browser, open a fresh chat as `alex`. Ask
    *“What’s my current budget for Japan?”* Expect USD 5,000. Refresh
    **Visitors** to check that the new amount replaced the old one.

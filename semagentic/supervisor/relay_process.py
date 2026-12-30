@@ -13,6 +13,7 @@ from ..relay.message import OutboundMessage
 from ..relay.protocol import decode_frame, encode_frame
 from ..relay.spec import ChannelSpec
 from ..runtime.errors import EigenError
+from .channel_store import consent_revision
 from .log_drain import LogDrain
 from .relay_events import RelayEvents
 
@@ -114,6 +115,8 @@ class RelayProcess:
             "proxy": proxies,
             **({"chat_socket": chat_socket} if chat_socket else {}),
             "channels": [spec.to_dict() for spec in specs],
+            "memory_policy": {spec.key: consent_revision(spec.memory) for spec in specs
+                              if spec.channel == "chat_server" and not spec.builtin},
             "cursors": cursors,
         })
 

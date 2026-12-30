@@ -105,6 +105,24 @@ function interactionEditor(options) {
   };
 }
 
+test("the consent message starts filled, saves separately and can be reset while stopped", async () => {
+  const { run, show, html, element } = interactionEditor({ instructions: INSTRUCTIONS });
+  run('channelInfo("chat_server").settings.default_consent_message = "Remember you next time?"');
+  show("assistant", "memory");
+  assert.match(html(), /Remember you next time\?<\/textarea>/);
+  const field = element("memoryConsent");
+  field.value = "  Remember travel preferences?  ";
+  field.oninput();
+  assert.equal(element("consentDefault").hidden, false);
+  await field.onblur({});
+  assert.equal(run("saves[0].consent_message"), "Remember travel preferences?");
+  await element("consentDefault").onclick();
+  assert.equal(run("saves[1].consent_message"), "");
+  assert.equal(run('nodeSpec(taskByNode("assistant")).memory_instructions'), INSTRUCTIONS);
+  run("session.serverActive = true; render()");
+  assert.match(html(), /id="memoryConsent"[^>]+disabled/);
+});
+
 test("a built-in voice task can switch memory on and off while staying interactive", async () => {
   const { run, show, html, select } = interactionEditor({ memory: false });
   run(`channelInfo("chat_server").settings.builtin = true;

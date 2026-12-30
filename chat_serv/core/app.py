@@ -5,6 +5,8 @@ A WSGI application. Under the prefix it is mounted at, by default ``/chat``:
 | Path | Called by | Proves who it is with |
 |---|---|---|
 | ``POST api/visitor/messages`` | the chat page | the visitor's cookie |
+| ``POST api/visitor/memory`` | the chat page | verified visitor identity |
+| ``POST api/relay/memory`` | the relay | the chat server token |
 | ``POST api/visitor/end`` | the chat page | the visitor's cookie |
 | ``GET api/visitor/chat`` | the chat page | the visitor's cookie |
 | ``GET api/visitor/images/<id>`` | the chat page's ``<img>`` | the visitor's cookie |
@@ -198,6 +200,8 @@ class ChatServer:
             _method(method, "GET")
             return self._visitor_image(environ, route[len(_IMAGE_ROUTE):])
         handlers = {
+            "/api/visitor/memory": ("POST", self._choose_memory),
+            "/api/relay/memory": ("POST", self._relay_memory),
             "/api/visitor/messages": ("POST", self._send_message),
             "/api/visitor/end": ("POST", self._end_chat),
             "/api/visitor/chat": ("GET", self._get_chat),
@@ -221,6 +225,19 @@ class ChatServer:
 
     # -- the chat page's endpoints --------------------------------------------
 
+    def _choose_memory(self, environ: dict) -> _Answer:
+        account = self._identity(environ).account
+        if not account:
+            raise HttpError(403, "Sign in to choose memory.", "signin_required")
+        body = _body(environ)
+        allowed, forget = body.get("allowed"), body.get("forget", False)
+        if not isinstance(allowed, bool) or not isinstance(forget, bool) or (allowed and forget):
+            raise HttpError(400, "Choose whether to allow memory.", "invalid_memory_choice")
+        memory = self.store.choose_memory(account, body.get("token"), allowed, forget)
+        if not memory:
+            raise HttpError(409, "Memory settings changed. Reload this page.", "memory_changed")
+        return _json(200, {"version": PROTOCOL_VERSION, "memory": memory})
+
     def _send_message(self, environ: dict) -> _Answer:
         body = _body(environ)
         text = body.get("text")
@@ -230,10 +247,15 @@ class ChatServer:
             raise HttpError(413, f"a message may be at most {MAX_MESSAGE_CHARS} characters", "text_too_long")
         chat, headers = self._prepare_message(environ)
         message_id = self.store.add_message(chat, text)
+        if message_id is None:
+            raise HttpError(409, "Choose whether to allow memory before chatting.", "memory_choice_required")
         return _json(200, {"version": PROTOCOL_VERSION, "id": str(message_id)}, headers)
 
     def _prepare_message(self, environ):
         identity = self._identity(environ)
+        memory = self.store.memory_for(identity.account)
+        if memory and memory["allowed"] is None:
+            raise HttpError(409, "Choose whether to allow memory before chatting.", "memory_choice_required")
         chat, headers = self._visitor_chat(environ, identity)
         if chat is None:
             self._allow_new_chat(_client_address(environ, self.config.trust_forwarded_for))
@@ -251,17 +273,20 @@ class ChatServer:
     def _get_chat(self, environ: dict, *, activity=None) -> _Answer:
         query = _query(environ)
         after = _after(query)
-        chat, headers = self._visitor_chat(environ, self._identity(environ))
+        identity = self._identity(environ)
+        chat, headers = self._visitor_chat(environ, identity)
+        watching = chat is not None and activity is not None and "activity" in query
         if chat is None:
             # A browser that has never written has no chat. Nothing is made for it.
-            return _json(200, {"version": PROTOCOL_VERSION, "items": []}, headers)
-        watching = activity is not None and "activity" in query
-        if after is None:
+            rows = []
+        elif after is None:
             rows = self.store.chat_recent(chat, RECENT_ROWS)
         else:
             rows = self._held_open(query, lambda: self.store.chat_after(chat, after, MAX_ROWS_PER_ANSWER),
                                    changed=lambda: watching and activity(chat)[0] != query["activity"][0])
         answer = {"version": PROTOCOL_VERSION, "items": [_item(row) for row in rows]}
+        if memory := self.store.memory_for(identity.account):
+            answer["memory"] = memory
         if watching:
             answer["activity_id"], answer["activity"] = activity(chat)
         return _json(200, answer)
@@ -285,6 +310,17 @@ class ChatServer:
         ])
 
     # -- the relay's endpoints ------------------------------------------------
+
+    def _relay_memory(self, environ: dict) -> _Answer:
+        self._check_token(environ)
+        body = _body(environ)
+        revision, message = body.get("revision"), body.get("message")
+        if (not isinstance(revision, str) or not isinstance(message, str) or len(message) > 2000
+                or (revision and not re.fullmatch(r"[0-9a-f]{32}", revision))
+                or bool(revision) != bool(message.strip())):
+            raise HttpError(400, "Invalid memory consent settings.", "invalid_memory_policy")
+        self.store.configure_memory(revision, message)
+        return _json(200, {"version": PROTOCOL_VERSION})
 
     def _relay_messages(self, environ: dict) -> _Answer:
         self._check_token(environ)
@@ -549,10 +585,14 @@ def _item(row: Row) -> dict:
 
 
 def _relay_item(row: Row) -> dict:
+    if row.kind in ("memory_off", "memory_forget"):
+        return {"id": str(row.id), "chat": row.chat, "type": row.kind, "account": row.name,
+                "revision": row.text}
     if row.ended:
         return {"id": str(row.id), "chat": row.chat, "type": "end"}
     return {"id": str(row.id), "chat": row.chat, "name": row.name, "text": row.text,
             **({"type": "call"} if row.kind == "call" else {}),
+            **({"memory_consent": row.memory_consent} if row.memory_consent else {}),
             "account": row.account, "email": row.email}
 
 
