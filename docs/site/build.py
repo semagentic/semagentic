@@ -227,7 +227,7 @@ def stage(work):
     assets.mkdir(parents=True)
     for name in ("inter.woff2", "jetbrains-mono.woff2"):
         copy_asset(Path("semagentic/web", name), assets / name)
-    for name in ("docs.css", "mark.svg", "workflow.svg"):
+    for name in ("docs.css", "mark.svg", "workflow.svg", "social.png"):
         copy_asset(Path("docs/site", name), assets / name)
     notices = read("NOTICE.md").split("## Inter and JetBrains Mono")[1].split("\n## ")[0]
     (assets / "fonts.txt").write_text(notices.strip() + "\n", encoding="utf-8")

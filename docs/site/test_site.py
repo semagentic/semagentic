@@ -1,5 +1,6 @@
 """Tests for the standalone docs build. No application or Zensical install required."""
 
+import struct
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,6 +24,13 @@ def test_public_chapters_and_examples(tmp_path):
     assert (docs / "examples/map_nav.yaml").read_bytes() == (
         build.ROOT / "playbook/map_nav/map_nav.yaml"
     ).read_bytes()
+
+
+def test_social_preview_is_a_wide_png(tmp_path):
+    build.stage(tmp_path)
+    image = (tmp_path / "docs/assets/social.png").read_bytes()
+    assert image.startswith(b"\x89PNG\r\n\x1a\n")
+    assert struct.unpack(">II", image[16:24]) == (1200, 630)
 
 
 def test_only_the_user_guide_chat_server_chapter_is_public(tmp_path):
@@ -215,3 +223,24 @@ def test_check_resolves_relative_links_and_rejects_missing_anchors_and_assets(tm
     (tmp_path / "index.html").write_text('<a id="start" href="chapter/">Next</a>')
     (tmp_path / "figure.svg").touch()
     check_site(tmp_path)
+
+
+def test_check_requires_absolute_social_images_on_canonical_pages(tmp_path):
+    page = tmp_path / "index.html"
+    canonical = '<link rel="canonical" href="https://docs.example.org/">'
+    page.write_text(canonical)
+    with pytest.raises(ValueError, match="og:image"):
+        check_site(tmp_path)
+
+    image = "https://docs.example.org/preview.png"
+    tags = canonical + f'<meta property="og:image" content="{image}">'
+    page.write_text(tags + '<meta name="twitter:image" content="/preview.png">')
+    (tmp_path / "preview.png").touch()
+    with pytest.raises(ValueError, match="twitter:image"):
+        check_site(tmp_path)
+
+    page.write_text(tags + f'<meta name="twitter:image" content="{image}">')
+    check_site(tmp_path)
+    (tmp_path / "preview.png").unlink()
+    with pytest.raises(ValueError, match="preview.png"):
+        check_site(tmp_path)

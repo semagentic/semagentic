@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Semagentic Docs</title>
+<style>
+  @font-face {
+    font-family: Inter;
+    src: url(../../semagentic/web/inter.woff2);
+    font-weight: 100 900;
+  }
+  body {
+    margin: 0;
+    height: 630px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    font-family: Inter, sans-serif;
+    color: #122539;
+    background:
+      radial-gradient(ellipse 65% 84% at 50% 61%, white 33%, transparent),
+      linear-gradient(113deg, #b7f8e5, #f7fbfc 48%, #beecfb);
+  }
+  body::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle, #34718855 1.45px, transparent 1.7px) center / 28px 28px;
+    mask-image: linear-gradient(to right, black, transparent 31% 69%, black);
+  }
+  /* Keep the title and artwork together inside a centered square crop. */
+  h1 {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin: 78px 0 0;
+    font-size: 66px;
+    font-weight: 680;
+    letter-spacing: -.052em;
+    line-height: 1.12;
+  }
+  span { font-weight: 555; color: #00796b; }
+  p { margin: 16px 0 0; font-size: 32px; letter-spacing: -.03em; font-weight: 465; color: #394f65; }
+  .workflow { margin: -4px 0 0 10px; }
+</style>
+<h1><img src="mark.svg" width="61" alt="">Semagentic <span>Docs</span></h1>
+<p>Build AI workflows on your own machine.</p>
+<img class="workflow" src="workflow.svg" width="650" alt="">
+</html>

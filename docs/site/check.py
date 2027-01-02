@@ -10,10 +10,17 @@ class References(HTMLParser):
         super().__init__()
         self.anchors = set()
         self.urls = []
+        self.canonical = None
+        self.meta = {}
         self.feed(html)
         self.close()
 
     def handle_starttag(self, tag, attrs):
+        if tag == "link" and ("rel", "canonical") in attrs:
+            self.canonical = dict(attrs).get("href")
+        elif tag == "meta":
+            fields = dict(attrs)
+            self.meta[fields.get("property") or fields.get("name")] = fields.get("content", "")
         for key, value in attrs:
             if key == "id" or (key == "name" and tag == "a"):
                 self.anchors.add(value)
@@ -27,6 +34,14 @@ def check_site(site):
     }
     errors = set()
     for page, refs in pages.items():
+        if refs.canonical:
+            host = urlsplit(refs.canonical).netloc
+            for key in ("og:image", "twitter:image"):
+                link = refs.meta.get(key, "")
+                url = urlsplit(link)
+                image = site / unquote(url.path).lstrip("/")
+                if url.scheme != "https" or url.netloc != host or not image.is_file():
+                    errors.add(f"{page} -> {key} {link!r}")
         for link in refs.urls:
             url = urlsplit(urljoin("/" + page.as_posix(), link))
             if url.scheme or url.netloc:
