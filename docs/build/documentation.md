@@ -48,6 +48,17 @@ built-in hosting. The site renders links to the README as plain text and
 excludes the archive, example HTML, browser scripts and server code.
 See [the release guide](release.md).
 
+## Update the social preview
+
+All pages share [one preview image](../site/social.png). Each link keeps
+its own page title and URL. To change the image, edit
+[the layout](../site/social.html) and capture it from the repository root
+with Playwright and Chromium. Only the PNG goes on the site.
+
+```bash
+playwright screenshot --viewport-size 1200,630 docs/site/social.html docs/site/social.png
+```
+
 ## Preview locally
 
 From the repository root, use [uv](https://docs.astral.sh/uv/) to run the
